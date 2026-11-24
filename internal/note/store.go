@@ -215,7 +215,7 @@ func (s *Store) page(ctx context.Context, owner uuid.UUID, rows []dbgen.Note, si
 }
 
 // Sync gives each budget record a note on its own date (ADR-0005), in one
-// statement: a record without a note gets one at its PostedAt, and a note
+// transaction: a record without a note gets one at its PostedAt, and a note
 // whose local date (in tz, an IANA name) isn't its record's moves to
 // PostedAt, which must fall on the record's date. A timed record's note
 // moves to PostedAt whenever it is elsewhere (coreban#30). A record named

@@ -76,6 +76,10 @@ _Avoid_: media, file, upload, linked record
 An expense or income in corefinance that a note links. coreban keeps only its id; the web reads it from corefinance. Every budget record has a note: the web's sync creates the ones the Feed didn't (ADR-0005). A synced note goes when its record does; a note posted from the Feed keeps what it last showed as its snapshot.
 _Avoid_: transaction, entry, finance item
 
+**Timed record**:
+A budget record with its own time of day (corefinance's occurred_at). Its note sits exactly at that time and follows it when the time changes; an untimed record's note moves only when its date does (ADR-0005 amendment).
+_Avoid_: timestamped record, scheduled record
+
 **Feed**:
 An owner's notes in order of when they were posted (or, for a budget record's note, the record's date), newest last, like a chat with themselves. Every budget record has a note in it (ADR-0005).
 _Avoid_: chat, inbox, timeline, stream
