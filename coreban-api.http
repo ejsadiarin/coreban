@@ -299,6 +299,21 @@ GET {{host}}/api/coreban/notes
 
 GET {{host}}/api/coreban/notes?before=PASTE_OLDER_CURSOR_HERE&limit=50
 
+### Search my notes: every word of q must be in what a note shows. records are
+### the live expenses and incomes the caller found itself (at most 1000);
+### only, archived, before and limit are as for the feed
+
+POST {{host}}/api/coreban/notes/search
+Content-Type: application/json
+
+{
+  "q": "lunch 250",
+  "records": [{ "kind": "expense", "id": "PASTE_EXPENSE_UUID_HERE" }],
+  "only": "",
+  "archived": "include",
+  "limit": 50
+}
+
 ### Post a note → 201 (blank or over 4000 characters → 400)
 
 POST {{host}}/api/coreban/notes

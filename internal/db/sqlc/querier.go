@@ -173,6 +173,17 @@ type Querier interface {
 	// Keeps what the web last showed of a cross-service record it found gone.
 	// The first snapshot wins.
 	SaveRecordSnapshot(ctx context.Context, arg SaveRecordSnapshotParams) error
+	// One page of the notes matching a search, going back in time like
+	// ListNotes (same cursor, scope and with_archived). A note matches when
+	// every one of words is in what it shows here, whatever its case, or when
+	// it links one of the budget records named (equal-length record_kinds and
+	// record_ids): the web matches those live, in corefinance. What a note
+	// shows is its text, its reminder's message, or its card's title, board
+	// and column; a deleted record's come from the snapshot. amounts[i] is
+	// words[i] as digits, or '' when it isn't a number: it matches a snapshot's
+	// amount, without commas. strpos, unlike LIKE, has no wildcards. A
+	// snapshot's notes lose the marker the web hides (cleanNotes).
+	SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Note, error)
 	SetColumnPosition(ctx context.Context, arg SetColumnPositionParams) error
 	// The cleaner works across owners: these are the only statements here not
 	// scoped by owner_id.

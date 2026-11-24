@@ -104,6 +104,13 @@ migrates at start.
   Archiving such a note archives only the note: the web deletes the record
   first.
 
+- **Search** (`POST /notes/search`): the caller's notes showing every word
+  typed, case-insensitively, in their text, reminder, card, or a deleted
+  record's snapshot, paged like the feed. Live expenses and incomes are
+  matched by the web, which can read them, and named in the request
+  (`records`, at most 1000): coreban keeps no copy of their text
+  (ADR-0003).
+
 **Attachments** (ADR-0004)
 - A plain note can carry up to 10 images or videos, with or without text
   (its caption). Images arrive as WebP (compressed on the phone, at most
@@ -167,7 +174,7 @@ migrates at start.
 | Labels | `GET/POST /api/coreban/boards/{id}/labels`, `PATCH/DELETE …/labels/{labelID}`; on a card `PUT/DELETE …/cards/{cardID}/labels/{labelID}` |
 | Settings | `GET/PUT /api/coreban/settings` — notification target (`ntfy_topic`); `saved` is false until the owner saves their own. A `timezone` a client still sends is ignored |
 | Reminders | `GET/POST /api/coreban/reminders`, `GET/PATCH/DELETE …/reminders/{id}` — see `coreban-api.http` |
-| Notes | `GET/POST /api/coreban/notes` (`?before=&limit=` pages back), `PATCH/DELETE …/notes/{id}` — see `coreban-api.http`; `GET …/notes/days?from=&to=` lists the dates (owner's zone, at most 62 days) with a note that isn't archived |
+| Notes | `GET/POST /api/coreban/notes` (`?before=&limit=` pages back), `PATCH/DELETE …/notes/{id}` — see `coreban-api.http`; `GET …/notes/days?from=&to=` lists the dates (owner's zone, at most 62 days) with a note that isn't archived; `POST …/notes/search` finds notes |
 | Attachments | `POST /api/coreban/attachments` — a signed upload link for one image or video; post the note with `"attachments": [ids]` |
 
 coreban refuses to start if it cannot fetch the gateway's JWKS

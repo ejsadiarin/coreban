@@ -41,6 +41,7 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Get("/days", h.days)
 	r.Post("/", h.post)
 	r.Post("/sync", h.sync)
+	r.Post("/search", h.search)
 	r.Delete("/records/{kind}/{recordID}", h.removeRecord)
 	r.Patch("/{id}", h.edit)
 	r.Delete("/{id}", h.remove)
@@ -59,42 +60,46 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 	size := DefaultPageSize
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			helper.RespondErrorJSON(w, http.StatusBadRequest, "limit must be a positive number")
-			return
-		}
-		size = min(n, MaxPageSize)
-	}
-	var before *Cursor
-	if v := q.Get("before"); v != "" {
-		c, err := ParseCursor(v)
 		if err != nil {
-			helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid before cursor")
-			return
+			n = -1 // refused by parseSpan
 		}
-		before = &c
+		size = n
 	}
-	scope := q.Get("only")
-	if scope != ScopeAll && scope != ScopeBudget && scope != ScopeNotes {
-		helper.RespondErrorJSON(w, http.StatusBadRequest, `only must be "budget" or "notes"`)
-		return
-	}
-	withArchived := false
-	switch q.Get("archived") {
-	case "":
-	case "include":
-		withArchived = true
-	default:
-		helper.RespondErrorJSON(w, http.StatusBadRequest, `archived must be "include"`)
+	span, err := parseSpan(q.Get("before"), q.Get("only"), q.Get("archived"), size)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	caller, _ := auth.UserIDFromContext(r.Context())
-	p, err := h.Store.Feed(r.Context(), owner, before, scope, withArchived, size, owner == caller)
+	p, err := h.Store.Feed(r.Context(), owner, span, owner == caller)
 	if err != nil {
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load the feed")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, p)
+}
+
+// parseSpan reads which notes a page is asked for (see feed), reporting
+// what is wrong with it.
+func parseSpan(before, only, archived string, size int) (Span, error) {
+	sp := Span{Scope: only, WithArchived: archived == "include", Size: min(size, MaxPageSize)}
+	if size < 1 {
+		return Span{}, errors.New("limit must be a positive number")
+	}
+	if before != "" {
+		c, err := ParseCursor(before)
+		if err != nil {
+			return Span{}, errors.New("invalid before cursor")
+		}
+		sp.Before = &c
+	}
+	if only != ScopeAll && only != ScopeBudget && only != ScopeNotes {
+		return Span{}, errors.New(`only must be "budget" or "notes"`)
+	}
+	if archived != "" && !sp.WithArchived {
+		return Span{}, errors.New(`archived must be "include"`)
+	}
+	return sp, nil
 }
 
 // days answers the dates from ?from= to ?to= (inclusive, YYYY-MM-DD, at
@@ -294,6 +299,73 @@ func (h *Handler) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, syncResponse{Created: created, Moved: moved})
+}
+
+// maxSearchBody bounds a search request: MaxSearchRecords records of
+// about 80 bytes each.
+const maxSearchBody = 128 << 10
+
+type searchRequest struct {
+	Q       string `json:"q"`
+	Records []struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"records"`
+	Before   string `json:"before"`
+	Only     string `json:"only"`
+	Archived string `json:"archived"`
+	Limit    *int   `json:"limit"`
+}
+
+// search answers one page of the caller's notes matching q, in the same
+// shape and order as feed. Live expenses and incomes are matched by the
+// web, which names the ones that do (records): coreban can't read them. A
+// POST because the names don't fit in a URL.
+func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
+	owner, ok := helper.GetUserID(w, r)
+	if !ok {
+		return
+	}
+	var req searchRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxSearchBody)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	words, err := CleanSearch(req.Q)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	size := DefaultPageSize
+	if req.Limit != nil {
+		size = *req.Limit
+	}
+	span, err := parseSpan(req.Before, req.Only, req.Archived, size)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Records) > MaxSearchRecords {
+		helper.RespondErrorJSON(w, http.StatusBadRequest,
+			"a search takes at most "+strconv.Itoa(MaxSearchRecords)+" records")
+		return
+	}
+	records := make([]RecordRef, 0, len(req.Records))
+	for _, rec := range req.Records {
+		id, err := uuid.Parse(rec.ID)
+		if err != nil || !feedlink.CrossService(rec.Kind) {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, `each record needs its kind ("expense" or "income") and id`)
+			return
+		}
+		records = append(records, RecordRef{Kind: rec.Kind, ID: id})
+	}
+	p, err := h.Store.Search(r.Context(), owner, words, records, span)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to search the feed")
+		return
+	}
+	helper.RespondJSON(w, http.StatusOK, p)
 }
 
 // removeRecord deletes a budget record's note after the web deleted the

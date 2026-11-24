@@ -132,25 +132,73 @@ func (s *Store) PostRecord(ctx context.Context, owner uuid.UUID, kind string, re
 
 const uniqueViolation = "23505"
 
-// Feed returns one page of the owner's feed: the newest size notes placed
-// before the cursor (or the newest of all, with none), oldest first, within
-// scope (ScopeAll, ScopeBudget or ScopeNotes). Archived notes are left out
-// unless withArchived (ADR-0006). Links to attachments are
-// signed only with links set: an admin's targeted read of another owner
-// sees that they exist, never the files.
-func (s *Store) Feed(ctx context.Context, owner uuid.UUID, before *Cursor, scope string, withArchived bool, size int, links bool) (Page, error) {
-	params := dbgen.ListNotesParams{OwnerID: owner, RowLimit: int32(size + 1), WithArchived: withArchived}
-	if before != nil {
-		params.BeforePostedAt = pgtype.Timestamptz{Time: before.PostedAt, Valid: true}
-		params.BeforeSeq = pgtype.Int8{Int64: before.Seq, Valid: true}
+// Span is the part of the feed one page is read from: the notes placed
+// before the cursor (the newest of all, with none) within Scope (ScopeAll,
+// ScopeBudget or ScopeNotes), at most Size of them. Archived notes are left
+// out unless WithArchived (ADR-0006).
+type Span struct {
+	Before       *Cursor
+	Scope        string
+	WithArchived bool
+	Size         int
+}
+
+func (sp Span) cursor() (at pgtype.Timestamptz, seq pgtype.Int8) {
+	if sp.Before != nil {
+		at = pgtype.Timestamptz{Time: sp.Before.PostedAt, Valid: true}
+		seq = pgtype.Int8{Int64: sp.Before.Seq, Valid: true}
 	}
-	if scope != ScopeAll {
-		params.Scope = pgtype.Text{String: scope, Valid: true}
-	}
-	rows, err := s.queries().ListNotes(ctx, params)
+	return at, seq
+}
+
+func (sp Span) scope() pgtype.Text {
+	return pgtype.Text{String: sp.Scope, Valid: sp.Scope != ScopeAll}
+}
+
+// Feed returns one page of the owner's feed: the newest notes of the span,
+// oldest first. Links to attachments are signed only with links set: an
+// admin's targeted read of another owner sees that they exist, never the
+// files.
+func (s *Store) Feed(ctx context.Context, owner uuid.UUID, sp Span, links bool) (Page, error) {
+	at, seq := sp.cursor()
+	rows, err := s.queries().ListNotes(ctx, dbgen.ListNotesParams{
+		OwnerID: owner, BeforePostedAt: at, BeforeSeq: seq, Scope: sp.scope(),
+		WithArchived: sp.WithArchived, RowLimit: int32(sp.Size + 1),
+	})
 	if err != nil {
 		return Page{}, err
 	}
+	return s.page(ctx, owner, rows, sp.Size, links)
+}
+
+// Search returns one page of the owner's notes that match, as Feed pages
+// all of them: those showing every one of words (CleanSearch), and those
+// linking one of records, which the web matched live in corefinance
+// (ADR-0003).
+func (s *Store) Search(ctx context.Context, owner uuid.UUID, words []string, records []RecordRef, sp Span) (Page, error) {
+	at, seq := sp.cursor()
+	p := dbgen.SearchNotesParams{
+		OwnerID: owner, BeforePostedAt: at, BeforeSeq: seq, Scope: sp.scope(),
+		WithArchived: sp.WithArchived, RowLimit: int32(sp.Size + 1),
+		Words: words, RecordKinds: []string{}, RecordIds: []uuid.UUID{},
+	}
+	for _, w := range words {
+		p.Amounts = append(p.Amounts, searchAmount(w))
+	}
+	for _, r := range records {
+		p.RecordKinds = append(p.RecordKinds, r.Kind)
+		p.RecordIds = append(p.RecordIds, r.ID)
+	}
+	rows, err := s.queries().SearchNotes(ctx, p)
+	if err != nil {
+		return Page{}, fmt.Errorf("search notes: %w", err)
+	}
+	return s.page(ctx, owner, rows, sp.Size, true)
+}
+
+// page turns rows, newest first and one more than size when an older page
+// exists, into a page.
+func (s *Store) page(ctx context.Context, owner uuid.UUID, rows []dbgen.Note, size int, links bool) (Page, error) {
 	var p Page
 	if len(rows) > size {
 		last := rows[size-1]
@@ -159,6 +207,7 @@ func (s *Store) Feed(ctx context.Context, owner uuid.UUID, before *Cursor, scope
 		rows = rows[:size]
 	}
 	slices.Reverse(rows)
+	var err error
 	if p.Notes, err = s.render(ctx, owner, rows, links); err != nil {
 		return Page{}, err
 	}

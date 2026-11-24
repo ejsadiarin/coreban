@@ -153,6 +153,45 @@ const (
 	ScopeNotes  = "notes"
 )
 
+// RecordRef names one budget record.
+type RecordRef struct {
+	Kind string
+	ID   uuid.UUID
+}
+
+// MaxSearchRecords is the most records one search may name, and
+// MaxSearchLength the most characters it may look for.
+const (
+	MaxSearchRecords = 1000
+	MaxSearchLength  = 200
+)
+
+// CleanSearch splits a search into its words, reporting why it can't run,
+// if it can't: it is blank, longer than MaxSearchLength characters, or not
+// text.
+func CleanSearch(q string) ([]string, error) {
+	words := strings.Fields(q)
+	switch {
+	case len(words) == 0:
+		return nil, errors.New("q is required")
+	case utf8.RuneCountInString(q) > MaxSearchLength:
+		return nil, errors.New("q is longer than " + strconv.Itoa(MaxSearchLength) + " characters")
+	case strings.ContainsRune(q, 0):
+		return nil, errors.New("q must be text")
+	}
+	return words, nil
+}
+
+// searchAmount is a word as it would look in an amount ("₱1,250" is
+// "1250"), or empty for one that isn't a number.
+func searchAmount(word string) string {
+	digits := strings.NewReplacer(",", "", "₱", "").Replace(word)
+	if strings.Trim(digits, "0123456789.") != "" || strings.Trim(digits, ".") == "" {
+		return ""
+	}
+	return digits
+}
+
 // Origins of a note.
 const (
 	OriginFeed   = "feed"

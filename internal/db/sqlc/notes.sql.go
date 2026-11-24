@@ -540,6 +540,111 @@ func (q *Queries) SaveRecordSnapshot(ctx context.Context, arg SaveRecordSnapshot
 	return err
 }
 
+const searchNotes = `-- name: SearchNotes :many
+SELECT n.id, n.owner_id, n.seq, n.body, n.archived_at, n.created_at, n.updated_at, n.link_kind, n.reminder_id, n.card_id, n.snapshot, n.archived_card, n.record_id, n.attachment_count, n.posted_at, n.origin
+FROM notes n
+LEFT JOIN note_reminders r ON r.id = n.reminder_id AND r.owner_id = n.owner_id
+LEFT JOIN note_cards c ON c.id = n.card_id AND c.owner_id = n.owner_id
+CROSS JOIN LATERAL (
+    SELECT lower(concat_ws(E'\n',
+               n.body, r.message, c.title, c.board_name, c.column_name,
+               CASE WHEN n.link_kind = 'reminder' THEN n.snapshot->>'message' END,
+               CASE WHEN n.link_kind = 'card' THEN
+                   concat_ws(E'\n', n.snapshot->>'title', n.snapshot->>'board_name', n.snapshot->>'column_name') END,
+               CASE WHEN n.record_id IS NOT NULL THEN
+                   concat_ws(E'\n', n.snapshot->>'description',
+                       regexp_replace(n.snapshot->>'notes', '\[backfill:[^\]]*\]|\mdump L\d+\M', '', 'g')) END)) AS shown,
+           CASE WHEN n.record_id IS NOT NULL AND n.snapshot->>'amount' ~ '^\d{1,15}(\.\d{1,15})?$'
+                THEN round((n.snapshot->>'amount')::numeric, 2)::text ELSE '' END AS amount
+) m
+WHERE n.owner_id = $1
+  AND ($2::timestamptz IS NULL
+       OR (n.posted_at, n.seq) < ($2::timestamptz, $3::bigint))
+  AND ($4::text IS NULL
+       OR ($4::text = 'budget') = COALESCE(n.link_kind IN ('expense', 'income'), false))
+  AND ($5::boolean OR n.archived_at IS NULL)
+  AND ((n.link_kind, n.record_id) IN (
+           SELECT unnest($6::text[]), unnest($7::uuid[]))
+       OR NOT EXISTS (
+           SELECT 1
+           FROM (SELECT unnest($8::text[]) AS word, unnest($9::text[]) AS amount) w
+           WHERE strpos(m.shown, lower(w.word)) = 0
+             AND (w.amount = '' OR strpos(m.amount, w.amount) = 0)))
+ORDER BY n.posted_at DESC, n.seq DESC
+LIMIT $10
+`
+
+type SearchNotesParams struct {
+	OwnerID        uuid.UUID          `json:"owner_id"`
+	BeforePostedAt pgtype.Timestamptz `json:"before_posted_at"`
+	BeforeSeq      pgtype.Int8        `json:"before_seq"`
+	Scope          pgtype.Text        `json:"scope"`
+	WithArchived   bool               `json:"with_archived"`
+	RecordKinds    []string           `json:"record_kinds"`
+	RecordIds      []uuid.UUID        `json:"record_ids"`
+	Words          []string           `json:"words"`
+	Amounts        []string           `json:"amounts"`
+	RowLimit       int32              `json:"row_limit"`
+}
+
+// One page of the notes matching a search, going back in time like
+// ListNotes (same cursor, scope and with_archived). A note matches when
+// every one of words is in what it shows here, whatever its case, or when
+// it links one of the budget records named (equal-length record_kinds and
+// record_ids): the web matches those live, in corefinance. What a note
+// shows is its text, its reminder's message, or its card's title, board
+// and column; a deleted record's come from the snapshot. amounts[i] is
+// words[i] as digits, or ” when it isn't a number: it matches a snapshot's
+// amount, without commas. strpos, unlike LIKE, has no wildcards. A
+// snapshot's notes lose the marker the web hides (cleanNotes).
+func (q *Queries) SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Note, error) {
+	rows, err := q.db.Query(ctx, searchNotes,
+		arg.OwnerID,
+		arg.BeforePostedAt,
+		arg.BeforeSeq,
+		arg.Scope,
+		arg.WithArchived,
+		arg.RecordKinds,
+		arg.RecordIds,
+		arg.Words,
+		arg.Amounts,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Note{}
+	for rows.Next() {
+		var i Note
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Seq,
+			&i.Body,
+			&i.ArchivedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LinkKind,
+			&i.ReminderID,
+			&i.CardID,
+			&i.Snapshot,
+			&i.ArchivedCard,
+			&i.RecordID,
+			&i.AttachmentCount,
+			&i.PostedAt,
+			&i.Origin,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const syncRecordNotes = `-- name: SyncRecordNotes :many
 INSERT INTO notes (id, owner_id, link_kind, record_id, posted_at, origin)
 SELECT r.id, $1, r.kind, r.record_id, r.posted_at, 'budget'
