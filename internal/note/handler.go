@@ -240,6 +240,8 @@ type syncRequest struct {
 		ID       string `json:"id"`
 		Date     string `json:"date"`
 		PostedAt string `json:"posted_at"`
+		// Timed says posted_at is the record's own time (coreban#30).
+		Timed bool `json:"timed"`
 	} `json:"records"`
 }
 
@@ -291,7 +293,7 @@ func (h *Handler) sync(w http.ResponseWriter, r *http.Request) {
 				"each record's posted_at must fall on its date in the timezone")
 			return
 		}
-		records = append(records, SyncRecord{Kind: rec.Kind, ID: id, Date: date, PostedAt: postedAt})
+		records = append(records, SyncRecord{Kind: rec.Kind, ID: id, Date: date, PostedAt: postedAt, Timed: rec.Timed})
 	}
 	created, moved, err := h.Store.Sync(r.Context(), owner, req.Timezone, records)
 	if err != nil {

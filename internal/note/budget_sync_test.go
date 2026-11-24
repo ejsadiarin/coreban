@@ -28,6 +28,8 @@ type syncRecord struct {
 	ID       string `json:"id"`
 	Date     string `json:"date"`
 	PostedAt string `json:"posted_at"`
+	// Timed says posted_at is the record's own time (coreban#30).
+	Timed bool `json:"timed,omitempty"`
 }
 
 type syncResult struct {
@@ -214,4 +216,42 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// A record with a time puts its note exactly there (coreban#30): changing
+// only the time moves the note, whoever posted it, and a repeat sync moves
+// nothing. An untimed record still moves only when re-dated.
+func TestATimedRecordsNoteFollowsItsTime(t *testing.T) {
+	o, _ := newOwner(t)
+	synced := record("expense", "2026-05-05", "08:00:00")
+	synced.Timed = true
+	captured := record("income", "2026-05-05", "09:00:00")
+	o.newBudgetNote(captured.Kind, captured.ID) // posted from the Feed, at now
+	untimed := record("expense", "2026-05-05", "10:00:00")
+	o.sync(synced, untimed)
+
+	synced.PostedAt = at("2026-05-05T21:15:00")
+	captured.PostedAt, captured.Timed = at("2026-05-05T07:30:00"), true
+	untimed.PostedAt = at("2026-05-05T12:00:00")
+	if got := o.sync(synced, captured, untimed); got != (syncResult{Moved: 2}) {
+		t.Errorf("sync = %+v, want the two timed notes moved", got)
+	}
+	if got := o.sync(synced, captured, untimed); got != (syncResult{}) {
+		t.Errorf("repeat sync = %+v, want nothing", got)
+	}
+
+	posted := map[string]time.Time{}
+	for _, n := range o.syncedFeed("").Notes {
+		if n.Link != nil {
+			posted[n.Link.RecordID] = n.PostedAt
+		}
+	}
+	for _, r := range []syncRecord{synced, captured} {
+		if want, _ := time.Parse(time.RFC3339, r.PostedAt); !posted[r.ID].Equal(want) {
+			t.Errorf("%s note at %v, want %v", r.Kind, posted[r.ID], want)
+		}
+	}
+	if want, _ := time.Parse(time.RFC3339, at("2026-05-05T10:00:00")); !posted[untimed.ID].Equal(want) {
+		t.Errorf("untimed note at %v, want it kept at %v", posted[untimed.ID], want)
+	}
 }

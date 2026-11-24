@@ -205,6 +205,9 @@ type SyncRecord struct {
 	ID       uuid.UUID
 	Date     time.Time
 	PostedAt time.Time
+	// Timed says PostedAt is the record's own time, so its note goes
+	// exactly there rather than only onto the right date (coreban#30).
+	Timed bool
 }
 
 // MaxSyncRecords is the most records one sync request may name.

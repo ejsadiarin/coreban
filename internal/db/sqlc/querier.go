@@ -146,6 +146,10 @@ type Querier interface {
 	// Serialises an owner's reminder creates for the transaction, so the cap
 	// check and the insert can't interleave.
 	LockOwnerReminders(ctx context.Context, ownerID uuid.UUID) error
+	// Moves the note of each budget record that has a time of its own to
+	// exactly that time (coreban#30), whoever posted the note. A note already
+	// there is left alone, so a repeat sync changes nothing.
+	MoveTimedRecordNotes(ctx context.Context, arg MoveTimedRecordNotesParams) (int64, error)
 	NextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error)
 	// When the next queued file is due, if any is queued.
 	NextDeletion(ctx context.Context) (pgtype.Timestamptz, error)

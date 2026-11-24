@@ -521,6 +521,42 @@ func (q *Queries) ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, e
 	return items, nil
 }
 
+const moveTimedRecordNotes = `-- name: MoveTimedRecordNotes :execrows
+UPDATE notes n
+SET posted_at = r.posted_at, updated_at = now()
+FROM (
+    SELECT unnest($2::text[]) AS kind,
+           unnest($3::uuid[]) AS record_id,
+           unnest($4::timestamptz[]) AS posted_at
+) r
+WHERE n.owner_id = $1
+  AND n.link_kind = r.kind AND n.record_id = r.record_id
+  AND n.posted_at <> r.posted_at
+`
+
+type MoveTimedRecordNotesParams struct {
+	OwnerID   uuid.UUID            `json:"owner_id"`
+	Kinds     []string             `json:"kinds"`
+	RecordIds []uuid.UUID          `json:"record_ids"`
+	PostedAts []pgtype.Timestamptz `json:"posted_ats"`
+}
+
+// Moves the note of each budget record that has a time of its own to
+// exactly that time (coreban#30), whoever posted the note. A note already
+// there is left alone, so a repeat sync changes nothing.
+func (q *Queries) MoveTimedRecordNotes(ctx context.Context, arg MoveTimedRecordNotesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, moveTimedRecordNotes,
+		arg.OwnerID,
+		arg.Kinds,
+		arg.RecordIds,
+		arg.PostedAts,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const saveRecordSnapshot = `-- name: SaveRecordSnapshot :exec
 UPDATE notes
 SET snapshot = $3, updated_at = now()

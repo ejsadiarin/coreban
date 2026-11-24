@@ -217,10 +217,12 @@ func (s *Store) page(ctx context.Context, owner uuid.UUID, rows []dbgen.Note, si
 // Sync gives each budget record a note on its own date (ADR-0005), in one
 // statement: a record without a note gets one at its PostedAt, and a note
 // whose local date (in tz, an IANA name) isn't its record's moves to
-// PostedAt, which must fall on the record's date. A record named twice
-// counts once. It reports how many notes it created and moved.
+// PostedAt, which must fall on the record's date. A timed record's note
+// moves to PostedAt whenever it is elsewhere (coreban#30). A record named
+// twice counts once. It reports how many notes it created and moved.
 func (s *Store) Sync(ctx context.Context, owner uuid.UUID, tz string, records []SyncRecord) (created, moved int, err error) {
 	p := dbgen.SyncRecordNotesParams{OwnerID: owner, Tz: tz}
+	timed := dbgen.MoveTimedRecordNotesParams{OwnerID: owner}
 	seen := map[[2]string]bool{}
 	for _, r := range records {
 		k := [2]string{r.Kind, r.ID.String()}
@@ -232,20 +234,41 @@ func (s *Store) Sync(ctx context.Context, owner uuid.UUID, tz string, records []
 		p.Kinds = append(p.Kinds, r.Kind)
 		p.RecordIds = append(p.RecordIds, r.ID)
 		p.PostedAts = append(p.PostedAts, pgtype.Timestamptz{Time: r.PostedAt, Valid: true})
+		if r.Timed {
+			timed.Kinds = append(timed.Kinds, r.Kind)
+			timed.RecordIds = append(timed.RecordIds, r.ID)
+			timed.PostedAts = append(timed.PostedAts, pgtype.Timestamptz{Time: r.PostedAt, Valid: true})
+		}
 	}
 	if len(p.Ids) == 0 {
 		return 0, 0, nil
 	}
-	rows, err := s.queries().SyncRecordNotes(ctx, p)
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		rows, err := q.SyncRecordNotes(ctx, p)
+		if err != nil {
+			return err
+		}
+		for _, inserted := range rows {
+			if inserted {
+				created++
+			} else {
+				moved++
+			}
+		}
+		// After the upsert, so a note it just placed or re-dated is
+		// already where it belongs and isn't counted twice.
+		if len(timed.RecordIds) > 0 {
+			n, err := q.MoveTimedRecordNotes(ctx, timed)
+			if err != nil {
+				return err
+			}
+			moved += int(n)
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, 0, fmt.Errorf("sync budget notes: %w", err)
-	}
-	for _, inserted := range rows {
-		if inserted {
-			created++
-		} else {
-			moved++
-		}
 	}
 	return created, moved, nil
 }

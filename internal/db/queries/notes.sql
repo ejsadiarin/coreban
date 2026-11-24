@@ -163,6 +163,21 @@ WHERE (notes.posted_at AT TIME ZONE sqlc.arg(tz)::text)::date
    <> (EXCLUDED.posted_at AT TIME ZONE sqlc.arg(tz)::text)::date
 RETURNING (xmax = 0) AS inserted;
 
+-- name: MoveTimedRecordNotes :execrows
+-- Moves the note of each budget record that has a time of its own to
+-- exactly that time (coreban#30), whoever posted the note. A note already
+-- there is left alone, so a repeat sync changes nothing.
+UPDATE notes n
+SET posted_at = r.posted_at, updated_at = now()
+FROM (
+    SELECT unnest(sqlc.arg(kinds)::text[]) AS kind,
+           unnest(sqlc.arg(record_ids)::uuid[]) AS record_id,
+           unnest(sqlc.arg(posted_ats)::timestamptz[]) AS posted_at
+) r
+WHERE n.owner_id = sqlc.arg(owner_id)
+  AND n.link_kind = r.kind AND n.record_id = r.record_id
+  AND n.posted_at <> r.posted_at;
+
 -- name: DeleteRecordNote :one
 -- Deletes the note of a budget record, if the sync made it. Returns the
 -- origin of the note found, so a note posted from the Feed can be told
