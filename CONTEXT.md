@@ -54,6 +54,10 @@ _Avoid_: notification, alert, nudge, alarm
 When a reminder fires: once at a moment, or recurring.
 _Avoid_: trigger, cron, timer
 
+**Occurrence**:
+One moment a reminder's schedule fires: a once reminder has one, a recurring reminder has one per matching day. Only the next is stored (`next_fire_at`) and the last sent (`last_delivery`); the rest are worked out from the schedule.
+_Avoid_: instance, event, firing
+
 **Notification target**:
 Where an owner's reminders are delivered, such as their own ntfy topic.
 _Avoid_: channel, subscription, topic
