@@ -1,6 +1,7 @@
 -- The kanban part of an export (coregateway ADR-0008). Import keeps each
--- row's id: a row the owner already has is skipped (ON CONFLICT DO
--- NOTHING), and ids another owner holds are found first and fail it.
+-- row's id, or gives every row one derived from the owner when the file is
+-- another account's: a row the owner already has is skipped (ON CONFLICT
+-- DO NOTHING).
 
 -- name: PartBoards :many
 SELECT * FROM boards WHERE owner_id = $1 ORDER BY created_at, id;
@@ -54,6 +55,25 @@ WHERE n.id = ANY(sqlc.arg(note_ids)::uuid[]) AND n.owner_id <> sqlc.arg(owner_id
 UNION ALL
 SELECT a.id, 'attachment'::text FROM attachments a
 WHERE a.id = ANY(sqlc.arg(attachment_ids)::uuid[]) AND a.owner_id <> sqlc.arg(owner_id)::uuid;
+
+-- Which of these ids the owner already has, of any kind.
+-- name: PartOwnIDs :many
+SELECT b.id FROM boards b WHERE b.id = ANY(sqlc.arg(ids)::uuid[]) AND b.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT c.id FROM columns c JOIN boards b ON b.id = c.board_id
+WHERE c.id = ANY(sqlc.arg(ids)::uuid[]) AND b.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT l.id FROM labels l JOIN boards b ON b.id = l.board_id
+WHERE l.id = ANY(sqlc.arg(ids)::uuid[]) AND b.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT k.id FROM cards k JOIN boards b ON b.id = k.board_id
+WHERE k.id = ANY(sqlc.arg(ids)::uuid[]) AND b.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT r.id FROM reminders r WHERE r.id = ANY(sqlc.arg(ids)::uuid[]) AND r.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT n.id FROM notes n WHERE n.id = ANY(sqlc.arg(ids)::uuid[]) AND n.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT a.id FROM attachments a WHERE a.id = ANY(sqlc.arg(ids)::uuid[]) AND a.owner_id = sqlc.arg(owner_id)::uuid;
 
 -- name: PartImportBoard :execrows
 INSERT INTO boards (id, owner_id, name, created_at, updated_at)

@@ -160,8 +160,9 @@ type Querier interface {
 	// Only attachments posted on a note: an upload still in flight isn't data.
 	PartAttachments(ctx context.Context, ownerID uuid.UUID) ([]Attachment, error)
 	// The kanban part of an export (coregateway ADR-0008). Import keeps each
-	// row's id: a row the owner already has is skipped (ON CONFLICT DO
-	// NOTHING), and ids another owner holds are found first and fail it.
+	// row's id, or gives every row one derived from the owner when the file is
+	// another account's: a row the owner already has is skipped (ON CONFLICT
+	// DO NOTHING).
 	PartBoards(ctx context.Context, ownerID uuid.UUID) ([]Board, error)
 	PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]CardLabel, error)
 	PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, error)
@@ -187,6 +188,8 @@ type Querier interface {
 	// already has.
 	PartNextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error)
 	PartNotes(ctx context.Context, ownerID uuid.UUID) ([]Note, error)
+	// Which of these ids the owner already has, of any kind.
+	PartOwnIDs(ctx context.Context, arg PartOwnIDsParams) ([]uuid.UUID, error)
 	PartOwnedCards(ctx context.Context, arg PartOwnedCardsParams) ([]uuid.UUID, error)
 	PartOwnedNotes(ctx context.Context, arg PartOwnedNotesParams) ([]uuid.UUID, error)
 	// Which of these ids are the owner's own reminders, cards and notes, for

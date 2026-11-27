@@ -55,8 +55,9 @@ SELECT id, owner_id, name, created_at, updated_at FROM boards WHERE owner_id = $
 `
 
 // The kanban part of an export (coregateway ADR-0008). Import keeps each
-// row's id: a row the owner already has is skipped (ON CONFLICT DO
-// NOTHING), and ids another owner holds are found first and fail it.
+// row's id, or gives every row one derived from the owner when the file is
+// another account's: a row the owner already has is skipped (ON CONFLICT
+// DO NOTHING).
 func (q *Queries) PartBoards(ctx context.Context, ownerID uuid.UUID) ([]Board, error) {
 	rows, err := q.db.Query(ctx, partBoards, ownerID)
 	if err != nil {
@@ -653,6 +654,51 @@ func (q *Queries) PartNotes(ctx context.Context, ownerID uuid.UUID) ([]Note, err
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const partOwnIDs = `-- name: PartOwnIDs :many
+SELECT b.id FROM boards b WHERE b.id = ANY($1::uuid[]) AND b.owner_id = $2::uuid
+UNION ALL
+SELECT c.id FROM columns c JOIN boards b ON b.id = c.board_id
+WHERE c.id = ANY($1::uuid[]) AND b.owner_id = $2::uuid
+UNION ALL
+SELECT l.id FROM labels l JOIN boards b ON b.id = l.board_id
+WHERE l.id = ANY($1::uuid[]) AND b.owner_id = $2::uuid
+UNION ALL
+SELECT k.id FROM cards k JOIN boards b ON b.id = k.board_id
+WHERE k.id = ANY($1::uuid[]) AND b.owner_id = $2::uuid
+UNION ALL
+SELECT r.id FROM reminders r WHERE r.id = ANY($1::uuid[]) AND r.owner_id = $2::uuid
+UNION ALL
+SELECT n.id FROM notes n WHERE n.id = ANY($1::uuid[]) AND n.owner_id = $2::uuid
+UNION ALL
+SELECT a.id FROM attachments a WHERE a.id = ANY($1::uuid[]) AND a.owner_id = $2::uuid
+`
+
+type PartOwnIDsParams struct {
+	Ids     []uuid.UUID `json:"ids"`
+	OwnerID uuid.UUID   `json:"owner_id"`
+}
+
+// Which of these ids the owner already has, of any kind.
+func (q *Queries) PartOwnIDs(ctx context.Context, arg PartOwnIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, partOwnIDs, arg.Ids, arg.OwnerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

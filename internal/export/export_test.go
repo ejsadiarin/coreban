@@ -69,8 +69,8 @@ func exec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	}
 }
 
-// clear deletes an owner's kanban data, so their exported ids are free for
-// another owner.
+// clear deletes an owner's kanban data, so their exported ids are free and
+// another owner's import keeps them.
 func clear(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID) {
 	t.Helper()
 	exec(t, pool, `DELETE FROM attachments WHERE owner_id = $1`, owner)
@@ -285,23 +285,81 @@ func TestKanbanImportKeepsAttachmentsWhoseFilesAreThere(t *testing.T) {
 	}
 }
 
+// A file from another account is copied: the source keeps its rows, and the
+// target gets them under ids derived for it, every link following, the
+// budget record's included. Importing it again, even after the source has
+// deleted everything, adds nothing.
+func TestKanbanImportCopiesAnotherAccountsFile(t *testing.T) {
+	pool := testharness.Postgres(t)
+	ctx := context.Background()
+	source, target := uuid.New(), uuid.New()
+	s := seed(t, pool, source)
+	file := exportOf(t, router(t, source, nil))
+	h := router(t, target, nil, "coreban:write")
+
+	code, res := importInto(t, h, file, "")
+	if code != http.StatusOK || res.Status != export.StatusImported {
+		t.Fatalf("status %d, result %+v", code, res)
+	}
+	want := map[string]export.Count{"boards": {Created: 1}, "columns": {Created: 2}, "labels": {Created: 1},
+		"cards": {Created: 1}, "reminders": {Created: 3}, "notes": {Created: 4, Skipped: 1}, "attachments": {Skipped: 1}}
+	for entity, c := range want {
+		if *res.Counts[entity] != c {
+			t.Errorf("%s = %+v, want %+v", entity, *res.Counts[entity], c)
+		}
+	}
+
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM boards WHERE owner_id = $1 AND id = $2`, source, s.board).Scan(&n)
+	if n != 1 {
+		t.Error("the source lost its board")
+	}
+
+	d := func(id uuid.UUID) uuid.UUID { return export.DeriveID(target, id) }
+	var owner, column, label uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT b.owner_id, k.column_id, cl.label_id FROM cards k JOIN boards b ON b.id = k.board_id
+		JOIN card_labels cl ON cl.card_id = k.id WHERE k.id = $1`, d(s.card)).Scan(&owner, &column, &label); err != nil {
+		t.Fatalf("copied card: %v", err)
+	}
+	if owner != target || column != d(s.todo) || label != d(s.label) {
+		t.Errorf("card owner %s column %s label %s", owner, column, label)
+	}
+	var reminderCard, replyTo, record, cardLink uuid.UUID
+	checks := []struct {
+		sql  string
+		id   uuid.UUID
+		into *uuid.UUID
+		want uuid.UUID
+	}{
+		{`SELECT card_id FROM reminders WHERE id = $1`, d(s.once), &reminderCard, d(s.card)},
+		{`SELECT reply_to_id FROM notes WHERE id = $1`, d(s.reply), &replyTo, d(s.text)},
+		{`SELECT record_id FROM notes WHERE id = $1`, d(s.budgetNote), &record, d(s.record)},
+		{`SELECT card_id FROM notes WHERE id = $1`, d(s.cardNote), &cardLink, d(s.card)},
+	}
+	for _, c := range checks {
+		if err := pool.QueryRow(ctx, c.sql, c.id).Scan(c.into); err != nil || *c.into != c.want {
+			t.Errorf("%s: %s (%v), want %s", c.sql, *c.into, err, c.want)
+		}
+	}
+
+	for _, cleared := range []bool{false, true} {
+		if cleared {
+			clear(t, pool, source)
+		}
+		code, again := importInto(t, h, file, "")
+		if code != http.StatusOK {
+			t.Fatalf("again: status %d, result %+v", code, again)
+		}
+		for entity, c := range again.Counts {
+			if c.Created != 0 {
+				t.Errorf("again (source cleared: %v): %s created %d", cleared, entity, c.Created)
+			}
+		}
+	}
+}
+
 func TestKanbanImportRefusals(t *testing.T) {
 	pool := testharness.Postgres(t)
-
-	t.Run("another owner's id fails the part and writes nothing", func(t *testing.T) {
-		source, target := uuid.New(), uuid.New()
-		seed(t, pool, source)
-		file := exportOf(t, router(t, source, nil))
-		code, res := importInto(t, router(t, target, nil, "coreban:write"), file, "")
-		if code != http.StatusUnprocessableEntity || res.Status != export.StatusFailed || res.Errors[0].Reason != "id belongs to another user" {
-			t.Fatalf("status %d, result %+v", code, res)
-		}
-		var n int
-		_ = pool.QueryRow(context.Background(), `SELECT count(*) FROM boards WHERE owner_id = $1`, target).Scan(&n)
-		if n != 0 {
-			t.Errorf("%d boards written", n)
-		}
-	})
 
 	t.Run("a dry run writes nothing", func(t *testing.T) {
 		source, target := uuid.New(), uuid.New()

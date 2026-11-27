@@ -190,9 +190,9 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 }
 
 // Import loads a kanban part into the owner's data in one transaction, all
-// or nothing (coregateway ADR-0008). Ids are kept: a row the owner already
-// has is skipped, and an id another owner holds fails the import. A dry run
-// rolls back. The error is the service's; a problem with the file is a
+// or nothing (coregateway ADR-0008). Ids are kept, unless the file is
+// another account's: then every row gets an id derived from the owner (see
+// adopt). A row the owner already has is skipped. A dry run rolls back. The error is the service's; a problem with the file is a
 // failed result.
 func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version int, dryRun bool) (*Result, error) {
 	res := &Result{Part: PartName, Format: PartFormat, Version: version, DryRun: dryRun, Status: StatusImported,
@@ -251,6 +251,9 @@ func (in *importer) warn(entity string, id uuid.UUID, reason string) {
 
 func (in *importer) run(ctx context.Context) error {
 	if err := in.checkIDs(); err != nil {
+		return err
+	}
+	if err := in.adopt(ctx); err != nil {
 		return err
 	}
 	if err := in.checkForeign(ctx); err != nil {
@@ -316,6 +319,117 @@ func (in *importer) checkIDs() error {
 	return nil
 }
 
+// ids is every id the file's rows have.
+func (d *Data) ids() []uuid.UUID {
+	var out []uuid.UUID
+	for _, b := range d.Boards {
+		out = append(out, b.ID)
+		for _, c := range b.Columns {
+			out = append(out, c.ID)
+		}
+		for _, l := range b.Labels {
+			out = append(out, l.ID)
+		}
+		for _, k := range b.Cards {
+			out = append(out, k.ID)
+		}
+	}
+	for _, r := range d.Reminders {
+		out = append(out, r.ID)
+	}
+	for _, n := range d.Notes {
+		out = append(out, n.ID)
+		for _, a := range n.Attachments {
+			out = append(out, a.ID)
+		}
+	}
+	return out
+}
+
+// adopt decides whether the file is a copy of another account's data and,
+// if so, gives every row the id it derives for this owner, links and all
+// (coregateway ADR-0008). It is a copy when any of its ids is held by
+// another account, or when the owner already holds any derived id (an
+// earlier copy of it). Otherwise the ids are kept, so restoring into the
+// same account is unchanged. A copied attachment's file stays with its
+// account, so it is left out like any file that isn't in storage.
+func (in *importer) adopt(ctx context.Context) error {
+	ids := in.data.ids()
+	if len(ids) == 0 {
+		return nil
+	}
+	foreign, err := in.q.PartForeignIDs(ctx, dbgen.PartForeignIDsParams{OwnerID: in.owner, BoardIds: ids,
+		ColumnIds: ids, LabelIds: ids, CardIds: ids, ReminderIds: ids, NoteIds: ids, AttachmentIds: ids})
+	if err != nil {
+		return err
+	}
+	if len(foreign) == 0 {
+		derived := make([]uuid.UUID, len(ids))
+		for i, id := range ids {
+			derived[i] = DeriveID(in.owner, id)
+		}
+		copied, err := in.q.PartOwnIDs(ctx, dbgen.PartOwnIDsParams{OwnerID: in.owner, Ids: derived})
+		if err != nil {
+			return err
+		}
+		if len(copied) == 0 {
+			return nil
+		}
+	}
+
+	to := func(id uuid.UUID) uuid.UUID { return DeriveID(in.owner, id) }
+	toOpt := func(id *uuid.UUID) *uuid.UUID {
+		if id == nil {
+			return nil
+		}
+		v := to(*id)
+		return &v
+	}
+	for i := range in.data.Boards {
+		b := &in.data.Boards[i]
+		b.ID = to(b.ID)
+		for j := range b.Columns {
+			b.Columns[j].ID = to(b.Columns[j].ID)
+		}
+		for j := range b.Labels {
+			b.Labels[j].ID = to(b.Labels[j].ID)
+		}
+		for j := range b.Cards {
+			k := &b.Cards[j]
+			k.ID, k.ColumnID = to(k.ID), to(k.ColumnID)
+			for l := range k.Labels {
+				k.Labels[l] = to(k.Labels[l])
+			}
+		}
+	}
+	for i := range in.data.Reminders {
+		r := &in.data.Reminders[i]
+		r.ID, r.CardID = to(r.ID), toOpt(r.CardID)
+	}
+	for i := range in.data.Notes {
+		n := &in.data.Notes[i]
+		n.ID, n.ReplyTo = to(n.ID), toOpt(n.ReplyTo)
+		if l := n.Link; l != nil {
+			l.ReminderID, l.CardID, l.RecordID = toOpt(l.ReminderID), toOpt(l.CardID), toOpt(l.RecordID)
+		}
+		for j := range n.Attachments {
+			n.Attachments[j].ID = to(n.Attachments[j].ID)
+		}
+	}
+	return nil
+}
+
+// DeriveID is the id a row copied from another account gets in the owner's:
+// a name-based UUID (version 5) of the original id in the owner's
+// namespace. Every service derives the same way, so links between parts
+// still meet: a note's budget record is derived as corefinance derives it
+// (coregateway ADR-0008).
+func DeriveID(owner, id uuid.UUID) uuid.UUID {
+	return uuid.NewSHA1(owner, id[:])
+}
+
+// checkForeign fails the import when any id in the file is another owner's.
+// After adopt only a derived id could be, which no real file reaches.
 func (in *importer) checkForeign(ctx context.Context) error {
 	p := dbgen.PartForeignIDsParams{OwnerID: in.owner, BoardIds: []uuid.UUID{}, ColumnIds: []uuid.UUID{},
 		LabelIds: []uuid.UUID{}, CardIds: []uuid.UUID{}, ReminderIds: []uuid.UUID{}, NoteIds: []uuid.UUID{},
