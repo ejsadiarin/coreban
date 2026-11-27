@@ -68,6 +68,10 @@ _Avoid_: channel, subscription, topic
 An item in the owner's feed: either free text they posted (a thought, a todo, a link), or a window onto one linked record. It has no done state.
 _Avoid_: message, post, entry, chat item
 
+**Reply**:
+A note that answers one earlier note of the owner's, the way a chat message answers another, and shows that note as a quote. The quote shows the earlier note as it is now: edited text, or its linked record's current state. An archived note is still quoted; a permanently deleted one leaves the reply quoting nothing. A reply is a note in its own right, in its own place in the Feed, and every kind of note can be replied to.
+_Avoid_: thread, comment, quote
+
 **Linked record**:
 The one reminder, card, expense, or income a note shows. The note keeps no content of its own: it shows the record as it is now, and editing the note edits the record.
 _Avoid_: reference, embed
