@@ -321,6 +321,14 @@ Content-Type: application/json
 
 { "text": "read later https://example.com/article" }
 
+### Reply to a note → 201 with reply_to: the quoted note as it is now
+### (not one of your notes in the Feed, or a linked note → 400)
+
+POST {{host}}/api/coreban/notes
+Content-Type: application/json
+
+{ "text": "done, it was good", "reply_to": "PASTE_NOTE_UUID_HERE" }
+
 ### Edit a note's text (an archived note → 409; restore it first)
 
 PATCH {{host}}/api/coreban/notes/PASTE_NOTE_UUID_HERE

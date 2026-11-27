@@ -44,8 +44,9 @@ func (s *Store) queries() *dbgen.Queries { return dbgen.New(s.Pool) }
 // CleanText; empty for none), uploads (attachment ids, distinct, at most
 // attachment.MaxPerNote, in album order), or both. Each upload must be
 // the owner's, not yet posted (ErrNotYourUpload), and in the bucket at the
-// size it declared (ErrNotUploaded).
-func (s *Store) Post(ctx context.Context, owner uuid.UUID, text string, uploads []uuid.UUID) (Note, error) {
+// size it declared (ErrNotUploaded). A reply names the note it answers in
+// replyTo: one of the owner's notes that isn't archived (ErrReplyTarget).
+func (s *Store) Post(ctx context.Context, owner uuid.UUID, text string, uploads []uuid.UUID, replyTo *uuid.UUID) (Note, error) {
 	if text == "" && len(uploads) == 0 {
 		return Note{}, ErrTextRequired
 	}
@@ -60,8 +61,11 @@ func (s *Store) Post(ctx context.Context, owner uuid.UUID, text string, uploads 
 		var err error
 		row, err = q.CreateNote(ctx, dbgen.CreateNoteParams{
 			ID: uuid.New(), OwnerID: owner, Body: pgtype.Text{String: text, Valid: text != ""},
-			AttachmentCount: int16(len(uploads)),
+			AttachmentCount: int16(len(uploads)), ReplyToID: optionalID(replyTo),
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrReplyTarget
+		}
 		if err != nil || len(uploads) == 0 {
 			return err
 		}
@@ -420,9 +424,63 @@ func (s *Store) one(ctx context.Context, owner uuid.UUID, row dbgen.Note) (Note,
 }
 
 // render turns rows into notes, reading every linked record live in one
-// query per kind, and a deleted one from its note's snapshot. links signs
-// attachment links (see Feed).
+// query per kind, and a deleted one from its note's snapshot, and gives
+// each reply the note it quotes. links signs attachment links (see Feed).
 func (s *Store) render(ctx context.Context, owner uuid.UUID, rows []dbgen.Note, links bool) ([]Note, error) {
+	out, err := s.renderNotes(ctx, owner, rows, links)
+	if err != nil {
+		return nil, err
+	}
+	return out, s.quote(ctx, owner, rows, out, links)
+}
+
+// quote fills in each reply's ReplyTo, reading every quoted note in one
+// query and rendering them together. A quoted note carries no quote of its
+// own.
+func (s *Store) quote(ctx context.Context, owner uuid.UUID, rows []dbgen.Note, out []Note, links bool) error {
+	var ids []uuid.UUID
+	for _, r := range rows {
+		if r.ReplyToID.Valid {
+			ids = append(ids, r.ReplyToID.Bytes)
+		}
+	}
+	quoted := map[uuid.UUID]*Note{}
+	if len(ids) > 0 {
+		qrows, err := s.queries().ListQuotedNotes(ctx, dbgen.ListQuotedNotesParams{OwnerID: owner, Ids: ids})
+		if err != nil {
+			return err
+		}
+		notes, err := s.renderNotes(ctx, owner, qrows, links)
+		if err != nil {
+			return err
+		}
+		for i := range notes {
+			quoted[notes[i].ID] = &notes[i]
+		}
+	}
+	for i, r := range rows {
+		if !r.IsReply {
+			continue
+		}
+		q := &Quote{}
+		if r.ReplyToID.Valid {
+			q.Note = quoted[r.ReplyToID.Bytes]
+		}
+		q.Deleted = q.Note == nil
+		out[i].ReplyTo = q
+	}
+	return nil
+}
+
+func optionalID(id *uuid.UUID) pgtype.UUID {
+	if id == nil {
+		return pgtype.UUID{}
+	}
+	return pgtype.UUID{Bytes: *id, Valid: true}
+}
+
+// renderNotes is render without the quotes.
+func (s *Store) renderNotes(ctx context.Context, owner uuid.UUID, rows []dbgen.Note, links bool) ([]Note, error) {
 	var reminderIDs, cardIDs, attachedIDs []uuid.UUID
 	for _, r := range rows {
 		if r.AttachmentCount > 0 {

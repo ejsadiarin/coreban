@@ -137,11 +137,13 @@ func (h *Handler) days(w http.ResponseWriter, r *http.Request) {
 // postRequest posts plain text, attachments the web has uploaded (with
 // optional text as their caption), or links an expense or income the web
 // just created in corefinance. Reminders and cards get their note when
-// they are created ("note": "new").
+// they are created ("note": "new"). A plain note may be a reply: reply_to
+// names the note it answers.
 type postRequest struct {
 	Text        string       `json:"text"`
 	Attachments *[]string    `json:"attachments"`
 	Link        *linkRequest `json:"link"`
+	ReplyTo     *string      `json:"reply_to"`
 }
 
 type linkRequest struct {
@@ -163,12 +165,25 @@ func (h *Handler) post(w http.ResponseWriter, r *http.Request) {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, "a linked note takes no attachments")
 			return
 		}
+		if req.ReplyTo != nil {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "only a plain note can be a reply")
+			return
+		}
 		h.postRecord(w, r, owner, req)
 		return
 	}
 	uploads, ok := uploadIDs(w, req.Attachments)
 	if !ok {
 		return
+	}
+	var replyTo *uuid.UUID
+	if req.ReplyTo != nil {
+		id, err := uuid.Parse(*req.ReplyTo)
+		if err != nil {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, ErrReplyTarget.Error())
+			return
+		}
+		replyTo = &id
 	}
 	// Blank text is a note of attachments alone; the store refuses it
 	// with none.
@@ -177,7 +192,7 @@ func (h *Handler) post(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	n, err := h.Store.Post(r.Context(), owner, text, uploads)
+	n, err := h.Store.Post(r.Context(), owner, text, uploads, replyTo)
 	if !respondStoreError(w, err, "failed to post note") {
 		helper.RespondJSON(w, http.StatusCreated, n)
 	}
@@ -480,7 +495,7 @@ func respondStoreError(w http.ResponseWriter, err error, msg string) bool {
 		helper.RespondErrorJSON(w, http.StatusConflict, "the note shows a linked record; edit the record instead")
 	case errors.Is(err, ErrRecordTaken):
 		helper.RespondErrorJSON(w, http.StatusConflict, "that record already has a note")
-	case errors.Is(err, ErrTextRequired), errors.Is(err, ErrNotYourUpload):
+	case errors.Is(err, ErrTextRequired), errors.Is(err, ErrNotYourUpload), errors.Is(err, ErrReplyTarget):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotUploaded):
 		helper.RespondErrorJSON(w, http.StatusConflict, "an attachment hasn't finished uploading; try again once it has")

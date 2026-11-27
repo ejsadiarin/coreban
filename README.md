@@ -103,6 +103,12 @@ migrates at start.
   the note's snapshot once it finds the record gone (first one wins).
   Archiving such a note archives only the note: the web deletes the record
   first.
+- **Replies**: a plain note posted with `"reply_to": "<note id>"` answers
+  one of the caller's notes that isn't archived. Every note response
+  carries `reply_to` on a reply: the quoted note as it is now (still
+  quoted once archived), or `{"deleted": true, "note": null}` once it was
+  permanently deleted. Converting a reply to a reminder or card keeps it a
+  reply.
 
 - **Search** (`POST /notes/search`): the caller's notes showing every word
   typed, case-insensitively, in their text, reminder, card, or a deleted

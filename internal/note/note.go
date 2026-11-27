@@ -47,6 +47,10 @@ var (
 	// that was posted from the Feed: it stays, showing the record's
 	// snapshot once the web finds the record gone (ADR-0003).
 	ErrPostedFromFeed = errors.New("note was posted from the feed")
+	// ErrReplyTarget is returned when a reply names a note that isn't one
+	// of the owner's notes in the Feed: missing, someone else's, or
+	// archived. Like ErrNotFound, it doesn't say which.
+	ErrReplyTarget = errors.New("reply_to must be one of your notes in the Feed")
 )
 
 // errBlank is CleanText's answer for blank text, which a note with
@@ -80,7 +84,10 @@ type Note struct {
 	PostedAt time.Time `json:"posted_at"`
 	// Origin is "feed" for a note posted from the Feed, "budget" for one
 	// the web's sync made for a budget record.
-	Origin    string    `json:"origin"`
+	Origin string `json:"origin"`
+	// ReplyTo is the note a reply answers; nil on a note that isn't a
+	// reply, and on the note inside a quote.
+	ReplyTo   *Quote    `json:"reply_to"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -102,6 +109,14 @@ type Link struct {
 	Card     *Card              `json:"card,omitempty"`
 	Expense  json.RawMessage    `json:"expense,omitempty"`
 	Income   json.RawMessage    `json:"income,omitempty"`
+}
+
+// Quote is the note a reply answers, as it is now (CONTEXT "Reply"): still
+// quoted once archived (its ArchivedAt set), and gone once permanently
+// deleted, when only Deleted says the reply answered something.
+type Quote struct {
+	Deleted bool  `json:"deleted"`
+	Note    *Note `json:"note"`
 }
 
 // Card is a linked card as its note shows it: its title, the board and

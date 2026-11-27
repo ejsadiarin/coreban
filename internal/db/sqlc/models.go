@@ -93,6 +93,8 @@ type Note struct {
 	AttachmentCount int16              `json:"attachment_count"`
 	PostedAt        pgtype.Timestamptz `json:"posted_at"`
 	Origin          string             `json:"origin"`
+	ReplyToID       pgtype.UUID        `json:"reply_to_id"`
+	IsReply         bool               `json:"is_reply"`
 }
 
 type NoteCard struct {

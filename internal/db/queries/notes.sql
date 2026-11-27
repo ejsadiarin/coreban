@@ -3,10 +3,23 @@
 
 -- name: CreateNote :one
 -- A plain note: text, attachments (counted here, attached by
--- AttachToNote in the same transaction), or both.
-INSERT INTO notes (id, owner_id, body, attachment_count)
-VALUES ($1, $2, $3, $4)
+-- AttachToNote in the same transaction), or both. A reply names the note
+-- it answers in reply_to_id, which must be one of the owner's notes that
+-- isn't archived; otherwise nothing is inserted (no rows).
+INSERT INTO notes (id, owner_id, body, attachment_count, reply_to_id, is_reply)
+SELECT sqlc.arg(id), sqlc.arg(owner_id), sqlc.narg(body), sqlc.arg(attachment_count),
+       sqlc.narg(reply_to_id)::uuid, sqlc.narg(reply_to_id)::uuid IS NOT NULL
+WHERE sqlc.narg(reply_to_id)::uuid IS NULL
+   OR EXISTS (SELECT 1 FROM notes q
+              WHERE q.id = sqlc.narg(reply_to_id)::uuid AND q.owner_id = sqlc.arg(owner_id)
+                AND q.archived_at IS NULL)
 RETURNING *;
+
+-- name: ListQuotedNotes :many
+-- The owner's notes among ids, archived or not: the notes replies quote.
+SELECT *
+FROM notes
+WHERE owner_id = $1 AND id = ANY(@ids::uuid[]);
 
 -- name: ListNotes :many
 -- One page of the feed going back in time: the newest notes placed before

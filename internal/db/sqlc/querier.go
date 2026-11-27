@@ -51,7 +51,9 @@ type Querier interface {
 	// Every note statement is scoped by owner_id, so an owner can never read or
 	// change another owner's note.
 	// A plain note: text, attachments (counted here, attached by
-	// AttachToNote in the same transaction), or both.
+	// AttachToNote in the same transaction), or both. A reply names the note
+	// it answers in reply_to_id, which must be one of the owner's notes that
+	// isn't archived; otherwise nothing is inserted (no rows).
 	CreateNote(ctx context.Context, arg CreateNoteParams) (Note, error)
 	// A note for an expense or income just captured from the Feed in
 	// corefinance, at the end of the feed. record_id is not checked: coreban
@@ -125,6 +127,8 @@ type Querier interface {
 	// exists.
 	ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, error)
 	ListOwnerReminders(ctx context.Context, arg ListOwnerRemindersParams) ([]ListOwnerRemindersRow, error)
+	// The owner's notes among ids, archived or not: the notes replies quote.
+	ListQuotedNotes(ctx context.Context, arg ListQuotedNotesParams) ([]Note, error)
 	// The owner's uploads among ids that no note has taken yet.
 	ListUploads(ctx context.Context, arg ListUploadsParams) ([]Attachment, error)
 	// Every attachment statement is scoped by owner_id.

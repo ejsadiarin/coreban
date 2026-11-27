@@ -60,9 +60,14 @@ func (q *Queries) CreateLinkedNote(ctx context.Context, arg CreateLinkedNotePara
 
 const createNote = `-- name: CreateNote :one
 
-INSERT INTO notes (id, owner_id, body, attachment_count)
-VALUES ($1, $2, $3, $4)
-RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin
+INSERT INTO notes (id, owner_id, body, attachment_count, reply_to_id, is_reply)
+SELECT $1, $2, $3, $4,
+       $5::uuid, $5::uuid IS NOT NULL
+WHERE $5::uuid IS NULL
+   OR EXISTS (SELECT 1 FROM notes q
+              WHERE q.id = $5::uuid AND q.owner_id = $2
+                AND q.archived_at IS NULL)
+RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
 `
 
 type CreateNoteParams struct {
@@ -70,18 +75,22 @@ type CreateNoteParams struct {
 	OwnerID         uuid.UUID   `json:"owner_id"`
 	Body            pgtype.Text `json:"body"`
 	AttachmentCount int16       `json:"attachment_count"`
+	ReplyToID       pgtype.UUID `json:"reply_to_id"`
 }
 
 // Every note statement is scoped by owner_id, so an owner can never read or
 // change another owner's note.
 // A plain note: text, attachments (counted here, attached by
-// AttachToNote in the same transaction), or both.
+// AttachToNote in the same transaction), or both. A reply names the note
+// it answers in reply_to_id, which must be one of the owner's notes that
+// isn't archived; otherwise nothing is inserted (no rows).
 func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, error) {
 	row := q.db.QueryRow(ctx, createNote,
 		arg.ID,
 		arg.OwnerID,
 		arg.Body,
 		arg.AttachmentCount,
+		arg.ReplyToID,
 	)
 	var i Note
 	err := row.Scan(
@@ -101,6 +110,8 @@ func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, e
 		&i.AttachmentCount,
 		&i.PostedAt,
 		&i.Origin,
+		&i.ReplyToID,
+		&i.IsReply,
 	)
 	return i, err
 }
@@ -108,7 +119,7 @@ func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, e
 const createRecordNote = `-- name: CreateRecordNote :one
 INSERT INTO notes (id, owner_id, link_kind, record_id)
 VALUES ($1, $2, $3, $4)
-RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin
+RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
 `
 
 type CreateRecordNoteParams struct {
@@ -146,6 +157,8 @@ func (q *Queries) CreateRecordNote(ctx context.Context, arg CreateRecordNotePara
 		&i.AttachmentCount,
 		&i.PostedAt,
 		&i.Origin,
+		&i.ReplyToID,
+		&i.IsReply,
 	)
 	return i, err
 }
@@ -214,7 +227,7 @@ func (q *Queries) DeleteRecordNote(ctx context.Context, arg DeleteRecordNotePara
 }
 
 const getNoteForUpdate = `-- name: GetNoteForUpdate :one
-SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
 FROM notes
 WHERE id = $1 AND owner_id = $2
 FOR UPDATE
@@ -245,6 +258,8 @@ func (q *Queries) GetNoteForUpdate(ctx context.Context, arg GetNoteForUpdatePara
 		&i.AttachmentCount,
 		&i.PostedAt,
 		&i.Origin,
+		&i.ReplyToID,
+		&i.IsReply,
 	)
 	return i, err
 }
@@ -450,7 +465,7 @@ func (q *Queries) ListNoteReminders(ctx context.Context, arg ListNoteRemindersPa
 }
 
 const listNotes = `-- name: ListNotes :many
-SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
 FROM notes
 WHERE owner_id = $1
   AND ($2::timestamptz IS NULL
@@ -510,6 +525,59 @@ func (q *Queries) ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, e
 			&i.AttachmentCount,
 			&i.PostedAt,
 			&i.Origin,
+			&i.ReplyToID,
+			&i.IsReply,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listQuotedNotes = `-- name: ListQuotedNotes :many
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
+FROM notes
+WHERE owner_id = $1 AND id = ANY($2::uuid[])
+`
+
+type ListQuotedNotesParams struct {
+	OwnerID uuid.UUID   `json:"owner_id"`
+	Ids     []uuid.UUID `json:"ids"`
+}
+
+// The owner's notes among ids, archived or not: the notes replies quote.
+func (q *Queries) ListQuotedNotes(ctx context.Context, arg ListQuotedNotesParams) ([]Note, error) {
+	rows, err := q.db.Query(ctx, listQuotedNotes, arg.OwnerID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Note{}
+	for rows.Next() {
+		var i Note
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Seq,
+			&i.Body,
+			&i.ArchivedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LinkKind,
+			&i.ReminderID,
+			&i.CardID,
+			&i.Snapshot,
+			&i.ArchivedCard,
+			&i.RecordID,
+			&i.AttachmentCount,
+			&i.PostedAt,
+			&i.Origin,
+			&i.ReplyToID,
+			&i.IsReply,
 		); err != nil {
 			return nil, err
 		}
@@ -577,7 +645,7 @@ func (q *Queries) SaveRecordSnapshot(ctx context.Context, arg SaveRecordSnapshot
 }
 
 const searchNotes = `-- name: SearchNotes :many
-SELECT n.id, n.owner_id, n.seq, n.body, n.archived_at, n.created_at, n.updated_at, n.link_kind, n.reminder_id, n.card_id, n.snapshot, n.archived_card, n.record_id, n.attachment_count, n.posted_at, n.origin
+SELECT n.id, n.owner_id, n.seq, n.body, n.archived_at, n.created_at, n.updated_at, n.link_kind, n.reminder_id, n.card_id, n.snapshot, n.archived_card, n.record_id, n.attachment_count, n.posted_at, n.origin, n.reply_to_id, n.is_reply
 FROM notes n
 LEFT JOIN note_reminders r ON r.id = n.reminder_id AND r.owner_id = n.owner_id
 LEFT JOIN note_cards c ON c.id = n.card_id AND c.owner_id = n.owner_id
@@ -670,6 +738,8 @@ func (q *Queries) SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Not
 			&i.AttachmentCount,
 			&i.PostedAt,
 			&i.Origin,
+			&i.ReplyToID,
+			&i.IsReply,
 		); err != nil {
 			return nil, err
 		}
@@ -742,7 +812,7 @@ const updateNote = `-- name: UpdateNote :one
 UPDATE notes
 SET body = $3, archived_at = $4, archived_card = $5, updated_at = now()
 WHERE id = $1 AND owner_id = $2
-RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin
+RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
 `
 
 type UpdateNoteParams struct {
@@ -779,6 +849,8 @@ func (q *Queries) UpdateNote(ctx context.Context, arg UpdateNoteParams) (Note, e
 		&i.AttachmentCount,
 		&i.PostedAt,
 		&i.Origin,
+		&i.ReplyToID,
+		&i.IsReply,
 	)
 	return i, err
 }
