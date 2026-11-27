@@ -91,3 +91,9 @@ _Avoid_: timestamped record, scheduled record
 **Feed**:
 An owner's notes in order of when they were posted (or, for a budget record's note, the record's date), newest last, like a chat with themselves. Every budget record has a note in it (ADR-0005).
 _Avoid_: chat, inbox, timeline, stream
+
+### Export
+
+**Kanban part**:
+The owner's coreban data as one part of a coregateway export: boards with their columns, labels and cards, reminders with how far they have got, and Feed notes with their attachments' details but not their files. Importing it keeps every id, so links between notes, cards, reminders and budget records survive; what the owner already has is skipped, and an imported reminder never sends for a time already past.
+_Avoid_: backup, dump, board export

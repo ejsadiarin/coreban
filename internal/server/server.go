@@ -8,6 +8,7 @@ import (
 
 	"github.com/ejsadiarin/coreban/internal/attachment"
 	"github.com/ejsadiarin/coreban/internal/board"
+	"github.com/ejsadiarin/coreban/internal/export"
 	"github.com/ejsadiarin/coreban/internal/note"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 	"github.com/ejsadiarin/coreban/internal/settings"
@@ -25,6 +26,7 @@ type Server struct {
 	Reminders    *reminder.Handler
 	Notes        *note.Handler
 	Attachments  *attachment.Handler
+	Export       *export.Handler
 }
 
 // New wires a Server. It panics on a nil authenticate: serving the API
@@ -50,6 +52,9 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		// the same clock and cap the server is given.
 		Notes:       &note.Handler{Store: &note.Store{Pool: pool, Reminders: reminders.Render}, Zones: settingsStore},
 		Attachments: &attachment.Handler{Store: &attachment.Store{Pool: pool}, Quota: attachment.DefaultQuota},
+		// The kanban part of the official export (coregateway ADR-0008),
+		// held to the same reminder cap.
+		Export: &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }}},
 	}
 }
 
@@ -58,6 +63,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 func (s *Server) UseAttachments(b *attachment.Bucket, quota int64) {
 	s.Attachments.Bucket, s.Attachments.Quota = b, quota
 	s.Notes.Store.Bucket = b
+	s.Export.Store.Bucket = b
 }
 
 // UseCleaner wakes c whenever a deleted note queues files for deletion.

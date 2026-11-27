@@ -1,0 +1,163 @@
+// Package export is coreban's kanban part of the official export
+// (coregateway ADR-0008): boards with their columns, labels and cards,
+// reminders, and notes with their attachments' metadata. Its data is export
+// types of its own, never database rows.
+package export
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/ejsadiarin/coreban/internal/reminder"
+)
+
+const (
+	PartName    = "kanban"
+	PartFormat  = "coregateway.kanban"
+	PartVersion = 1
+	PartSchema  = "https://raw.githubusercontent.com/ejsadiarin/coreban/main/schemas/kanban.v1.json"
+)
+
+// ErrUnreadable is a file that is not a kanban part this service can read.
+var ErrUnreadable = errors.New("not a readable kanban part")
+
+type Part struct {
+	Schema     string     `json:"$schema"`
+	Format     string     `json:"format"`
+	Version    int        `json:"version"`
+	ExportedAt time.Time  `json:"exported_at"`
+	Source     PartSource `json:"source"`
+	Data       Data       `json:"data"`
+}
+
+type PartSource struct {
+	Service string `json:"service"`
+}
+
+type Data struct {
+	Boards    []Board    `json:"boards"`
+	Reminders []Reminder `json:"reminders"`
+	Notes     []Note     `json:"notes"`
+}
+
+type Board struct {
+	ID        uuid.UUID  `json:"id"`
+	Name      string     `json:"name"`
+	Columns   []Column   `json:"columns"`
+	Labels    []Label    `json:"labels"`
+	Cards     []Card     `json:"cards"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// Column is a board's stage; its status decides its cards' (coreban ADR-0001).
+type Column struct {
+	ID        uuid.UUID  `json:"id"`
+	Name      string     `json:"name"`
+	Status    string     `json:"status"`
+	Position  int32      `json:"position"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+}
+
+type Label struct {
+	ID        uuid.UUID  `json:"id"`
+	Name      string     `json:"name"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+}
+
+type Card struct {
+	ID          uuid.UUID   `json:"id"`
+	ColumnID    uuid.UUID   `json:"column_id"`
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
+	Position    float64     `json:"position"`
+	DueDate     *string     `json:"due_date"`
+	DueAt       *time.Time  `json:"due_at"`
+	ArchivedAt  *time.Time  `json:"archived_at"`
+	Labels      []uuid.UUID `json:"labels"`
+	CreatedAt   *time.Time  `json:"created_at,omitempty"`
+	UpdatedAt   *time.Time  `json:"updated_at,omitempty"`
+}
+
+// Reminder carries its schedule and how far it has got: NextAt and
+// LastSentAt. An imported reminder never sends an occurrence in the past.
+type Reminder struct {
+	ID           uuid.UUID         `json:"id"`
+	Message      string            `json:"message"`
+	CardID       *uuid.UUID        `json:"card_id"`
+	Schedule     reminder.Schedule `json:"schedule"`
+	Zone         *string           `json:"zone"`
+	NextAt       *time.Time        `json:"next_at"`
+	LastSentAt   *time.Time        `json:"last_sent_at"`
+	LastSentLate bool              `json:"last_sent_late"`
+	CreatedAt    *time.Time        `json:"created_at,omitempty"`
+}
+
+// Note is a Feed note: text, a link to a reminder, card or budget record,
+// or attachments. Snapshot is what a link showed when its target was
+// deleted.
+type Note struct {
+	ID           uuid.UUID       `json:"id"`
+	Body         *string         `json:"body"`
+	Link         *Link           `json:"link"`
+	Snapshot     json.RawMessage `json:"snapshot,omitempty"`
+	ArchivedCard bool            `json:"archived_card"`
+	ArchivedAt   *time.Time      `json:"archived_at"`
+	PostedAt     time.Time       `json:"posted_at"`
+	Origin       string          `json:"origin"`
+	IsReply      bool            `json:"is_reply"`
+	ReplyTo      *uuid.UUID      `json:"reply_to"`
+	Attachments  []Attachment    `json:"attachments"`
+	CreatedAt    *time.Time      `json:"created_at,omitempty"`
+	UpdatedAt    *time.Time      `json:"updated_at,omitempty"`
+}
+
+// Link is what a linked note points at. A budget record is corefinance's,
+// linked by its id.
+type Link struct {
+	Kind       string     `json:"kind"`
+	ReminderID *uuid.UUID `json:"reminder_id,omitempty"`
+	CardID     *uuid.UUID `json:"card_id,omitempty"`
+	RecordID   *uuid.UUID `json:"record_id,omitempty"`
+}
+
+// Attachment is a photo or video's metadata; the file itself is not in an
+// export.
+type Attachment struct {
+	ID          uuid.UUID  `json:"id"`
+	Position    int16      `json:"position"`
+	Kind        string     `json:"kind"`
+	ContentType string     `json:"content_type"`
+	SizeBytes   int64      `json:"size_bytes"`
+	Width       *int32     `json:"width"`
+	Height      *int32     `json:"height"`
+	PosterBytes *int64     `json:"poster_bytes"`
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+}
+
+// ReadPart reads a kanban part and returns its data with its version.
+func ReadPart(raw []byte) (*Data, int, error) {
+	var top struct {
+		Format  string          `json:"format"`
+		Version int             `json:"version"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, 0, fmt.Errorf("%w: %v", ErrUnreadable, err)
+	}
+	if top.Format != PartFormat {
+		return nil, 0, fmt.Errorf("%w: format %q is not %s", ErrUnreadable, top.Format, PartFormat)
+	}
+	if top.Version < 1 || top.Version > PartVersion {
+		return nil, 0, fmt.Errorf("%w: version %d is not supported (this service reads up to %d)", ErrUnreadable, top.Version, PartVersion)
+	}
+	var data Data
+	if err := json.Unmarshal(top.Data, &data); err != nil {
+		return nil, 0, fmt.Errorf("%w: data: %v", ErrUnreadable, err)
+	}
+	return &data, top.Version, nil
+}

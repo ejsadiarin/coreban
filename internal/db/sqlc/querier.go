@@ -157,6 +157,43 @@ type Querier interface {
 	NextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error)
 	// When the next queued file is due, if any is queued.
 	NextDeletion(ctx context.Context) (pgtype.Timestamptz, error)
+	// Only attachments posted on a note: an upload still in flight isn't data.
+	PartAttachments(ctx context.Context, ownerID uuid.UUID) ([]Attachment, error)
+	// The kanban part of an export (coregateway ADR-0008). Import keeps each
+	// row's id: a row the owner already has is skipped (ON CONFLICT DO
+	// NOTHING), and ids another owner holds are found first and fail it.
+	PartBoards(ctx context.Context, ownerID uuid.UUID) ([]Board, error)
+	PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]CardLabel, error)
+	PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, error)
+	PartColumnExists(ctx context.Context, id uuid.UUID) (bool, error)
+	PartColumns(ctx context.Context, ownerID uuid.UUID) ([]Column, error)
+	PartCountReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
+	// Ids in the file that belong to someone other than the importing owner.
+	PartForeignIDs(ctx context.Context, arg PartForeignIDsParams) ([]PartForeignIDsRow, error)
+	PartImportAttachment(ctx context.Context, arg PartImportAttachmentParams) (int64, error)
+	PartImportBoard(ctx context.Context, arg PartImportBoardParams) (int64, error)
+	PartImportCard(ctx context.Context, arg PartImportCardParams) (int64, error)
+	PartImportCardLabel(ctx context.Context, arg PartImportCardLabelParams) error
+	// (board_id, position) is deferrable, which ON CONFLICT can't arbitrate
+	// on, so only the id is: a taken position fails the import.
+	PartImportColumn(ctx context.Context, arg PartImportColumnParams) (int64, error)
+	PartImportLabel(ctx context.Context, arg PartImportLabelParams) (int64, error)
+	PartImportNote(ctx context.Context, arg PartImportNoteParams) (int64, error)
+	PartImportReminder(ctx context.Context, arg PartImportReminderParams) (int64, error)
+	// A board's label of this name, ignoring case.
+	PartLabelByName(ctx context.Context, arg PartLabelByNameParams) (uuid.UUID, error)
+	PartLabels(ctx context.Context, ownerID uuid.UUID) ([]Label, error)
+	// The next free position on a board, for a column added to one the owner
+	// already has.
+	PartNextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error)
+	PartNotes(ctx context.Context, ownerID uuid.UUID) ([]Note, error)
+	PartOwnedCards(ctx context.Context, arg PartOwnedCardsParams) ([]uuid.UUID, error)
+	PartOwnedNotes(ctx context.Context, arg PartOwnedNotesParams) ([]uuid.UUID, error)
+	// Which of these ids are the owner's own reminders, cards and notes, for
+	// links that must point at something that exists.
+	PartOwnedReminders(ctx context.Context, arg PartOwnedRemindersParams) ([]uuid.UUID, error)
+	PartReminders(ctx context.Context, ownerID uuid.UUID) ([]Reminder, error)
+	PartSetReplyTo(ctx context.Context, arg PartSetReplyToParams) error
 	PlaceCard(ctx context.Context, arg PlaceCardParams) error
 	// timezone is the owner's zone at their first save; afterwards only
 	// RecordOwnerTimezone changes it.

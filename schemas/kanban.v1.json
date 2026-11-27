@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ejsadiarin/coreban/main/schemas/kanban.v1.json",
+  "title": "coregateway kanban part, version 1",
+  "description": "One owner's coreban data: boards with columns, labels and cards, reminders, and Feed notes with their attachments' metadata (coregateway ADR-0008). Ids are kept on import; a row the importing owner already has is skipped. Attachment files are not included.",
+  "type": "object",
+  "required": ["format", "version", "exported_at", "data"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "coregateway.kanban" },
+    "version": { "const": 1 },
+    "exported_at": { "type": "string", "format": "date-time" },
+    "source": { "type": "object", "properties": { "service": { "type": "string" } } },
+    "data": {
+      "type": "object",
+      "required": ["boards", "reminders", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "boards": { "type": "array", "items": { "$ref": "#/$defs/board" } },
+        "reminders": { "type": "array", "items": { "$ref": "#/$defs/reminder" } },
+        "notes": { "type": "array", "items": { "$ref": "#/$defs/note" } }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "format": "uuid" },
+    "optionalId": { "type": ["string", "null"], "format": "uuid" },
+    "time": { "type": "string", "format": "date-time" },
+    "optionalTime": { "type": ["string", "null"], "format": "date-time" },
+    "name": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "board": {
+      "type": "object",
+      "required": ["id", "name", "columns", "labels", "cards"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "columns": { "type": "array", "items": { "$ref": "#/$defs/column" } },
+        "labels": { "type": "array", "items": { "$ref": "#/$defs/label" } },
+        "cards": { "type": "array", "items": { "$ref": "#/$defs/card" } },
+        "created_at": { "$ref": "#/$defs/optionalTime" },
+        "updated_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    },
+    "column": {
+      "description": "A board's stage; its status is its cards' status.",
+      "type": "object",
+      "required": ["id", "name", "status", "position"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "status": { "enum": ["todo", "in_progress", "done"] },
+        "position": { "type": "integer", "minimum": 0 },
+        "created_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    },
+    "label": {
+      "type": "object",
+      "required": ["id", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "created_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    },
+    "card": {
+      "type": "object",
+      "required": ["id", "column_id", "title", "description", "position", "labels"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "column_id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/name" },
+        "description": { "type": "string" },
+        "position": { "type": "number" },
+        "due_date": { "type": ["string", "null"], "format": "date" },
+        "due_at": { "$ref": "#/$defs/optionalTime" },
+        "archived_at": { "$ref": "#/$defs/optionalTime" },
+        "labels": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "created_at": { "$ref": "#/$defs/optionalTime" },
+        "updated_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    },
+    "schedule": {
+      "description": "When a reminder fires: once at an instant, or daily, weekly or every N days at a time of day in zone.",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["once", "daily", "weekly", "every"] },
+        "at": { "$ref": "#/$defs/time" },
+        "time": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
+        "weekdays": { "type": "array", "items": { "enum": ["MO", "TU", "WE", "TH", "FR", "SA", "SU"] } },
+        "days": { "type": "integer", "minimum": 1, "maximum": 365 },
+        "from": { "type": "string", "format": "date" }
+      }
+    },
+    "reminder": {
+      "description": "A reminder with how far it has got. On import it carries on from its next occurrence after now, never sending one in the past.",
+      "type": "object",
+      "required": ["id", "message", "schedule"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "message": { "$ref": "#/$defs/name" },
+        "card_id": { "$ref": "#/$defs/optionalId" },
+        "schedule": { "$ref": "#/$defs/schedule" },
+        "zone": { "type": ["string", "null"], "description": "The IANA zone a recurring schedule reads its time of day in." },
+        "next_at": { "$ref": "#/$defs/optionalTime" },
+        "last_sent_at": { "$ref": "#/$defs/optionalTime" },
+        "last_sent_late": { "type": "boolean" },
+        "created_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    },
+    "link": {
+      "description": "What a linked note points at. A budget record (expense or income) is corefinance's, linked by its id.",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["reminder", "card", "expense", "income"] },
+        "reminder_id": { "$ref": "#/$defs/id" },
+        "card_id": { "$ref": "#/$defs/id" },
+        "record_id": { "$ref": "#/$defs/id" }
+      }
+    },
+    "attachment": {
+      "description": "A photo or video's metadata; the file is not in the export.",
+      "type": "object",
+      "required": ["id", "position", "kind", "content_type", "size_bytes"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "position": { "type": "integer", "minimum": 0, "maximum": 9 },
+        "kind": { "enum": ["image", "video"] },
+        "content_type": { "type": "string" },
+        "size_bytes": { "type": "integer", "minimum": 1 },
+        "width": { "type": ["integer", "null"], "minimum": 1 },
+        "height": { "type": ["integer", "null"], "minimum": 1 },
+        "poster_bytes": { "type": ["integer", "null"], "minimum": 1 },
+        "created_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    },
+    "note": {
+      "type": "object",
+      "required": ["id", "posted_at", "origin", "is_reply", "attachments"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "body": { "type": ["string", "null"], "maxLength": 4000 },
+        "link": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/link" }] },
+        "snapshot": { "description": "What a link showed when its target was deleted." },
+        "archived_card": { "type": "boolean" },
+        "archived_at": { "$ref": "#/$defs/optionalTime" },
+        "posted_at": { "$ref": "#/$defs/time" },
+        "origin": { "enum": ["feed", "budget"] },
+        "is_reply": { "type": "boolean" },
+        "reply_to": { "$ref": "#/$defs/optionalId" },
+        "attachments": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/attachment" } },
+        "created_at": { "$ref": "#/$defs/optionalTime" },
+        "updated_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    }
+  }
+}

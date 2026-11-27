@@ -1,0 +1,142 @@
+-- The kanban part of an export (coregateway ADR-0008). Import keeps each
+-- row's id: a row the owner already has is skipped (ON CONFLICT DO
+-- NOTHING), and ids another owner holds are found first and fail it.
+
+-- name: PartBoards :many
+SELECT * FROM boards WHERE owner_id = $1 ORDER BY created_at, id;
+
+-- name: PartColumns :many
+SELECT c.* FROM columns c JOIN boards b ON b.id = c.board_id
+WHERE b.owner_id = $1 ORDER BY c.board_id, c.position;
+
+-- name: PartLabels :many
+SELECT l.* FROM labels l JOIN boards b ON b.id = l.board_id
+WHERE b.owner_id = $1 ORDER BY l.board_id, l.created_at, l.id;
+
+-- name: PartCards :many
+SELECT k.* FROM cards k JOIN boards b ON b.id = k.board_id
+WHERE b.owner_id = $1 ORDER BY k.board_id, k.column_id, k.position, k.id;
+
+-- name: PartCardLabels :many
+SELECT cl.card_id, cl.label_id FROM card_labels cl
+JOIN cards k ON k.id = cl.card_id JOIN boards b ON b.id = k.board_id
+WHERE b.owner_id = $1 ORDER BY cl.card_id, cl.label_id;
+
+-- name: PartReminders :many
+SELECT * FROM reminders WHERE owner_id = $1 ORDER BY created_at, id;
+
+-- name: PartNotes :many
+SELECT * FROM notes WHERE owner_id = $1 ORDER BY seq;
+
+-- Only attachments posted on a note: an upload still in flight isn't data.
+-- name: PartAttachments :many
+SELECT * FROM attachments WHERE owner_id = $1 AND note_id IS NOT NULL ORDER BY note_id, position;
+
+-- Ids in the file that belong to someone other than the importing owner.
+-- name: PartForeignIDs :many
+SELECT b.id, 'board'::text AS entity FROM boards b
+WHERE b.id = ANY(sqlc.arg(board_ids)::uuid[]) AND b.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT c.id, 'column'::text FROM columns c JOIN boards b ON b.id = c.board_id
+WHERE c.id = ANY(sqlc.arg(column_ids)::uuid[]) AND b.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT l.id, 'label'::text FROM labels l JOIN boards b ON b.id = l.board_id
+WHERE l.id = ANY(sqlc.arg(label_ids)::uuid[]) AND b.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT k.id, 'card'::text FROM cards k JOIN boards b ON b.id = k.board_id
+WHERE k.id = ANY(sqlc.arg(card_ids)::uuid[]) AND b.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT r.id, 'reminder'::text FROM reminders r
+WHERE r.id = ANY(sqlc.arg(reminder_ids)::uuid[]) AND r.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT n.id, 'note'::text FROM notes n
+WHERE n.id = ANY(sqlc.arg(note_ids)::uuid[]) AND n.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT a.id, 'attachment'::text FROM attachments a
+WHERE a.id = ANY(sqlc.arg(attachment_ids)::uuid[]) AND a.owner_id <> sqlc.arg(owner_id)::uuid;
+
+-- name: PartImportBoard :execrows
+INSERT INTO boards (id, owner_id, name, created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(name),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()), COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartColumnExists :one
+SELECT EXISTS (SELECT 1 FROM columns WHERE id = $1)::boolean;
+
+-- The next free position on a board, for a column added to one the owner
+-- already has.
+-- name: PartNextColumnPosition :one
+SELECT (COALESCE(max(position), -1) + 1)::integer FROM columns WHERE board_id = $1;
+
+-- (board_id, position) is deferrable, which ON CONFLICT can't arbitrate
+-- on, so only the id is: a taken position fails the import.
+-- name: PartImportColumn :execrows
+INSERT INTO columns (id, board_id, name, status, position, created_at)
+VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(name), sqlc.arg(status), sqlc.arg(position),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+ON CONFLICT (id) DO NOTHING;
+
+-- A board's label of this name, ignoring case.
+-- name: PartLabelByName :one
+SELECT id FROM labels WHERE board_id = $1 AND lower(name) = lower(sqlc.arg(name)::text);
+
+-- name: PartImportLabel :execrows
+INSERT INTO labels (id, board_id, name, created_at)
+VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(name), COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartImportCard :execrows
+INSERT INTO cards (id, board_id, column_id, title, description, position, due_date, due_at, archived_at,
+                   created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(column_id), sqlc.arg(title), sqlc.arg(description),
+        sqlc.arg(position), sqlc.narg(due_date), sqlc.narg(due_at), sqlc.narg(archived_at),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()), COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartImportCardLabel :exec
+INSERT INTO card_labels (card_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: PartImportReminder :execrows
+INSERT INTO reminders (id, owner_id, message, starts_at, rrule, local_start, next_fire_at, next_tz, card_id,
+                       last_delivery_at, last_delivery_late, created_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(message), sqlc.narg(starts_at), sqlc.narg(rrule),
+        sqlc.narg(local_start), sqlc.narg(next_fire_at), sqlc.narg(next_tz), sqlc.narg(card_id),
+        sqlc.narg(last_delivery_at), sqlc.arg(last_delivery_late), COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartCountReminders :one
+SELECT count(*) FROM reminders WHERE owner_id = $1;
+
+-- Which of these ids are the owner's own reminders, cards and notes, for
+-- links that must point at something that exists.
+-- name: PartOwnedReminders :many
+SELECT id FROM reminders WHERE owner_id = sqlc.arg(owner_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: PartOwnedCards :many
+SELECT k.id FROM cards k JOIN boards b ON b.id = k.board_id
+WHERE b.owner_id = sqlc.arg(owner_id) AND k.id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: PartOwnedNotes :many
+SELECT id FROM notes WHERE owner_id = sqlc.arg(owner_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: PartImportNote :execrows
+INSERT INTO notes (id, owner_id, body, archived_at, link_kind, reminder_id, card_id, snapshot, archived_card,
+                   record_id, attachment_count, posted_at, origin, is_reply, created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.narg(body), sqlc.narg(archived_at), sqlc.narg(link_kind),
+        sqlc.narg(reminder_id), sqlc.narg(card_id), sqlc.narg(snapshot), sqlc.arg(archived_card),
+        sqlc.narg(record_id), sqlc.arg(attachment_count), COALESCE(sqlc.narg(posted_at)::timestamptz, now()),
+        sqlc.arg(origin), sqlc.arg(is_reply),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()), COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartSetReplyTo :exec
+UPDATE notes SET reply_to_id = sqlc.arg(reply_to_id) WHERE id = sqlc.arg(id) AND owner_id = sqlc.arg(owner_id);
+
+-- name: PartImportAttachment :execrows
+INSERT INTO attachments (id, owner_id, note_id, position, kind, content_type, size_bytes, width, height,
+                         poster_bytes, created_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(note_id), sqlc.arg(position), sqlc.arg(kind),
+        sqlc.arg(content_type), sqlc.arg(size_bytes), sqlc.narg(width), sqlc.narg(height), sqlc.narg(poster_bytes),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
