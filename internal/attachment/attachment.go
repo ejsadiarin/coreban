@@ -99,8 +99,8 @@ func (r Request) Check() *Refusal {
 	return nil
 }
 
-// bytes is what the request counts toward the quota.
-func (r Request) bytes() int64 {
+// Bytes is what the request counts toward the quota.
+func (r Request) Bytes() int64 {
 	n := r.Size
 	if r.Poster != nil {
 		n += r.Poster.Size

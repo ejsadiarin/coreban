@@ -34,7 +34,7 @@ func (s *Store) Reserve(ctx context.Context, owner, id uuid.UUID, r Request, quo
 			if err != nil {
 				return err
 			}
-			if used+r.bytes() > quota {
+			if used+r.Bytes() > quota {
 				return &QuotaError{Used: used, Quota: quota}
 			}
 		}

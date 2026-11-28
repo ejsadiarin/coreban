@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sort"
 	"strings"
@@ -195,7 +196,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 // another account's: then every row gets an id derived from the owner (see
 // adopt). A row the owner already has is skipped. A dry run rolls back. The error is the service's; a problem with the file is a
 // failed result.
-func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version int, dryRun bool) (*Result, error) {
+func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version int, dryRun bool, opts ImportOptions) (*Result, error) {
 	res := &Result{Part: PartName, Format: PartFormat, Version: version, DryRun: dryRun, Status: StatusImported,
 		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "reminders": {}, "notes": {}, "attachments": {}},
 		Errors: []Problem{}, Warnings: []Problem{}}
@@ -206,7 +207,8 @@ func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version
 	}
 	defer tx.Rollback(ctx)
 
-	in := &importer{store: s, q: dbgen.New(tx), owner: owner, data: data, res: res, now: s.now()}
+	in := &importer{store: s, q: dbgen.New(tx), owner: owner, data: data, res: res, now: s.now(), dryRun: dryRun,
+		media: opts.Media, quota: opts.Quota, original: map[uuid.UUID]uuid.UUID{}}
 	err = in.run(ctx)
 	var f *failure
 	switch {
@@ -229,13 +231,45 @@ func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version
 	return res, nil
 }
 
+// ImportOptions are what an import brings besides the part.
+type ImportOptions struct {
+	// Media is the files sent with the part, if any.
+	Media Media
+	// Quota is how many attachment bytes the owner may store (0: none).
+	Quota int64
+}
+
+// Media is the attachment files sent with an import, named by the ids in
+// the file (before a copy derives new ones): "<id>" and "<id>.poster".
+type Media interface {
+	Size(name string) (int64, bool)
+	Open(name string) (io.ReadCloser, error)
+}
+
+// UploadLease is how long an import's uploaded files are kept from the
+// cleaner while it runs. An import that doesn't commit leaves them queued,
+// and they are deleted once it runs out.
+const UploadLease = 6 * time.Hour
+
 type importer struct {
-	store *Store
-	q     *dbgen.Queries
-	owner uuid.UUID
-	data  *Data
-	res   *Result
-	now   time.Time
+	store  *Store
+	q      *dbgen.Queries
+	owner  uuid.UUID
+	data   *Data
+	res    *Result
+	now    time.Time
+	dryRun bool
+	media  Media
+	quota  int64
+	// original is a copied attachment's id in the file, by its new id.
+	original map[uuid.UUID]uuid.UUID
+	uploads  []upload
+}
+
+// upload is a file the import stores in the bucket.
+type upload struct {
+	key, name, contentType string
+	size                   int64
 }
 
 func (in *importer) count(entity string, rows int64) {
@@ -266,7 +300,10 @@ func (in *importer) run(ctx context.Context) error {
 	if err := in.reminders(ctx); err != nil {
 		return err
 	}
-	return in.notes(ctx)
+	if err := in.notes(ctx); err != nil {
+		return err
+	}
+	return in.storeFiles(ctx)
 }
 
 // checkIDs refuses a file with a missing or repeated id.
@@ -415,7 +452,9 @@ func (in *importer) adopt(ctx context.Context) error {
 			l.ReminderID, l.CardID, l.RecordID = toOpt(l.ReminderID), toOpt(l.CardID), toOpt(l.RecordID)
 		}
 		for j := range n.Attachments {
-			n.Attachments[j].ID = to(n.Attachments[j].ID)
+			a := &n.Attachments[j]
+			in.original[to(a.ID)] = a.ID
+			a.ID = to(a.ID)
 		}
 	}
 	return nil
@@ -728,17 +767,15 @@ func (in *importer) notes(ctx context.Context) error {
 	return nil
 }
 
-// files is a note's attachments whose files are in storage under the
-// owner, in position order. The rest are reported and left out.
+// files is a note's attachments whose files the owner will have, in
+// position order: each is in the bucket already (a restore), or comes with
+// the import. The rest are reported and left out.
 func (in *importer) files(ctx context.Context, n Note) ([]Attachment, error) {
 	var out []Attachment
 	for _, a := range n.Attachments {
-		ok := false
-		if b := in.store.Bucket; b != nil {
-			var err error
-			if _, ok, err = b.Size(ctx, attachment.Key(in.owner, a.ID)); err != nil {
-				return nil, err
-			}
+		ok, err := in.file(ctx, &a)
+		if err != nil {
+			return nil, err
 		}
 		if !ok {
 			in.warn("attachment", a.ID, "its file isn't in storage, so it was left out")
@@ -752,6 +789,114 @@ func (in *importer) files(ctx context.Context, n Note) ([]Attachment, error) {
 		out[i].Position = int16(i)
 	}
 	return out, nil
+}
+
+// file decides where an attachment's file comes from. A file already in
+// the bucket is kept, unless it is queued for deletion; otherwise the
+// import's own file is checked as an upload would be and planned for
+// upload. A video whose poster didn't come keeps no poster.
+func (in *importer) file(ctx context.Context, a *Attachment) (bool, error) {
+	b := in.store.Bucket
+	if b == nil {
+		return false, nil
+	}
+	key, posterKey := attachment.Key(in.owner, a.ID), attachment.PosterKey(in.owner, a.ID)
+	queued, err := in.q.PartQueuedKeys(ctx, []string{key})
+	if err != nil {
+		return false, err
+	}
+	if len(queued) == 0 {
+		if _, ok, err := b.Size(ctx, key); err != nil || ok {
+			return ok, err
+		}
+	}
+	if in.media == nil {
+		return false, nil
+	}
+	name := a.ID.String()
+	if orig, ok := in.original[a.ID]; ok {
+		name = orig.String()
+	}
+	size, ok := in.media.Size(name)
+	if !ok {
+		return false, nil
+	}
+	if size != a.SizeBytes {
+		return false, fail("attachment", a.ID, fmt.Sprintf("its file is %d bytes, but size_bytes says %d", size, a.SizeBytes))
+	}
+	req := attachment.Request{Kind: a.Kind, ContentType: a.ContentType, Size: a.SizeBytes, Width: a.Width, Height: a.Height}
+	posterSize, hasPoster := in.media.Size(name + ".poster")
+	if a.PosterBytes != nil && hasPoster {
+		if posterSize != *a.PosterBytes {
+			return false, fail("attachment", a.ID, fmt.Sprintf("its poster is %d bytes, but poster_bytes says %d", posterSize, *a.PosterBytes))
+		}
+		req.Poster = &struct {
+			Size int64 `json:"size"`
+		}{Size: posterSize}
+	} else {
+		a.PosterBytes = nil
+	}
+	if refused := req.Check(); refused != nil {
+		return false, fail("attachment", a.ID, refused.Reason)
+	}
+	in.uploads = append(in.uploads, upload{key: key, name: name, contentType: a.ContentType, size: size})
+	if req.Poster != nil {
+		in.uploads = append(in.uploads, upload{key: posterKey, name: name + ".poster",
+			contentType: attachment.PosterContentType, size: posterSize})
+	}
+	return true, nil
+}
+
+// storeFiles uploads the files the import brought, once its rows are in.
+// The owner's quota counts them (the rows just written included); going
+// over fails the part. Each file is queued for the cleaner first, in its
+// own transaction, and this transaction takes it off the queue, so a file
+// stays only if the import commits. A dry run uploads nothing.
+func (in *importer) storeFiles(ctx context.Context) error {
+	if len(in.uploads) == 0 {
+		return nil
+	}
+	if in.quota > 0 {
+		if err := in.q.LockAttachmentOwner(ctx, in.owner); err != nil {
+			return err
+		}
+		used, err := in.q.AttachmentUsage(ctx, in.owner)
+		if err != nil {
+			return err
+		}
+		if used > in.quota {
+			return &failure{problems: []Problem{{Entity: "attachment", Reason: fmt.Sprintf(
+				"these photos and videos would take you to %d MB of your %d MB of storage",
+				used>>20, in.quota>>20)}}}
+		}
+	}
+	if in.dryRun {
+		return nil
+	}
+	queue := dbgen.New(in.store.Pool)
+	keys := make([]string, 0, len(in.uploads))
+	for _, u := range in.uploads {
+		if err := queue.PartQueueUpload(ctx, dbgen.PartQueueUploadParams{Key: u.key, OwnerID: in.owner,
+			SizeBytes: u.size, LeaseUntil: pgtype.Timestamptz{Time: in.now.Add(UploadLease), Valid: true}}); err != nil {
+			return err
+		}
+		keys = append(keys, u.key)
+	}
+	for _, u := range in.uploads {
+		if err := in.put(ctx, u); err != nil {
+			return fmt.Errorf("upload %s: %w", u.key, err)
+		}
+	}
+	return in.q.PartKeepUploads(ctx, keys)
+}
+
+func (in *importer) put(ctx context.Context, u upload) error {
+	f, err := in.media.Open(u.name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return in.store.Bucket.Put(ctx, u.key, u.contentType, f, u.size)
 }
 
 func (in *importer) owned(_ context.Context, ids []uuid.UUID, find func([]uuid.UUID) ([]uuid.UUID, error)) (map[uuid.UUID]bool, error) {

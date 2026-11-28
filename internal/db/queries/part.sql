@@ -160,3 +160,23 @@ VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(note_id), sqlc.arg(position),
         sqlc.arg(content_type), sqlc.arg(size_bytes), sqlc.narg(width), sqlc.narg(height), sqlc.narg(poster_bytes),
         COALESCE(sqlc.narg(created_at)::timestamptz, now()))
 ON CONFLICT DO NOTHING;
+
+-- One of the owner's posted attachments, for its file in a full export.
+-- name: PartAttachment :one
+SELECT * FROM attachments WHERE id = $1 AND owner_id = $2 AND note_id IS NOT NULL;
+
+-- Which of these files are queued for deletion: a restore can't keep one.
+-- name: PartQueuedKeys :many
+SELECT key FROM attachment_deletions WHERE key = ANY(sqlc.arg(keys)::text[]);
+
+-- An import queues each file it uploads before uploading it, in its own
+-- transaction, leased so the cleaner leaves it alone until lease_until.
+-- The import's own transaction takes the files back off the queue, so they
+-- stay only if it commits; otherwise the cleaner deletes them.
+-- name: PartQueueUpload :exec
+INSERT INTO attachment_deletions (key, owner_id, size_bytes, next_attempt_at)
+VALUES (sqlc.arg(key), sqlc.arg(owner_id), sqlc.arg(size_bytes), sqlc.arg(lease_until))
+ON CONFLICT (key) DO UPDATE SET next_attempt_at = EXCLUDED.next_attempt_at, size_bytes = EXCLUDED.size_bytes;
+
+-- name: PartKeepUploads :exec
+DELETE FROM attachment_deletions WHERE key = ANY(sqlc.arg(keys)::text[]);

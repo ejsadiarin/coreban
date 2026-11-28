@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -152,4 +153,28 @@ func (b *Bucket) Size(ctx context.Context, key string) (size int64, ok bool, err
 		return 0, false, err
 	}
 	return info.Size, true, nil
+}
+
+// Open reads key's file, with its size and content type. ok is false when
+// nothing is there.
+func (b *Bucket) Open(ctx context.Context, key string) (body io.ReadCloser, size int64, contentType string, ok bool, err error) {
+	info, err := b.client.StatObject(ctx, b.name, key, minio.StatObjectOptions{})
+	if err != nil {
+		if minio.ToErrorResponse(err).StatusCode == http.StatusNotFound {
+			return nil, 0, "", false, nil
+		}
+		return nil, 0, "", false, err
+	}
+	obj, err := b.client.GetObject(ctx, b.name, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, 0, "", false, err
+	}
+	return obj, info.Size, info.ContentType, true, nil
+}
+
+// Put stores size bytes of contentType from body at key, as coreban's own
+// call (an import), not through a link.
+func (b *Bucket) Put(ctx context.Context, key, contentType string, body io.Reader, size int64) error {
+	_, err := b.client.PutObject(ctx, b.name, key, body, size, minio.PutObjectOptions{ContentType: contentType})
+	return err
 }

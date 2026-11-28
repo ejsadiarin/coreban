@@ -63,7 +63,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 func (s *Server) UseAttachments(b *attachment.Bucket, quota int64) {
 	s.Attachments.Bucket, s.Attachments.Quota = b, quota
 	s.Notes.Store.Bucket = b
-	s.Export.Store.Bucket = b
+	s.Export.Store.Bucket, s.Export.Quota = b, quota
 }
 
 // UseCleaner wakes c whenever a deleted note queues files for deletion.

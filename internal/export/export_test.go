@@ -276,9 +276,10 @@ func TestKanbanImportKeepsAttachmentsWhoseFilesAreThere(t *testing.T) {
 
 	h := router(t, owner, b, "coreban:write")
 	file := exportOf(t, h)
-	// Losing the database but not the bucket: the notes go, the file stays
-	// (no cleaner runs here to delete it).
+	// Losing the database but not the bucket: the notes go, and so does
+	// the queue that would have deleted the file.
 	clear(t, pool, owner)
+	exec(t, pool, `DELETE FROM attachment_deletions WHERE owner_id = $1`, owner)
 
 	code, res := importInto(t, h, file, "")
 	if code != http.StatusOK || *res.Counts["attachments"] != (export.Count{Created: 1}) || len(res.Warnings) != 0 {

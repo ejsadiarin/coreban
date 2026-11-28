@@ -157,6 +157,8 @@ type Querier interface {
 	NextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error)
 	// When the next queued file is due, if any is queued.
 	NextDeletion(ctx context.Context) (pgtype.Timestamptz, error)
+	// One of the owner's posted attachments, for its file in a full export.
+	PartAttachment(ctx context.Context, arg PartAttachmentParams) (Attachment, error)
 	// Only attachments posted on a note: an upload still in flight isn't data.
 	PartAttachments(ctx context.Context, ownerID uuid.UUID) ([]Attachment, error)
 	// The kanban part of an export (coregateway ADR-0008). Import keeps each
@@ -181,6 +183,7 @@ type Querier interface {
 	PartImportLabel(ctx context.Context, arg PartImportLabelParams) (int64, error)
 	PartImportNote(ctx context.Context, arg PartImportNoteParams) (int64, error)
 	PartImportReminder(ctx context.Context, arg PartImportReminderParams) (int64, error)
+	PartKeepUploads(ctx context.Context, keys []string) error
 	// A board's label of this name, ignoring case.
 	PartLabelByName(ctx context.Context, arg PartLabelByNameParams) (uuid.UUID, error)
 	PartLabels(ctx context.Context, ownerID uuid.UUID) ([]Label, error)
@@ -195,6 +198,13 @@ type Querier interface {
 	// Which of these ids are the owner's own reminders, cards and notes, for
 	// links that must point at something that exists.
 	PartOwnedReminders(ctx context.Context, arg PartOwnedRemindersParams) ([]uuid.UUID, error)
+	// An import queues each file it uploads before uploading it, in its own
+	// transaction, leased so the cleaner leaves it alone until lease_until.
+	// The import's own transaction takes the files back off the queue, so they
+	// stay only if it commits; otherwise the cleaner deletes them.
+	PartQueueUpload(ctx context.Context, arg PartQueueUploadParams) error
+	// Which of these files are queued for deletion: a restore can't keep one.
+	PartQueuedKeys(ctx context.Context, keys []string) ([]string, error)
 	PartReminders(ctx context.Context, ownerID uuid.UUID) ([]Reminder, error)
 	PartSetReplyTo(ctx context.Context, arg PartSetReplyToParams) error
 	PlaceCard(ctx context.Context, arg PlaceCardParams) error

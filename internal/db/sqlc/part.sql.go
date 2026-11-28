@@ -12,6 +12,35 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const partAttachment = `-- name: PartAttachment :one
+SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at FROM attachments WHERE id = $1 AND owner_id = $2 AND note_id IS NOT NULL
+`
+
+type PartAttachmentParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+// One of the owner's posted attachments, for its file in a full export.
+func (q *Queries) PartAttachment(ctx context.Context, arg PartAttachmentParams) (Attachment, error) {
+	row := q.db.QueryRow(ctx, partAttachment, arg.ID, arg.OwnerID)
+	var i Attachment
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.NoteID,
+		&i.Position,
+		&i.Kind,
+		&i.ContentType,
+		&i.SizeBytes,
+		&i.Width,
+		&i.Height,
+		&i.PosterBytes,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const partAttachments = `-- name: PartAttachments :many
 SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at FROM attachments WHERE owner_id = $1 AND note_id IS NOT NULL ORDER BY note_id, position
 `
@@ -558,6 +587,15 @@ func (q *Queries) PartImportReminder(ctx context.Context, arg PartImportReminder
 	return result.RowsAffected(), nil
 }
 
+const partKeepUploads = `-- name: PartKeepUploads :exec
+DELETE FROM attachment_deletions WHERE key = ANY($1::text[])
+`
+
+func (q *Queries) PartKeepUploads(ctx context.Context, keys []string) error {
+	_, err := q.db.Exec(ctx, partKeepUploads, keys)
+	return err
+}
+
 const partLabelByName = `-- name: PartLabelByName :one
 SELECT id FROM labels WHERE board_id = $1 AND lower(name) = lower($2::text)
 `
@@ -789,6 +827,58 @@ func (q *Queries) PartOwnedReminders(ctx context.Context, arg PartOwnedReminders
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const partQueueUpload = `-- name: PartQueueUpload :exec
+INSERT INTO attachment_deletions (key, owner_id, size_bytes, next_attempt_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (key) DO UPDATE SET next_attempt_at = EXCLUDED.next_attempt_at, size_bytes = EXCLUDED.size_bytes
+`
+
+type PartQueueUploadParams struct {
+	Key        string             `json:"key"`
+	OwnerID    uuid.UUID          `json:"owner_id"`
+	SizeBytes  int64              `json:"size_bytes"`
+	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+}
+
+// An import queues each file it uploads before uploading it, in its own
+// transaction, leased so the cleaner leaves it alone until lease_until.
+// The import's own transaction takes the files back off the queue, so they
+// stay only if it commits; otherwise the cleaner deletes them.
+func (q *Queries) PartQueueUpload(ctx context.Context, arg PartQueueUploadParams) error {
+	_, err := q.db.Exec(ctx, partQueueUpload,
+		arg.Key,
+		arg.OwnerID,
+		arg.SizeBytes,
+		arg.LeaseUntil,
+	)
+	return err
+}
+
+const partQueuedKeys = `-- name: PartQueuedKeys :many
+SELECT key FROM attachment_deletions WHERE key = ANY($1::text[])
+`
+
+// Which of these files are queued for deletion: a restore can't keep one.
+func (q *Queries) PartQueuedKeys(ctx context.Context, keys []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, partQueuedKeys, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		items = append(items, key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
