@@ -8,7 +8,7 @@ SELECT * FROM boards WHERE owner_id = $1 ORDER BY created_at, id;
 
 -- name: PartColumns :many
 SELECT c.* FROM columns c JOIN boards b ON b.id = c.board_id
-WHERE b.owner_id = $1 ORDER BY c.board_id, c.position;
+WHERE b.owner_id = $1 ORDER BY c.board_id, c.position, c.id;
 
 -- name: PartLabels :many
 SELECT l.* FROM labels l JOIN boards b ON b.id = l.board_id
@@ -87,10 +87,8 @@ SELECT EXISTS (SELECT 1 FROM columns WHERE id = $1)::boolean;
 -- The next free position on a board, for a column added to one the owner
 -- already has.
 -- name: PartNextColumnPosition :one
-SELECT (COALESCE(max(position), -1) + 1)::integer FROM columns WHERE board_id = $1;
+SELECT (COALESCE(max(position), -1) + 1)::double precision FROM columns WHERE board_id = $1;
 
--- (board_id, position) is deferrable, which ON CONFLICT can't arbitrate
--- on, so only the id is: a taken position fails the import.
 -- name: PartImportColumn :execrows
 INSERT INTO columns (id, board_id, name, status, position, created_at)
 VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(name), sqlc.arg(status), sqlc.arg(position),

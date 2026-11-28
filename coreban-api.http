@@ -53,6 +53,19 @@ Content-Type: application/json
 
 DELETE {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE
 
+### Create a board with the web's id (Outbox queue resends) → 201; a resend → 200 as it is.
+### Every create and edit below also takes "edited_at" (RFC 3339, capped at now): a field
+### changes only when it is no older than that field's last edit (ADR-0007)
+
+POST {{host}}/api/coreban/boards
+Content-Type: application/json
+
+{
+  "id": "PASTE_NEW_UUID_HERE",
+  "name": "Homelab",
+  "edited_at": "2026-11-29T08:15:00+08:00"
+}
+
 # ─── Columns ───────────────────────────────────────────────────────────────
 # Every board keeps at least one column per status (todo, in_progress, done),
 # and a column holding any card can't be deleted: both refusals are 409 with
@@ -95,7 +108,8 @@ DELETE {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/columns/PASTE_COLUMN_UU
 # A card's status is its column's (ADR-0001). GET /boards/{id} lists each
 # column's cards in priority order.
 
-### Create a card at the bottom of a column → 201
+### Create a card at the bottom of a column → 201 (a column that is gone →
+### the board's first column, with "column_gone": true)
 
 POST {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/cards
 Content-Type: application/json

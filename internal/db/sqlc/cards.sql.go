@@ -21,27 +21,34 @@ func (q *Queries) ArchiveCard(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const createCard = `-- name: CreateCard :exec
-INSERT INTO cards (id, board_id, column_id, title, position)
+const createCard = `-- name: CreateCard :execrows
+INSERT INTO cards (id, board_id, column_id, title, position, field_edited_at)
 VALUES ($1, $2, $3, $4,
-        COALESCE((SELECT max(position) FROM cards WHERE column_id = $3), 0) + 1)
+        COALESCE((SELECT max(position) FROM cards WHERE column_id = $3), 0) + 1, $5)
+ON CONFLICT (id) DO NOTHING
 `
 
 type CreateCardParams struct {
-	ID       uuid.UUID `json:"id"`
-	BoardID  uuid.UUID `json:"board_id"`
-	ColumnID uuid.UUID `json:"column_id"`
-	Title    string    `json:"title"`
+	ID            uuid.UUID `json:"id"`
+	BoardID       uuid.UUID `json:"board_id"`
+	ColumnID      uuid.UUID `json:"column_id"`
+	Title         string    `json:"title"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
-func (q *Queries) CreateCard(ctx context.Context, arg CreateCardParams) error {
-	_, err := q.db.Exec(ctx, createCard,
+// An id already taken inserts nothing (0 rows).
+func (q *Queries) CreateCard(ctx context.Context, arg CreateCardParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createCard,
 		arg.ID,
 		arg.BoardID,
 		arg.ColumnID,
 		arg.Title,
+		arg.FieldEditedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteCard = `-- name: DeleteCard :execrows
@@ -261,7 +268,7 @@ func (q *Queries) ListColumnPositions(ctx context.Context, arg ListColumnPositio
 }
 
 const lockOwnedCard = `-- name: LockOwnedCard :one
-SELECT k.id, k.archived_at
+SELECT k.id, k.archived_at, k.field_edited_at
 FROM cards k
 JOIN boards b ON b.id = k.board_id
 WHERE k.id = $1 AND k.board_id = $2 AND b.owner_id = $3
@@ -275,14 +282,15 @@ type LockOwnedCardParams struct {
 }
 
 type LockOwnedCardRow struct {
-	ID         uuid.UUID          `json:"id"`
-	ArchivedAt pgtype.Timestamptz `json:"archived_at"`
+	ID            uuid.UUID          `json:"id"`
+	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
 }
 
 func (q *Queries) LockOwnedCard(ctx context.Context, arg LockOwnedCardParams) (LockOwnedCardRow, error) {
 	row := q.db.QueryRow(ctx, lockOwnedCard, arg.ID, arg.BoardID, arg.OwnerID)
 	var i LockOwnedCardRow
-	err := row.Scan(&i.ID, &i.ArchivedAt)
+	err := row.Scan(&i.ID, &i.ArchivedAt, &i.FieldEditedAt)
 	return i, err
 }
 
@@ -315,18 +323,24 @@ func (q *Queries) LockOwnedColumn(ctx context.Context, arg LockOwnedColumnParams
 
 const placeCard = `-- name: PlaceCard :exec
 UPDATE cards
-SET column_id = $2, position = $3, updated_at = now()
+SET column_id = $2, position = $3, field_edited_at = $4, updated_at = now()
 WHERE id = $1
 `
 
 type PlaceCardParams struct {
-	ID       uuid.UUID `json:"id"`
-	ColumnID uuid.UUID `json:"column_id"`
-	Position float64   `json:"position"`
+	ID            uuid.UUID `json:"id"`
+	ColumnID      uuid.UUID `json:"column_id"`
+	Position      float64   `json:"position"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
 func (q *Queries) PlaceCard(ctx context.Context, arg PlaceCardParams) error {
-	_, err := q.db.Exec(ctx, placeCard, arg.ID, arg.ColumnID, arg.Position)
+	_, err := q.db.Exec(ctx, placeCard,
+		arg.ID,
+		arg.ColumnID,
+		arg.Position,
+		arg.FieldEditedAt,
+	)
 	return err
 }
 
@@ -374,21 +388,23 @@ SET title = COALESCE($1, k.title),
     description = COALESCE($2, k.description),
     due_date = CASE WHEN $3::boolean THEN $4::date ELSE k.due_date END,
     due_at = CASE WHEN $3::boolean THEN $5::timestamptz ELSE k.due_at END,
+    field_edited_at = $6,
     updated_at = now()
 FROM boards b
-WHERE k.id = $6 AND k.board_id = $7
-  AND b.id = k.board_id AND b.owner_id = $8
+WHERE k.id = $7 AND k.board_id = $8
+  AND b.id = k.board_id AND b.owner_id = $9
 `
 
 type UpdateCardParams struct {
-	Title       pgtype.Text        `json:"title"`
-	Description pgtype.Text        `json:"description"`
-	SetDue      bool               `json:"set_due"`
-	DueDate     pgtype.Date        `json:"due_date"`
-	DueAt       pgtype.Timestamptz `json:"due_at"`
-	ID          uuid.UUID          `json:"id"`
-	BoardID     uuid.UUID          `json:"board_id"`
-	OwnerID     uuid.UUID          `json:"owner_id"`
+	Title         pgtype.Text        `json:"title"`
+	Description   pgtype.Text        `json:"description"`
+	SetDue        bool               `json:"set_due"`
+	DueDate       pgtype.Date        `json:"due_date"`
+	DueAt         pgtype.Timestamptz `json:"due_at"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
+	ID            uuid.UUID          `json:"id"`
+	BoardID       uuid.UUID          `json:"board_id"`
+	OwnerID       uuid.UUID          `json:"owner_id"`
 }
 
 // set_due replaces the due (both fields; NULLs clear it), else it's kept.
@@ -399,6 +415,7 @@ func (q *Queries) UpdateCard(ctx context.Context, arg UpdateCardParams) (int64, 
 		arg.SetDue,
 		arg.DueDate,
 		arg.DueAt,
+		arg.FieldEditedAt,
 		arg.ID,
 		arg.BoardID,
 		arg.OwnerID,

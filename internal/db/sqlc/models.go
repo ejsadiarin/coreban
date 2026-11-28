@@ -34,25 +34,27 @@ type AttachmentDeletion struct {
 }
 
 type Board struct {
-	ID        uuid.UUID          `json:"id"`
-	OwnerID   uuid.UUID          `json:"owner_id"`
-	Name      string             `json:"name"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID            uuid.UUID          `json:"id"`
+	OwnerID       uuid.UUID          `json:"owner_id"`
+	Name          string             `json:"name"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
 }
 
 type Card struct {
-	ID          uuid.UUID          `json:"id"`
-	BoardID     uuid.UUID          `json:"board_id"`
-	ColumnID    uuid.UUID          `json:"column_id"`
-	Title       string             `json:"title"`
-	Description string             `json:"description"`
-	Position    float64            `json:"position"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-	DueDate     pgtype.Date        `json:"due_date"`
-	DueAt       pgtype.Timestamptz `json:"due_at"`
-	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
+	ID            uuid.UUID          `json:"id"`
+	BoardID       uuid.UUID          `json:"board_id"`
+	ColumnID      uuid.UUID          `json:"column_id"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description"`
+	Position      float64            `json:"position"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	DueDate       pgtype.Date        `json:"due_date"`
+	DueAt         pgtype.Timestamptz `json:"due_at"`
+	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
 }
 
 type CardLabel struct {
@@ -61,12 +63,13 @@ type CardLabel struct {
 }
 
 type Column struct {
-	ID        uuid.UUID          `json:"id"`
-	BoardID   uuid.UUID          `json:"board_id"`
-	Name      string             `json:"name"`
-	Status    string             `json:"status"`
-	Position  int32              `json:"position"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID            uuid.UUID          `json:"id"`
+	BoardID       uuid.UUID          `json:"board_id"`
+	Name          string             `json:"name"`
+	Status        string             `json:"status"`
+	Position      float64            `json:"position"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
 }
 
 type Label struct {

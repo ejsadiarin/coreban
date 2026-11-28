@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 // RefusedError is a column change the board's invariants forbid. Its text
@@ -77,9 +79,16 @@ func refuseLastOfStatus(ctx context.Context, q *dbgen.Queries, boardID uuid.UUID
 }
 
 // AddColumn appends a column with a status to one of the owner's boards.
-func (s *Store) AddColumn(ctx context.Context, owner, boardID uuid.UUID, name string, status Status) (Column, error) {
-	var c Column
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+// A column the owner already holds under a web-picked id comes back as it
+// is, from whichever board it is on (created false); one another owner
+// holds is offline.ErrIDTaken.
+func (s *Store) AddColumn(ctx context.Context, owner, boardID uuid.UUID, n New, name string, status Status) (c Column, created bool, err error) {
+	if n.IDGiven {
+		if c, err = s.ownedColumn(ctx, owner, n.ID); !errors.Is(err, ErrColumnNotFound) {
+			return c, false, err
+		}
+	}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := lockBoard(ctx, q, owner, boardID); err != nil {
 			return err
@@ -88,20 +97,47 @@ func (s *Store) AddColumn(ctx context.Context, owner, boardID uuid.UUID, name st
 		if err != nil {
 			return err
 		}
-		c = Column{ID: uuid.New(), Name: name, Status: status, Position: pos, Cards: []Card{}}
-		if err := q.CreateColumn(ctx, dbgen.CreateColumnParams{
-			ID: c.ID, BoardID: boardID, Name: name, Status: string(status), Position: pos,
-		}); err != nil {
+		times := offline.EditTimes{}
+		times.Set(n.EditedAt, fieldName, fieldStatus, fieldPosition)
+		c = Column{ID: n.ID, Name: name, Status: status, Position: pos, Cards: []Card{}}
+		k, err := q.CreateColumn(ctx, dbgen.CreateColumnParams{
+			ID: c.ID, BoardID: boardID, Name: name, Status: string(status), Position: pos, FieldEditedAt: times.JSON(),
+		})
+		switch {
+		case err != nil:
 			return fmt.Errorf("insert column: %w", err)
+		case k == 0:
+			return errIDTaken
 		}
 		return nil
 	})
-	return c, err
+	if errors.Is(err, errIDTaken) {
+		if c, err = s.ownedColumn(ctx, owner, n.ID); errors.Is(err, ErrColumnNotFound) {
+			err = offline.ErrIDTaken
+		}
+		return c, false, err
+	}
+	return c, err == nil, err
+}
+
+// ownedColumn reads one of the owner's columns, with its cards, from
+// whichever board it is on.
+func (s *Store) ownedColumn(ctx context.Context, owner, id uuid.UUID) (Column, error) {
+	q := s.queries()
+	boardID, err := q.GetOwnedColumn(ctx, dbgen.GetOwnedColumnParams{ID: id, OwnerID: owner})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Column{}, ErrColumnNotFound
+	}
+	if err != nil {
+		return Column{}, err
+	}
+	return columnWithCards(ctx, q, boardID, id)
 }
 
 // EditColumn renames a column or changes its status, never leaving a status
-// without a column. Its cards follow the new status (ADR-0001).
-func (s *Store) EditColumn(ctx context.Context, owner, boardID, id uuid.UUID, e ColumnEdit) (Column, error) {
+// without a column. Its cards follow the new status (ADR-0001). Each field
+// changes only when at is no older than its last edit (ADR-0007).
+func (s *Store) EditColumn(ctx context.Context, owner, boardID, id uuid.UUID, e ColumnEdit, at time.Time) (Column, error) {
 	var c Column
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
@@ -112,14 +148,25 @@ func (s *Store) EditColumn(ctx context.Context, owner, boardID, id uuid.UUID, e 
 		if err != nil {
 			return err
 		}
-		p := dbgen.UpdateColumnParams{ID: id, BoardID: boardID, Name: text(e.Name)}
-		if e.Status != nil && string(*e.Status) != col.Status {
-			if err := refuseLastOfStatus(ctx, q, boardID, col, "changing its status"); err != nil {
-				return err
-			}
-			status := string(*e.Status)
-			p.Status = text(&status)
+		times, err := offline.ParseEditTimes(col.FieldEditedAt)
+		if err != nil {
+			return err
 		}
+		p := dbgen.UpdateColumnParams{ID: id, BoardID: boardID}
+		if e.Name != nil && times.Apply(fieldName, at) {
+			p.Name = text(e.Name)
+		}
+		if e.Status != nil && times.Wins(fieldStatus, at) {
+			if string(*e.Status) != col.Status {
+				if err := refuseLastOfStatus(ctx, q, boardID, col, "changing its status"); err != nil {
+					return err
+				}
+				status := string(*e.Status)
+				p.Status = text(&status)
+			}
+			times.Apply(fieldStatus, at)
+		}
+		p.FieldEditedAt = times.JSON()
 		if err := q.UpdateColumn(ctx, p); err != nil {
 			return fmt.Errorf("update column: %w", err)
 		}
@@ -129,37 +176,51 @@ func (s *Store) EditColumn(ctx context.Context, owner, boardID, id uuid.UUID, e 
 	return c, err
 }
 
-// MoveColumn puts a column at index among the board's columns (clamped to
-// either end) and renumbers them in order.
-func (s *Store) MoveColumn(ctx context.Context, owner, boardID, id uuid.UUID, index int) (Column, error) {
+// MoveColumn puts a column at index among the board's other columns
+// (clamped to either end), at the midpoint between its new neighbours
+// (ADR-0007), unless it was last moved after at. Only the moved column is
+// rewritten, unless repeated moves have exhausted the gap between its
+// neighbours, in which case the board's columns are renumbered first.
+func (s *Store) MoveColumn(ctx context.Context, owner, boardID, id uuid.UUID, index int, at time.Time) (Column, error) {
 	var c Column
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := lockBoard(ctx, q, owner, boardID); err != nil {
 			return err
 		}
-		cols, err := q.ListColumns(ctx, boardID)
+		col, err := getColumn(ctx, q, boardID, id)
 		if err != nil {
 			return err
 		}
-		order := make([]uuid.UUID, 0, len(cols))
-		for _, col := range cols {
-			if col.ID != id {
-				order = append(order, col.ID)
-			}
-		}
-		if len(order) == len(cols) {
-			return ErrColumnNotFound
-		}
-		index = max(0, min(index, len(order)))
-		order = append(order[:index], append([]uuid.UUID{id}, order[index:]...)...)
-		// Positions pass through duplicates while they are rewritten.
-		if _, err := tx.Exec(ctx, "SET CONSTRAINTS columns_board_id_position_key DEFERRED"); err != nil {
+		times, err := offline.ParseEditTimes(col.FieldEditedAt)
+		if err != nil {
 			return err
 		}
-		for pos, colID := range order {
-			if err := q.SetColumnPosition(ctx, dbgen.SetColumnPositionParams{ID: colID, BoardID: boardID, Position: int32(pos)}); err != nil {
-				return fmt.Errorf("renumber columns: %w", err)
+		if times.Apply(fieldPosition, at) {
+			cols, err := q.ListColumns(ctx, boardID)
+			if err != nil {
+				return err
+			}
+			positions := make([]float64, 0, len(cols))
+			for _, other := range cols {
+				if other.ID != id {
+					positions = append(positions, other.Position)
+				}
+			}
+			pos, ok := slotPosition(positions, index)
+			if !ok {
+				if err := q.RenumberColumns(ctx, dbgen.RenumberColumnsParams{BoardID: boardID, ID: id}); err != nil {
+					return fmt.Errorf("renumber columns: %w", err)
+				}
+				for i := range positions {
+					positions[i] = float64(i + 1)
+				}
+				pos, _ = slotPosition(positions, index)
+			}
+			if err := q.SetColumnPosition(ctx, dbgen.SetColumnPositionParams{
+				ID: id, BoardID: boardID, Position: pos, FieldEditedAt: times.JSON(),
+			}); err != nil {
+				return fmt.Errorf("place column: %w", err)
 			}
 		}
 		c, err = columnWithCards(ctx, q, boardID, id)

@@ -1,0 +1,297 @@
+package board_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/ejsadiarin/coreban/internal/testharness"
+)
+
+// Kanban through the web's Outbox queue (ADR-0007): creates take the
+// web's id, so a resend creates nothing, and edits apply field by field by
+// the device's edit time.
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+type offlineCard struct {
+	card
+	ArchivedAt *string `json:"archived_at"`
+	Due        *struct {
+		Date string `json:"date"`
+	} `json:"due"`
+	ColumnGone bool `json:"column_gone"`
+}
+
+type positioned struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Status   string  `json:"status"`
+	Position float64 `json:"position"`
+}
+
+func (o owner) must(method, path string, body any, want int) *httptest.ResponseRecorder {
+	o.t.Helper()
+	rec := o.do(method, path, body)
+	if rec.Code != want {
+		o.t.Fatalf("%s %s %v: status = %d, want %d, body %s", method, path, body, rec.Code, want, rec.Body)
+	}
+	return rec
+}
+
+// createRequests are each kind of create, for b, as a body that names id.
+func createRequests(b board) map[string]struct {
+	path string
+	body func(id string) map[string]any
+} {
+	return map[string]struct {
+		path string
+		body func(id string) map[string]any
+	}{
+		"board":  {"/api/coreban/boards", func(id string) map[string]any { return map[string]any{"id": id, "name": "Errands"} }},
+		"column": {columnsPath(b), func(id string) map[string]any { return map[string]any{"id": id, "name": "Later", "status": "todo"} }},
+		"card": {cardsPath(b), func(id string) map[string]any {
+			return map[string]any{"id": id, "column_id": b.Columns[0].ID, "title": "Buy stamps"}
+		}},
+	}
+}
+
+func TestKanbanCreatesWithTheWebsIdHappenOnce(t *testing.T) {
+	o, _ := newOwner(t)
+	b := o.create("Home")
+	for kind, c := range createRequests(b) {
+		id := uuid.NewString()
+		rec := o.do(http.MethodPost, c.path, c.body(id))
+		if rec.Code != http.StatusCreated || decode[positioned](t, rec).ID != id {
+			t.Fatalf("%s: status = %d, body %s; want 201 with the web's id", kind, rec.Code, rec.Body)
+		}
+		resend := c.body(id)
+		for _, f := range []string{"name", "title"} {
+			if _, ok := resend[f]; ok {
+				resend[f] = "resent differently"
+			}
+		}
+		rec = o.do(http.MethodPost, c.path, resend)
+		if rec.Code != http.StatusOK || decode[positioned](t, rec).ID != id || strings.Contains(rec.Body.String(), "resent") {
+			t.Errorf("%s resend: status = %d, body %s; want 200 with the record unchanged", kind, rec.Code, rec.Body)
+		}
+	}
+	got := o.get(b)
+	if len(got.Columns) != 4 || len(got.Columns[0].Cards) != 1 {
+		t.Errorf("board = %+v, want one column and one card added", got)
+	}
+	if n := len(o.list()); n != 2 {
+		t.Errorf("boards = %d, want 2", n)
+	}
+}
+
+func TestKanbanIdsMustBeUUIDsAndNotAnotherOwners(t *testing.T) {
+	o, _ := newOwner(t)
+	other, _ := newOwner(t)
+	b := o.create("Mine")
+	theirs := other.create("Their secret plans")
+	theirCard := other.createCard(theirs, theirs.Columns[0], "Their secret card")
+	taken := map[string]string{"board": theirs.ID, "column": theirs.Columns[0].ID, "card": theirCard.ID}
+
+	for kind, c := range createRequests(b) {
+		for _, bad := range []string{"nope", "", uuid.Nil.String()} {
+			if rec := o.do(http.MethodPost, c.path, c.body(bad)); rec.Code != http.StatusBadRequest {
+				t.Errorf("%s id %q: status = %d, want 400", kind, bad, rec.Code)
+			}
+		}
+		rec := o.do(http.MethodPost, c.path, c.body(taken[kind]))
+		if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), "secret") {
+			t.Errorf("%s with another owner's id: status = %d, body %s; want a plain 409", kind, rec.Code, rec.Body)
+		}
+	}
+	if got := o.get(b); len(got.Columns) != 3 || len(got.Columns[0].Cards) != 0 {
+		t.Errorf("board = %+v, want nothing added", got)
+	}
+	if got := other.get(theirs); got.Name != "Their secret plans" || len(got.Columns[0].Cards) != 1 {
+		t.Errorf("their board = %+v, want it untouched", got)
+	}
+}
+
+func TestBoardAndColumnEditsApplyFieldByFieldByEditTime(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	// Created at t0: a create's fields carry its edit time too.
+	b := decode[board](t, o.must(http.MethodPost, "/api/coreban/boards", map[string]any{"name": "v1", "edited_at": stamp(t0)}, http.StatusCreated))
+	path := "/api/coreban/boards/" + b.ID
+
+	o.must(http.MethodPatch, path, map[string]any{"name": "v3", "edited_at": stamp(t0.Add(3 * time.Minute))}, http.StatusOK)
+	if got := decode[board](t, o.do(http.MethodPatch, path, map[string]any{"name": "v2", "edited_at": stamp(t0.Add(2 * time.Minute))})); got.Name != "v3" {
+		t.Errorf("board name = %q, want the later edit v3", got.Name)
+	}
+
+	col := decode[column](t, o.must(http.MethodPost, columnsPath(b), map[string]any{"name": "Later", "status": "todo", "edited_at": stamp(t0)}, http.StatusCreated))
+	o.must(http.MethodPatch, columnPath(b, column{ID: col.ID}), map[string]any{"name": "Someday", "edited_at": stamp(t0.Add(2 * time.Minute))}, http.StatusOK)
+	o.must(http.MethodPatch, columnPath(b, column{ID: col.ID}), map[string]any{"status": "done", "edited_at": stamp(t0.Add(time.Minute))}, http.StatusOK)
+	got := decode[column](t, o.do(http.MethodPatch, columnPath(b, column{ID: col.ID}),
+		map[string]any{"name": "Older", "edited_at": stamp(t0.Add(time.Minute))}))
+	if got.Name != "Someday" || got.Status != "done" {
+		t.Errorf("column = %+v, want Someday:done (both edits, the older rename ignored)", got)
+	}
+
+	// A future edit time is capped at now, so a later real edit wins.
+	o.must(http.MethodPatch, path, map[string]any{"name": "fast clock", "edited_at": stamp(time.Now().Add(24 * time.Hour))}, http.StatusOK)
+	time.Sleep(5 * time.Millisecond)
+	if got := decode[board](t, o.do(http.MethodPatch, path, map[string]any{"name": "real clock"})); got.Name != "real clock" {
+		t.Errorf("board name = %q, want the later edit to beat the capped one", got.Name)
+	}
+
+	if rec := o.do(http.MethodPatch, path, map[string]any{"name": "x", "edited_at": "soon"}); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad edited_at: status = %d, want 400", rec.Code)
+	}
+	o.must(http.MethodDelete, path, nil, http.StatusNoContent)
+	if rec := o.do(http.MethodPatch, path, map[string]any{"name": "x", "edited_at": stamp(time.Now())}); rec.Code != http.StatusNotFound {
+		t.Errorf("rename of a deleted board: status = %d, want 404", rec.Code)
+	}
+}
+
+func TestColumnsMoveToMidpointsAndTheLaterMoveWins(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	b := o.create("Home") // Todo, Doing, Done at 0, 1, 2
+	done := b.Columns[2]
+	move := func(c column, index int, at time.Time) positioned {
+		return decode[positioned](t, o.do(http.MethodPost, columnPath(b, c)+"/move", map[string]any{"index": index, "edited_at": stamp(at)}))
+	}
+
+	if got := move(done, 1, t0.Add(2*time.Minute)); got.Position != 0.5 {
+		t.Errorf("position = %v, want the midpoint 0.5", got.Position)
+	}
+	move(done, 0, t0.Add(time.Minute)) // older: ignored
+	if got := o.columnNames(b); !slices.Equal(got, []string{"Todo:todo", "Done:done", "Doing:in_progress"}) {
+		t.Errorf("columns = %v, want Done second", got)
+	}
+	// Many moves into the same gap renumber the board rather than collide.
+	for i := range 60 {
+		move(b.Columns[0], 1, t0.Add(time.Duration(3+i)*time.Minute))
+		move(b.Columns[1], 1, t0.Add(time.Duration(3+i)*time.Minute))
+	}
+	if got := o.columnNames(b); len(got) != 3 {
+		t.Errorf("columns = %v", got)
+	}
+}
+
+func TestEqualPositionsOrderById(t *testing.T) {
+	o, _ := newOwner(t)
+	b := o.create("Home")
+	for _, title := range []string{"a", "b", "c", "d"} {
+		o.createCard(b, b.Columns[0], title)
+	}
+	pool := testharness.Postgres(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `UPDATE columns SET position = 7 WHERE board_id = $1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE cards SET position = 7 WHERE board_id = $1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := o.get(b)
+	var cols, want []string
+	for _, c := range got.Columns {
+		cols = append(cols, c.ID)
+	}
+	want = slices.Clone(cols)
+	sort.Strings(want)
+	if !slices.Equal(cols, want) {
+		t.Errorf("columns = %v, want them by id", cols)
+	}
+	for _, c := range got.Columns {
+		if len(c.Cards) == 0 {
+			continue
+		}
+		var ids []string
+		for _, k := range c.Cards {
+			ids = append(ids, k.ID)
+		}
+		if !sort.StringsAreSorted(ids) {
+			t.Errorf("cards = %v, want them by id", ids)
+		}
+	}
+}
+
+func TestCardEditsApplyFieldByFieldByEditTime(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	b := o.create("Home")
+	path := cardsPath(b) + "/"
+
+	// Created offline at t0+1m: an edit made before that loses.
+	k := decode[offlineCard](t, o.do(http.MethodPost, cardsPath(b),
+		map[string]any{"column_id": b.Columns[0].ID, "title": "v1", "edited_at": stamp(t0.Add(time.Minute))}))
+	path += k.ID
+	if got := decode[offlineCard](t, o.do(http.MethodPatch, path, map[string]any{"title": "v0", "edited_at": stamp(t0)})); got.Title != "v1" {
+		t.Errorf("title = %q, want the create's v1 to beat an older edit", got.Title)
+	}
+
+	o.must(http.MethodPatch, path, map[string]any{"title": "v3", "edited_at": stamp(t0.Add(3 * time.Minute))}, http.StatusOK)
+	o.must(http.MethodPatch, path, map[string]any{"description": "notes", "due": map[string]string{"date": "2026-12-01"},
+		"title": "v2", "edited_at": stamp(t0.Add(2 * time.Minute))}, http.StatusOK)
+	got := decode[offlineCard](t, o.do(http.MethodGet, path, nil))
+	if got.Title != "v3" || got.Description != "notes" || got.Due == nil || got.Due.Date != "2026-12-01" {
+		t.Errorf("card = %+v, want title v3 kept, description and due applied", got)
+	}
+
+	// Archived is a field: an older restore loses to a later archive, and
+	// a move made before the archive still applies.
+	o.must(http.MethodPatch, path, map[string]any{"archived": true, "edited_at": stamp(t0.Add(5 * time.Minute))}, http.StatusOK)
+	if got := decode[offlineCard](t, o.do(http.MethodPatch, path, map[string]any{"archived": false, "edited_at": stamp(t0.Add(4 * time.Minute))})); got.ArchivedAt == nil {
+		t.Errorf("card = %+v, want it still archived", got)
+	}
+	rec := o.do(http.MethodPost, path+"/move", map[string]any{"column_id": b.Columns[2].ID, "index": 0, "edited_at": stamp(t0.Add(4 * time.Minute))})
+	if got := decode[offlineCard](t, rec); rec.Code != http.StatusOK || got.ColumnID != b.Columns[2].ID || got.ArchivedAt == nil {
+		t.Errorf("move made before the archive: status = %d, body %s; want it moved and still archived", rec.Code, rec.Body)
+	}
+	if rec := o.do(http.MethodPost, path+"/move", map[string]any{"column_id": b.Columns[1].ID, "index": 0}); rec.Code != http.StatusConflict {
+		t.Errorf("move made after the archive: status = %d, want 409", rec.Code)
+	}
+
+	o.must(http.MethodDelete, path, nil, http.StatusNoContent)
+	if rec := o.do(http.MethodPatch, path, map[string]any{"title": "x"}); rec.Code != http.StatusNotFound {
+		t.Errorf("edit of a deleted card: status = %d, want 404", rec.Code)
+	}
+}
+
+func TestTheLaterMoveOfACardWins(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	b := o.create("Home")
+	k := decode[card](t, o.must(http.MethodPost, cardsPath(b), map[string]any{"column_id": b.Columns[0].ID, "title": "Fix the NAS", "edited_at": stamp(t0)}, http.StatusCreated))
+	path := cardsPath(b) + "/" + k.ID + "/move"
+	o.must(http.MethodPost, path, map[string]any{"column_id": b.Columns[2].ID, "index": 0, "edited_at": stamp(t0.Add(2 * time.Minute))}, http.StatusOK)
+	got := decode[offlineCard](t, o.do(http.MethodPost, path, map[string]any{"column_id": b.Columns[1].ID, "index": 0, "edited_at": stamp(t0.Add(time.Minute))}))
+	if got.ColumnID != b.Columns[2].ID || got.Status != "done" {
+		t.Errorf("card = %+v, want it left in Done by the later move", got)
+	}
+}
+
+func TestACardForAColumnThatIsGoneLandsInTheFirstColumn(t *testing.T) {
+	o, _ := newOwner(t)
+	b := o.create("Home")
+	gone := o.addColumn(b, "Soon gone", "todo")
+	o.must(http.MethodDelete, columnPath(b, gone), nil, http.StatusNoContent)
+
+	rec := o.do(http.MethodPost, cardsPath(b), map[string]any{"column_id": gone.ID, "title": "written offline"})
+	got := decode[offlineCard](t, rec)
+	if rec.Code != http.StatusCreated || got.ColumnID != b.Columns[0].ID || !got.ColumnGone {
+		t.Errorf("status = %d, body %s; want 201 in the first column, saying its column is gone", rec.Code, rec.Body)
+	}
+	if fresh := decode[offlineCard](t, o.do(http.MethodPost, cardsPath(b), map[string]any{"column_id": b.Columns[1].ID, "title": "normal"})); fresh.ColumnGone {
+		t.Errorf("card = %+v, want column_gone only when it was", fresh)
+	}
+
+	o.must(http.MethodDelete, "/api/coreban/boards/"+b.ID, nil, http.StatusNoContent)
+	if rec := o.do(http.MethodPost, cardsPath(b), map[string]any{"column_id": b.Columns[0].ID, "title": "x"}); rec.Code != http.StatusNotFound {
+		t.Errorf("card for a deleted board: status = %d, want 404", rec.Code)
+	}
+}

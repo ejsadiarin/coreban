@@ -133,9 +133,12 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 	for i := range data.Boards {
 		byBoard[data.Boards[i].ID] = &data.Boards[i]
 	}
+	// Columns come in board order; the part numbers them 0..n-1 in it, so
+	// decimal positions (ADR-0007) keep the file's integer positions.
 	for _, c := range columns {
 		b := byBoard[c.BoardID]
-		b.Columns = append(b.Columns, Column{ID: c.ID, Name: c.Name, Status: c.Status, Position: c.Position, CreatedAt: stamp(c.CreatedAt)})
+		b.Columns = append(b.Columns, Column{ID: c.ID, Name: c.Name, Status: c.Status,
+			Position: int32(len(b.Columns)), CreatedAt: stamp(c.CreatedAt)})
 	}
 	for _, l := range labels {
 		b := byBoard[l.BoardID]
@@ -569,7 +572,7 @@ func (in *importer) boards(ctx context.Context) error {
 		columns := append([]Column(nil), b.Columns...)
 		sort.SliceStable(columns, func(i, j int) bool { return columns[i].Position < columns[j].Position })
 		for _, c := range columns {
-			pos := c.Position
+			pos := float64(c.Position)
 			if existing {
 				there, err := in.q.PartColumnExists(ctx, c.ID)
 				if err != nil {

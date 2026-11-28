@@ -11,10 +11,12 @@ JOIN boards b ON b.id = c.board_id
 WHERE c.id = $1 AND c.board_id = $2 AND b.owner_id = $3
 FOR UPDATE OF c;
 
--- name: CreateCard :exec
-INSERT INTO cards (id, board_id, column_id, title, position)
+-- name: CreateCard :execrows
+-- An id already taken inserts nothing (0 rows).
+INSERT INTO cards (id, board_id, column_id, title, position, field_edited_at)
 VALUES ($1, $2, $3, $4,
-        COALESCE((SELECT max(position) FROM cards WHERE column_id = $3), 0) + 1);
+        COALESCE((SELECT max(position) FROM cards WHERE column_id = $3), 0) + 1, $5)
+ON CONFLICT (id) DO NOTHING;
 
 -- name: GetCard :one
 SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at
@@ -46,13 +48,14 @@ SET title = COALESCE(sqlc.narg(title), k.title),
     description = COALESCE(sqlc.narg(description), k.description),
     due_date = CASE WHEN sqlc.arg(set_due)::boolean THEN sqlc.narg(due_date)::date ELSE k.due_date END,
     due_at = CASE WHEN sqlc.arg(set_due)::boolean THEN sqlc.narg(due_at)::timestamptz ELSE k.due_at END,
+    field_edited_at = sqlc.arg(field_edited_at),
     updated_at = now()
 FROM boards b
 WHERE k.id = sqlc.arg(id) AND k.board_id = sqlc.arg(board_id)
   AND b.id = k.board_id AND b.owner_id = sqlc.arg(owner_id);
 
 -- name: LockOwnedCard :one
-SELECT k.id, k.archived_at
+SELECT k.id, k.archived_at, k.field_edited_at
 FROM cards k
 JOIN boards b ON b.id = k.board_id
 WHERE k.id = $1 AND k.board_id = $2 AND b.owner_id = $3
@@ -81,7 +84,7 @@ WHERE k.id = r.id;
 
 -- name: PlaceCard :exec
 UPDATE cards
-SET column_id = $2, position = $3, updated_at = now()
+SET column_id = $2, position = $3, field_edited_at = $4, updated_at = now()
 WHERE id = $1;
 
 -- name: ArchiveCard :exec

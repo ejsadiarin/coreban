@@ -37,10 +37,12 @@ func (s Status) Valid() bool {
 
 // Column is an ordered stage on one board.
 type Column struct {
-	ID       uuid.UUID `json:"id"`
-	Name     string    `json:"name"`
-	Status   Status    `json:"status"`
-	Position int32     `json:"position"`
+	ID     uuid.UUID `json:"id"`
+	Name   string    `json:"name"`
+	Status Status    `json:"status"`
+	// Position orders the board's columns: a decimal, equal positions
+	// ordered by id (ADR-0007).
+	Position float64 `json:"position"`
 	// Cards are in priority order. Present on a single board's columns.
 	Cards []Card `json:"cards"`
 }
@@ -79,7 +81,38 @@ type Card struct {
 	ArchivedAt *time.Time `json:"archived_at"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+	// ColumnGone is set on a card just created for a column that is gone:
+	// it went to the board's first column instead (ADR-0007).
+	ColumnGone bool `json:"column_gone,omitempty"`
 }
+
+// New is a record about to be created: its id, and when the device made
+// it. IDGiven says the web picked the id (ADR-0007), so a record the owner
+// already holds under it is a resend; EditedAt (capped at now) becomes the
+// edit time of every field the create sets.
+type New struct {
+	ID       uuid.UUID
+	IDGiven  bool
+	EditedAt time.Time
+}
+
+// errIDTaken tells a transaction's caller that its insert found the id
+// taken, so it reads the id back scoped to the owner.
+var errIDTaken = errors.New("id taken")
+
+// Edit-time fields (offline.EditTimes keys) of boards, columns and cards.
+const (
+	fieldName        = "name"
+	fieldStatus      = "status"
+	fieldPosition    = "position"
+	fieldTitle       = "title"
+	fieldDescription = "description"
+	fieldDue         = "due"
+	fieldArchived    = "archived"
+	// fieldPlace is a card's column and position, which a move changes
+	// together.
+	fieldPlace = "place"
+)
 
 // Due is a calendar date ("2026-11-14") or an instant, exactly one of
 // them, so it reads back as whichever the owner set.

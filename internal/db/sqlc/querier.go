@@ -42,9 +42,13 @@ type Querier interface {
 	// Every board statement is scoped by owner_id, so an owner can never read
 	// or change another owner's board. Column statements take a board_id the
 	// caller has already resolved through an owner-scoped board query.
+	// An id already taken inserts nothing (no rows): the caller reads it back
+	// scoped to the owner. field_edited_at is the create's edit times.
 	CreateBoard(ctx context.Context, arg CreateBoardParams) (CreateBoardRow, error)
-	CreateCard(ctx context.Context, arg CreateCardParams) error
-	CreateColumn(ctx context.Context, arg CreateColumnParams) error
+	// An id already taken inserts nothing (0 rows).
+	CreateCard(ctx context.Context, arg CreateCardParams) (int64, error)
+	// An id already taken inserts nothing (0 rows).
+	CreateColumn(ctx context.Context, arg CreateColumnParams) (int64, error)
 	CreateLabel(ctx context.Context, arg CreateLabelParams) error
 	// A note for a record just captured from the Feed, at the end of the feed.
 	CreateLinkedNote(ctx context.Context, arg CreateLinkedNoteParams) error
@@ -82,6 +86,8 @@ type Querier interface {
 	DeletionsDone(ctx context.Context, keys []string) error
 	// When the dispatcher next has something to send.
 	EarliestFireAt(ctx context.Context) (pgtype.Timestamptz, error)
+	// The board's first column, where a card goes whose column is gone.
+	FirstColumn(ctx context.Context, boardID uuid.UUID) (uuid.UUID, error)
 	GetAttachment(ctx context.Context, arg GetAttachmentParams) (Attachment, error)
 	GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow, error)
 	GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error)
@@ -90,6 +96,8 @@ type Querier interface {
 	GetNoteForUpdate(ctx context.Context, arg GetNoteForUpdateParams) (Note, error)
 	// A card on one of the owner's boards, with its due.
 	GetOwnedCard(ctx context.Context, arg GetOwnedCardParams) (GetOwnedCardRow, error)
+	// The board of one of the owner's columns, whichever board it is on.
+	GetOwnedColumn(ctx context.Context, arg GetOwnedColumnParams) (uuid.UUID, error)
 	// Settings are keyed by owner_id: an owner only ever reads or writes their
 	// own row.
 	GetOwnerSettings(ctx context.Context, ownerID uuid.UUID) (pgtype.Text, error)
@@ -111,6 +119,7 @@ type Querier interface {
 	// The column's cards in order, leaving out the card being placed and
 	// archived cards (a restored card returns to the bottom).
 	ListColumnPositions(ctx context.Context, arg ListColumnPositionsParams) ([]ListColumnPositionsRow, error)
+	// In board order: by position, equal positions by id (ADR-0007).
 	ListColumns(ctx context.Context, boardID uuid.UUID) ([]ListColumnsRow, error)
 	// Label statements take a board_id the caller has already resolved through
 	// an owner-scoped query (GetBoard), and are scoped by it.
@@ -140,6 +149,8 @@ type Querier interface {
 	// Serialises one owner's reservations, so two at once can't both fit
 	// under the quota.
 	LockAttachmentOwner(ctx context.Context, ownerID uuid.UUID) error
+	// The board as an edit merges into it, held for the transaction.
+	LockBoardEdits(ctx context.Context, arg LockBoardEditsParams) (LockBoardEditsRow, error)
 	// Confirms the board is the owner's and serialises changes to its set of
 	// columns (the per-status invariant) for the rest of the transaction.
 	LockOwnedBoard(ctx context.Context, arg LockOwnedBoardParams) (uuid.UUID, error)
@@ -162,7 +173,7 @@ type Querier interface {
 	// exactly that time (coreban#30), whoever posted the note. A note already
 	// there is left alone, so a repeat sync changes nothing.
 	MoveTimedRecordNotes(ctx context.Context, arg MoveTimedRecordNotesParams) (int64, error)
-	NextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error)
+	NextColumnPosition(ctx context.Context, boardID uuid.UUID) (float64, error)
 	// When the next queued file is due, if any is queued.
 	NextDeletion(ctx context.Context) (pgtype.Timestamptz, error)
 	// One of the owner's posted attachments, for its file in a full export.
@@ -185,8 +196,6 @@ type Querier interface {
 	PartImportBoard(ctx context.Context, arg PartImportBoardParams) (int64, error)
 	PartImportCard(ctx context.Context, arg PartImportCardParams) (int64, error)
 	PartImportCardLabel(ctx context.Context, arg PartImportCardLabelParams) error
-	// (board_id, position) is deferrable, which ON CONFLICT can't arbitrate
-	// on, so only the id is: a taken position fails the import.
 	PartImportColumn(ctx context.Context, arg PartImportColumnParams) (int64, error)
 	PartImportLabel(ctx context.Context, arg PartImportLabelParams) (int64, error)
 	PartImportNote(ctx context.Context, arg PartImportNoteParams) (int64, error)
@@ -197,7 +206,7 @@ type Querier interface {
 	PartLabels(ctx context.Context, ownerID uuid.UUID) ([]Label, error)
 	// The next free position on a board, for a column added to one the owner
 	// already has.
-	PartNextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error)
+	PartNextColumnPosition(ctx context.Context, boardID uuid.UUID) (float64, error)
 	PartNotes(ctx context.Context, ownerID uuid.UUID) ([]Note, error)
 	// Which of these ids the owner already has, of any kind.
 	PartOwnIDs(ctx context.Context, arg PartOwnIDsParams) ([]uuid.UUID, error)
@@ -224,12 +233,17 @@ type Querier interface {
 	// already in that zone is left untouched.
 	RecordOwnerTimezone(ctx context.Context, arg RecordOwnerTimezoneParams) (int64, error)
 	RemoveLabel(ctx context.Context, arg RemoveLabelParams) error
+	// The caller has merged the edit by field_edited_at under LockBoardEdits.
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (RenameBoardRow, error)
 	RenameLabel(ctx context.Context, arg RenameLabelParams) (int64, error)
 	// Spreads the column's cards (except the one being placed) back to 1..n
 	// in their current order. Only needed when repeated inserts between the
 	// same neighbours exhaust the gap between them.
 	RenumberColumn(ctx context.Context, arg RenumberColumnParams) error
+	// Spreads the board's columns (except the one being placed) back to
+	// 1..n in their current order. Only needed when repeated moves between
+	// the same neighbours exhaust the gap between them.
+	RenumberColumns(ctx context.Context, arg RenumberColumnsParams) error
 	// An id already taken inserts nothing (no rows): the caller reads it back
 	// scoped to the owner.
 	ReserveAttachment(ctx context.Context, arg ReserveAttachmentParams) (Attachment, error)

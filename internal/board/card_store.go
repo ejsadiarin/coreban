@@ -12,6 +12,7 @@ import (
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/feedlink"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 // ErrCardNotFound is returned when a card does not exist on the owner's
@@ -62,28 +63,92 @@ func lockColumn(ctx context.Context, q *dbgen.Queries, owner, boardID, column uu
 
 // CreateCard adds a card with a title at the bottom of a column on one of
 // the owner's boards. With link, the card gets its note in the Feed in
-// the same transaction.
-func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, title string, link *feedlink.Target) (Card, error) {
-	var c Card
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+// the same transaction. A column the owner holds on no board, which may
+// have been deleted while the card waited to be sent, puts the card in the
+// board's first column instead (ColumnGone); a column on another of the
+// owner's boards is ErrColumnNotFound. A card the owner already holds
+// under a web-picked id comes back as it is (created false); one another
+// owner holds is offline.ErrIDTaken.
+func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target) (c Card, created bool, err error) {
+	if n.IDGiven {
+		if c, err = s.ownedCard(ctx, owner, n.ID); !errors.Is(err, ErrCardNotFound) {
+			return c, false, err
+		}
+	}
+	gone := false
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		if err := lockColumn(ctx, q, owner, boardID, column); err != nil {
+		err := ErrColumnNotFound
+		if column != uuid.Nil {
+			err = lockColumn(ctx, q, owner, boardID, column)
+		}
+		if errors.Is(err, ErrColumnNotFound) && column != uuid.Nil {
+			if column, gone, err = firstColumnIfGone(ctx, q, owner, boardID, column); err == nil {
+				err = lockColumn(ctx, q, owner, boardID, column)
+			}
+		}
+		if err != nil {
 			return err
 		}
-		id := uuid.New()
-		if err := q.CreateCard(ctx, dbgen.CreateCardParams{ID: id, BoardID: boardID, ColumnID: column, Title: title}); err != nil {
+		times := offline.EditTimes{}
+		times.Set(n.EditedAt, fieldTitle, fieldPlace)
+		k, err := q.CreateCard(ctx, dbgen.CreateCardParams{
+			ID: n.ID, BoardID: boardID, ColumnID: column, Title: title, FieldEditedAt: times.JSON(),
+		})
+		switch {
+		case err != nil:
 			return fmt.Errorf("insert card: %w", err)
+		case k == 0:
+			return errIDTaken
 		}
 		if link != nil {
-			if err := feedlink.Link(ctx, q, owner, *link, feedlink.Record{Kind: feedlink.KindCard, ID: id}); err != nil {
+			if err := feedlink.Link(ctx, q, owner, *link, feedlink.Record{Kind: feedlink.KindCard, ID: n.ID}); err != nil {
 				return err
 			}
 		}
-		var err error
-		c, err = readCard(ctx, q, owner, boardID, id)
+		c, err = readCard(ctx, q, owner, boardID, n.ID)
 		return err
 	})
-	return c, err
+	if errors.Is(err, errIDTaken) {
+		if c, err = s.ownedCard(ctx, owner, n.ID); errors.Is(err, ErrCardNotFound) {
+			err = offline.ErrIDTaken
+		}
+		return c, false, err
+	}
+	c.ColumnGone = gone
+	return c, err == nil, err
+}
+
+// firstColumnIfGone is where a new card goes whose column isn't on its
+// board: the board's first column when the owner holds the column on no
+// board (gone reports this), or ErrColumnNotFound when it is on another of
+// theirs.
+func firstColumnIfGone(ctx context.Context, q *dbgen.Queries, owner, boardID, column uuid.UUID) (uuid.UUID, bool, error) {
+	_, err := q.GetOwnedColumn(ctx, dbgen.GetOwnedColumnParams{ID: column, OwnerID: owner})
+	switch {
+	case err == nil:
+		return uuid.Nil, false, ErrColumnNotFound
+	case !errors.Is(err, pgx.ErrNoRows):
+		return uuid.Nil, false, err
+	}
+	first, err := q.FirstColumn(ctx, boardID)
+	if err != nil {
+		return uuid.Nil, false, fmt.Errorf("first column: %w", err)
+	}
+	return first, true, nil
+}
+
+// ownedCard reads one of the owner's cards from whichever board it is on.
+func (s *Store) ownedCard(ctx context.Context, owner, id uuid.UUID) (Card, error) {
+	q := s.queries()
+	row, err := q.GetOwnedCard(ctx, dbgen.GetOwnedCardParams{ID: id, OwnerID: owner})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Card{}, ErrCardNotFound
+	}
+	if err != nil {
+		return Card{}, err
+	}
+	return readCard(ctx, q, owner, row.BoardID, id)
 }
 
 // GetCard returns one card on one of the owner's boards.
@@ -121,35 +186,51 @@ type CardEdit struct {
 }
 
 // EditCard changes a card's title, markdown description, due, or whether
-// it is archived.
-func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e CardEdit) (Card, error) {
+// it is archived. Each field changes only when at is no older than its
+// last edit (ADR-0007).
+func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e CardEdit, at time.Time) (Card, error) {
 	var c Card
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		p := dbgen.UpdateCardParams{
-			ID: id, BoardID: boardID, OwnerID: owner, Title: text(e.Title), Description: text(e.Description),
-			SetDue: e.SetDue,
+		locked, err := q.LockOwnedCard(ctx, dbgen.LockOwnedCardParams{ID: id, BoardID: boardID, OwnerID: owner})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrCardNotFound
 		}
-		if e.Due != nil {
-			if e.Due.At != nil {
-				p.DueAt = pgtype.Timestamptz{Time: *e.Due.At, Valid: true}
-			} else {
-				d, err := time.Parse(dateLayout, e.Due.Date)
-				if err != nil {
-					return fmt.Errorf("due %q is not a date: %w", e.Due.Date, err)
-				}
-				p.DueDate = pgtype.Date{Time: d, Valid: true}
-			}
-		}
-		n, err := q.UpdateCard(ctx, p)
 		if err != nil {
 			return err
 		}
-		if n == 0 {
-			return ErrCardNotFound
+		times, err := offline.ParseEditTimes(locked.FieldEditedAt)
+		if err != nil {
+			return err
+		}
+		p := dbgen.UpdateCardParams{ID: id, BoardID: boardID, OwnerID: owner}
+		if e.Title != nil && times.Apply(fieldTitle, at) {
+			p.Title = text(e.Title)
+		}
+		if e.Description != nil && times.Apply(fieldDescription, at) {
+			p.Description = text(e.Description)
+		}
+		if e.SetDue && times.Apply(fieldDue, at) {
+			p.SetDue = true
+			if e.Due != nil {
+				if e.Due.At != nil {
+					p.DueAt = pgtype.Timestamptz{Time: *e.Due.At, Valid: true}
+				} else {
+					d, err := time.Parse(dateLayout, e.Due.Date)
+					if err != nil {
+						return fmt.Errorf("due %q is not a date: %w", e.Due.Date, err)
+					}
+					p.DueDate = pgtype.Date{Time: d, Valid: true}
+				}
+			}
+		}
+		archive := e.Archived != nil && times.Apply(fieldArchived, at)
+		p.FieldEditedAt = times.JSON()
+		if _, err := q.UpdateCard(ctx, p); err != nil {
+			return err
 		}
 		switch {
-		case e.Archived == nil:
+		case !archive:
 		case *e.Archived:
 			err = q.ArchiveCard(ctx, id)
 		default:
@@ -172,11 +253,14 @@ func text(s *string) pgtype.Text {
 }
 
 // MoveCard puts a card into column at index, its slot among the column's
-// other cards in priority order (clamped to the column). The card's status
-// follows the column. Only the moved card is rewritten, unless repeated
-// inserts have exhausted the gap between its new neighbours, in which case
-// that column is renumbered first.
-func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UUID, index int) (Card, error) {
+// other cards in priority order (clamped to the column), unless the card
+// was last moved after at (ADR-0007): then it stays where it is. The
+// card's status follows the column. An archived card can't move
+// (ErrCardArchived), unless the move was made before it was archived. Only
+// the moved card is rewritten, unless repeated inserts have exhausted the
+// gap between its new neighbours, in which case that column is renumbered
+// first.
+func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UUID, index int, at time.Time) (Card, error) {
 	var c Card
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
@@ -193,34 +277,50 @@ func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UU
 		if err != nil {
 			return err
 		}
-		if locked.ArchivedAt.Valid {
-			return ErrCardArchived
-		}
-		others, err := q.ListColumnPositions(ctx, dbgen.ListColumnPositionsParams{ColumnID: column, ID: id})
+		times, err := offline.ParseEditTimes(locked.FieldEditedAt)
 		if err != nil {
 			return err
 		}
-		positions := make([]float64, len(others))
-		for i, o := range others {
-			positions[i] = o.Position
-		}
-		pos, ok := slotPosition(positions, index)
-		if !ok {
-			if err := q.RenumberColumn(ctx, dbgen.RenumberColumnParams{ColumnID: column, ID: id}); err != nil {
-				return fmt.Errorf("renumber column: %w", err)
+		if times.Wins(fieldPlace, at) {
+			if locked.ArchivedAt.Valid && !at.Before(times[fieldArchived]) {
+				return ErrCardArchived
 			}
-			for i := range positions {
-				positions[i] = float64(i + 1)
+			times.Apply(fieldPlace, at)
+			if err := placeCard(ctx, q, id, column, index, times); err != nil {
+				return err
 			}
-			pos, _ = slotPosition(positions, index)
-		}
-		if err := q.PlaceCard(ctx, dbgen.PlaceCardParams{ID: id, ColumnID: column, Position: pos}); err != nil {
-			return fmt.Errorf("place card: %w", err)
 		}
 		c, err = readCard(ctx, q, owner, boardID, id)
 		return err
 	})
 	return c, err
+}
+
+// placeCard writes card id into column at index among its other cards,
+// with the card's edit times.
+func placeCard(ctx context.Context, q *dbgen.Queries, id, column uuid.UUID, index int, times offline.EditTimes) error {
+	others, err := q.ListColumnPositions(ctx, dbgen.ListColumnPositionsParams{ColumnID: column, ID: id})
+	if err != nil {
+		return err
+	}
+	positions := make([]float64, len(others))
+	for i, o := range others {
+		positions[i] = o.Position
+	}
+	pos, ok := slotPosition(positions, index)
+	if !ok {
+		if err := q.RenumberColumn(ctx, dbgen.RenumberColumnParams{ColumnID: column, ID: id}); err != nil {
+			return fmt.Errorf("renumber column: %w", err)
+		}
+		for i := range positions {
+			positions[i] = float64(i + 1)
+		}
+		pos, _ = slotPosition(positions, index)
+	}
+	if err := q.PlaceCard(ctx, dbgen.PlaceCardParams{ID: id, ColumnID: column, Position: pos, FieldEditedAt: times.JSON()}); err != nil {
+		return fmt.Errorf("place card: %w", err)
+	}
+	return nil
 }
 
 // ListCards returns the board's cards in priority order, or its archived

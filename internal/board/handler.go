@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ejsadiarin/coreban/internal/helper"
+	"github.com/ejsadiarin/coreban/internal/offline"
 	"github.com/ejsadiarin/coreban/internal/settings"
 )
 
@@ -63,24 +64,64 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	helper.RespondJSON(w, http.StatusOK, boards)
 }
 
+// offlineWrite is what any create or edit may carry for the web's Outbox
+// queue (ADR-0007): the id the web picked for a new record, and when the
+// device made the write (RFC 3339, capped at now; absent is now).
+type offlineWrite struct {
+	ID       *string `json:"id"`
+	EditedAt *string `json:"edited_at"`
+}
+
+// editedAt reads the write's edit time, writing 400 for a malformed one.
+func (o offlineWrite) editedAt(w http.ResponseWriter) (time.Time, bool) {
+	at, err := offline.Time("edited_at", o.EditedAt, time.Now())
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return time.Time{}, false
+	}
+	return at, true
+}
+
+// create reads a create's id and edit time, writing 400 for a malformed
+// one.
+func (o offlineWrite) create(w http.ResponseWriter) (New, bool) {
+	id, given, err := offline.ParseID(o.ID)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return New{}, false
+	}
+	at, ok := o.editedAt(w)
+	return New{ID: id, IDGiven: given, EditedAt: at}, ok
+}
+
+// createdStatus is 201 for a record just created, 200 for one a resend
+// found already there.
+func createdStatus(created bool) int {
+	if created {
+		return http.StatusCreated
+	}
+	return http.StatusOK
+}
+
 type nameRequest struct {
+	offlineWrite
 	Name string `json:"name"`
 }
 
 // decodeName reads {"name": …} and writes 400 unless it holds a non-blank
 // name.
-func decodeName(w http.ResponseWriter, r *http.Request) (string, bool) {
+func decodeName(w http.ResponseWriter, r *http.Request) (nameRequest, bool) {
 	var req nameRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
-		return "", false
+		return req, false
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "name is required")
-		return "", false
+		return req, false
 	}
-	return name, true
+	return req, true
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -88,16 +129,18 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	name, ok := decodeName(w, r)
+	req, ok := decodeName(w, r)
 	if !ok {
 		return
 	}
-	b, err := h.Store.Create(r.Context(), owner, name)
-	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to create board")
+	n, ok := req.create(w)
+	if !ok {
 		return
 	}
-	helper.RespondJSON(w, http.StatusCreated, b)
+	b, created, err := h.Store.Create(r.Context(), owner, n, req.Name)
+	if !respondStoreError(w, err, "failed to create board") {
+		respondZoned(h, w, r, owner, createdStatus(created), b)
+	}
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -124,11 +167,15 @@ func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	name, ok := decodeName(w, r)
+	req, ok := decodeName(w, r)
 	if !ok {
 		return
 	}
-	b, err := h.Store.Rename(r.Context(), owner, id, name)
+	at, ok := req.editedAt(w)
+	if !ok {
+		return
+	}
+	b, err := h.Store.Rename(r.Context(), owner, id, req.Name, at)
 	if !respondStoreError(w, err, "failed to rename board") {
 		helper.RespondJSON(w, http.StatusOK, b)
 	}
@@ -167,6 +214,8 @@ func respondStoreError(w http.ResponseWriter, err error, msg string) bool {
 		return false
 	case errors.Is(err, ErrNotFound):
 		helper.RespondErrorJSON(w, http.StatusNotFound, "board not found")
+	case errors.Is(err, offline.ErrIDTaken):
+		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	default:
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, msg)
 	}

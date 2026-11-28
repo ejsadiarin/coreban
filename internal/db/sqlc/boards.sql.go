@@ -42,15 +42,17 @@ func (q *Queries) CountStatusColumns(ctx context.Context, arg CountStatusColumns
 
 const createBoard = `-- name: CreateBoard :one
 
-INSERT INTO boards (id, owner_id, name)
-VALUES ($1, $2, $3)
+INSERT INTO boards (id, owner_id, name, field_edited_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (id) DO NOTHING
 RETURNING created_at, updated_at
 `
 
 type CreateBoardParams struct {
-	ID      uuid.UUID `json:"id"`
-	OwnerID uuid.UUID `json:"owner_id"`
-	Name    string    `json:"name"`
+	ID            uuid.UUID `json:"id"`
+	OwnerID       uuid.UUID `json:"owner_id"`
+	Name          string    `json:"name"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
 type CreateBoardRow struct {
@@ -61,35 +63,49 @@ type CreateBoardRow struct {
 // Every board statement is scoped by owner_id, so an owner can never read
 // or change another owner's board. Column statements take a board_id the
 // caller has already resolved through an owner-scoped board query.
+// An id already taken inserts nothing (no rows): the caller reads it back
+// scoped to the owner. field_edited_at is the create's edit times.
 func (q *Queries) CreateBoard(ctx context.Context, arg CreateBoardParams) (CreateBoardRow, error) {
-	row := q.db.QueryRow(ctx, createBoard, arg.ID, arg.OwnerID, arg.Name)
+	row := q.db.QueryRow(ctx, createBoard,
+		arg.ID,
+		arg.OwnerID,
+		arg.Name,
+		arg.FieldEditedAt,
+	)
 	var i CreateBoardRow
 	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
 	return i, err
 }
 
-const createColumn = `-- name: CreateColumn :exec
-INSERT INTO columns (id, board_id, name, status, position)
-VALUES ($1, $2, $3, $4, $5)
+const createColumn = `-- name: CreateColumn :execrows
+INSERT INTO columns (id, board_id, name, status, position, field_edited_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (id) DO NOTHING
 `
 
 type CreateColumnParams struct {
-	ID       uuid.UUID `json:"id"`
-	BoardID  uuid.UUID `json:"board_id"`
-	Name     string    `json:"name"`
-	Status   string    `json:"status"`
-	Position int32     `json:"position"`
+	ID            uuid.UUID `json:"id"`
+	BoardID       uuid.UUID `json:"board_id"`
+	Name          string    `json:"name"`
+	Status        string    `json:"status"`
+	Position      float64   `json:"position"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
-func (q *Queries) CreateColumn(ctx context.Context, arg CreateColumnParams) error {
-	_, err := q.db.Exec(ctx, createColumn,
+// An id already taken inserts nothing (0 rows).
+func (q *Queries) CreateColumn(ctx context.Context, arg CreateColumnParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createColumn,
 		arg.ID,
 		arg.BoardID,
 		arg.Name,
 		arg.Status,
 		arg.Position,
+		arg.FieldEditedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteBoard = `-- name: DeleteBoard :execrows
@@ -124,6 +140,18 @@ func (q *Queries) DeleteColumn(ctx context.Context, arg DeleteColumnParams) erro
 	return err
 }
 
+const firstColumn = `-- name: FirstColumn :one
+SELECT id FROM columns WHERE board_id = $1 ORDER BY position, id LIMIT 1
+`
+
+// The board's first column, where a card goes whose column is gone.
+func (q *Queries) FirstColumn(ctx context.Context, boardID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, firstColumn, boardID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getBoard = `-- name: GetBoard :one
 SELECT name, created_at, updated_at
 FROM boards
@@ -149,7 +177,7 @@ func (q *Queries) GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow
 }
 
 const getColumn = `-- name: GetColumn :one
-SELECT id, name, status, position
+SELECT id, name, status, position, field_edited_at
 FROM columns
 WHERE id = $1 AND board_id = $2
 `
@@ -160,10 +188,11 @@ type GetColumnParams struct {
 }
 
 type GetColumnRow struct {
-	ID       uuid.UUID `json:"id"`
-	Name     string    `json:"name"`
-	Status   string    `json:"status"`
-	Position int32     `json:"position"`
+	ID            uuid.UUID `json:"id"`
+	Name          string    `json:"name"`
+	Status        string    `json:"status"`
+	Position      float64   `json:"position"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
 func (q *Queries) GetColumn(ctx context.Context, arg GetColumnParams) (GetColumnRow, error) {
@@ -174,8 +203,29 @@ func (q *Queries) GetColumn(ctx context.Context, arg GetColumnParams) (GetColumn
 		&i.Name,
 		&i.Status,
 		&i.Position,
+		&i.FieldEditedAt,
 	)
 	return i, err
+}
+
+const getOwnedColumn = `-- name: GetOwnedColumn :one
+SELECT c.board_id
+FROM columns c
+JOIN boards b ON b.id = c.board_id
+WHERE c.id = $1 AND b.owner_id = $2
+`
+
+type GetOwnedColumnParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+// The board of one of the owner's columns, whichever board it is on.
+func (q *Queries) GetOwnedColumn(ctx context.Context, arg GetOwnedColumnParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getOwnedColumn, arg.ID, arg.OwnerID)
+	var board_id uuid.UUID
+	err := row.Scan(&board_id)
+	return board_id, err
 }
 
 const listBoards = `-- name: ListBoards :many
@@ -221,16 +271,17 @@ const listColumns = `-- name: ListColumns :many
 SELECT id, name, status, position
 FROM columns
 WHERE board_id = $1
-ORDER BY position
+ORDER BY position, id
 `
 
 type ListColumnsRow struct {
 	ID       uuid.UUID `json:"id"`
 	Name     string    `json:"name"`
 	Status   string    `json:"status"`
-	Position int32     `json:"position"`
+	Position float64   `json:"position"`
 }
 
+// In board order: by position, equal positions by id (ADR-0007).
 func (q *Queries) ListColumns(ctx context.Context, boardID uuid.UUID) ([]ListColumnsRow, error) {
 	rows, err := q.db.Query(ctx, listColumns, boardID)
 	if err != nil {
@@ -256,6 +307,38 @@ func (q *Queries) ListColumns(ctx context.Context, boardID uuid.UUID) ([]ListCol
 	return items, nil
 }
 
+const lockBoardEdits = `-- name: LockBoardEdits :one
+SELECT name, field_edited_at, created_at, updated_at
+FROM boards
+WHERE id = $1 AND owner_id = $2
+FOR UPDATE
+`
+
+type LockBoardEditsParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+type LockBoardEditsRow struct {
+	Name          string             `json:"name"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+// The board as an edit merges into it, held for the transaction.
+func (q *Queries) LockBoardEdits(ctx context.Context, arg LockBoardEditsParams) (LockBoardEditsRow, error) {
+	row := q.db.QueryRow(ctx, lockBoardEdits, arg.ID, arg.OwnerID)
+	var i LockBoardEditsRow
+	err := row.Scan(
+		&i.Name,
+		&i.FieldEditedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const lockOwnedBoard = `-- name: LockOwnedBoard :one
 SELECT id FROM boards WHERE id = $1 AND owner_id = $2 FOR UPDATE
 `
@@ -275,29 +358,30 @@ func (q *Queries) LockOwnedBoard(ctx context.Context, arg LockOwnedBoardParams) 
 }
 
 const nextColumnPosition = `-- name: NextColumnPosition :one
-SELECT (COALESCE(max(position), -1) + 1)::integer
+SELECT (COALESCE(max(position), -1) + 1)::double precision
 FROM columns
 WHERE board_id = $1
 `
 
-func (q *Queries) NextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error) {
+func (q *Queries) NextColumnPosition(ctx context.Context, boardID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, nextColumnPosition, boardID)
-	var column_1 int32
+	var column_1 float64
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
 const renameBoard = `-- name: RenameBoard :one
 UPDATE boards
-SET name = $3, updated_at = now()
+SET name = $3, field_edited_at = $4, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING created_at, updated_at
 `
 
 type RenameBoardParams struct {
-	ID      uuid.UUID `json:"id"`
-	OwnerID uuid.UUID `json:"owner_id"`
-	Name    string    `json:"name"`
+	ID            uuid.UUID `json:"id"`
+	OwnerID       uuid.UUID `json:"owner_id"`
+	Name          string    `json:"name"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
 type RenameBoardRow struct {
@@ -305,46 +389,85 @@ type RenameBoardRow struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+// The caller has merged the edit by field_edited_at under LockBoardEdits.
 func (q *Queries) RenameBoard(ctx context.Context, arg RenameBoardParams) (RenameBoardRow, error) {
-	row := q.db.QueryRow(ctx, renameBoard, arg.ID, arg.OwnerID, arg.Name)
+	row := q.db.QueryRow(ctx, renameBoard,
+		arg.ID,
+		arg.OwnerID,
+		arg.Name,
+		arg.FieldEditedAt,
+	)
 	var i RenameBoardRow
 	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
 	return i, err
 }
 
+const renumberColumns = `-- name: RenumberColumns :exec
+UPDATE columns c
+SET position = r.ord
+FROM (
+    SELECT o.id, row_number() OVER (ORDER BY o.position, o.id) AS ord
+    FROM columns o
+    WHERE o.board_id = $1 AND o.id <> $2
+) r
+WHERE c.id = r.id
+`
+
+type RenumberColumnsParams struct {
+	BoardID uuid.UUID `json:"board_id"`
+	ID      uuid.UUID `json:"id"`
+}
+
+// Spreads the board's columns (except the one being placed) back to
+// 1..n in their current order. Only needed when repeated moves between
+// the same neighbours exhaust the gap between them.
+func (q *Queries) RenumberColumns(ctx context.Context, arg RenumberColumnsParams) error {
+	_, err := q.db.Exec(ctx, renumberColumns, arg.BoardID, arg.ID)
+	return err
+}
+
 const setColumnPosition = `-- name: SetColumnPosition :exec
-UPDATE columns SET position = $3 WHERE id = $1 AND board_id = $2
+UPDATE columns SET position = $3, field_edited_at = $4 WHERE id = $1 AND board_id = $2
 `
 
 type SetColumnPositionParams struct {
-	ID       uuid.UUID `json:"id"`
-	BoardID  uuid.UUID `json:"board_id"`
-	Position int32     `json:"position"`
+	ID            uuid.UUID `json:"id"`
+	BoardID       uuid.UUID `json:"board_id"`
+	Position      float64   `json:"position"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
 func (q *Queries) SetColumnPosition(ctx context.Context, arg SetColumnPositionParams) error {
-	_, err := q.db.Exec(ctx, setColumnPosition, arg.ID, arg.BoardID, arg.Position)
+	_, err := q.db.Exec(ctx, setColumnPosition,
+		arg.ID,
+		arg.BoardID,
+		arg.Position,
+		arg.FieldEditedAt,
+	)
 	return err
 }
 
 const updateColumn = `-- name: UpdateColumn :exec
 UPDATE columns
 SET name = COALESCE($1, name),
-    status = COALESCE($2, status)
-WHERE id = $3 AND board_id = $4
+    status = COALESCE($2, status),
+    field_edited_at = $3
+WHERE id = $4 AND board_id = $5
 `
 
 type UpdateColumnParams struct {
-	Name    pgtype.Text `json:"name"`
-	Status  pgtype.Text `json:"status"`
-	ID      uuid.UUID   `json:"id"`
-	BoardID uuid.UUID   `json:"board_id"`
+	Name          pgtype.Text `json:"name"`
+	Status        pgtype.Text `json:"status"`
+	FieldEditedAt []byte      `json:"field_edited_at"`
+	ID            uuid.UUID   `json:"id"`
+	BoardID       uuid.UUID   `json:"board_id"`
 }
 
 func (q *Queries) UpdateColumn(ctx context.Context, arg UpdateColumnParams) error {
 	_, err := q.db.Exec(ctx, updateColumn,
 		arg.Name,
 		arg.Status,
+		arg.FieldEditedAt,
 		arg.ID,
 		arg.BoardID,
 	)

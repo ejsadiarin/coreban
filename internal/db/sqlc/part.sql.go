@@ -80,7 +80,7 @@ func (q *Queries) PartAttachments(ctx context.Context, ownerID uuid.UUID) ([]Att
 
 const partBoards = `-- name: PartBoards :many
 
-SELECT id, owner_id, name, created_at, updated_at FROM boards WHERE owner_id = $1 ORDER BY created_at, id
+SELECT id, owner_id, name, created_at, updated_at, field_edited_at FROM boards WHERE owner_id = $1 ORDER BY created_at, id
 `
 
 // The kanban part of an export (coregateway ADR-0008). Import keeps each
@@ -102,6 +102,7 @@ func (q *Queries) PartBoards(ctx context.Context, ownerID uuid.UUID) ([]Board, e
 			&i.Name,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.FieldEditedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -140,7 +141,7 @@ func (q *Queries) PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]Card
 }
 
 const partCards = `-- name: PartCards :many
-SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at FROM cards k JOIN boards b ON b.id = k.board_id
+SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE b.owner_id = $1 ORDER BY k.board_id, k.column_id, k.position, k.id
 `
 
@@ -165,6 +166,7 @@ func (q *Queries) PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, err
 			&i.DueDate,
 			&i.DueAt,
 			&i.ArchivedAt,
+			&i.FieldEditedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -188,8 +190,8 @@ func (q *Queries) PartColumnExists(ctx context.Context, id uuid.UUID) (bool, err
 }
 
 const partColumns = `-- name: PartColumns :many
-SELECT c.id, c.board_id, c.name, c.status, c.position, c.created_at FROM columns c JOIN boards b ON b.id = c.board_id
-WHERE b.owner_id = $1 ORDER BY c.board_id, c.position
+SELECT c.id, c.board_id, c.name, c.status, c.position, c.created_at, c.field_edited_at FROM columns c JOIN boards b ON b.id = c.board_id
+WHERE b.owner_id = $1 ORDER BY c.board_id, c.position, c.id
 `
 
 func (q *Queries) PartColumns(ctx context.Context, ownerID uuid.UUID) ([]Column, error) {
@@ -208,6 +210,7 @@ func (q *Queries) PartColumns(ctx context.Context, ownerID uuid.UUID) ([]Column,
 			&i.Status,
 			&i.Position,
 			&i.CreatedAt,
+			&i.FieldEditedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -440,12 +443,10 @@ type PartImportColumnParams struct {
 	BoardID   uuid.UUID          `json:"board_id"`
 	Name      string             `json:"name"`
 	Status    string             `json:"status"`
-	Position  int32              `json:"position"`
+	Position  float64            `json:"position"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
-// (board_id, position) is deferrable, which ON CONFLICT can't arbitrate
-// on, so only the id is: a taken position fails the import.
 func (q *Queries) PartImportColumn(ctx context.Context, arg PartImportColumnParams) (int64, error) {
 	result, err := q.db.Exec(ctx, partImportColumn,
 		arg.ID,
@@ -644,14 +645,14 @@ func (q *Queries) PartLabels(ctx context.Context, ownerID uuid.UUID) ([]Label, e
 }
 
 const partNextColumnPosition = `-- name: PartNextColumnPosition :one
-SELECT (COALESCE(max(position), -1) + 1)::integer FROM columns WHERE board_id = $1
+SELECT (COALESCE(max(position), -1) + 1)::double precision FROM columns WHERE board_id = $1
 `
 
 // The next free position on a board, for a column added to one the owner
 // already has.
-func (q *Queries) PartNextColumnPosition(ctx context.Context, boardID uuid.UUID) (int32, error) {
+func (q *Queries) PartNextColumnPosition(ctx context.Context, boardID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, partNextColumnPosition, boardID)
-	var column_1 int32
+	var column_1 float64
 	err := row.Scan(&column_1)
 	return column_1, err
 }

@@ -46,7 +46,7 @@ func (h *Handler) createLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	l, err := h.Store.CreateLabel(r.Context(), owner, boardID, name)
+	l, err := h.Store.CreateLabel(r.Context(), owner, boardID, name.Name)
 	if !respondLabelError(w, err, "failed to create label") {
 		helper.RespondJSON(w, http.StatusCreated, l)
 	}
@@ -65,7 +65,7 @@ func (h *Handler) renameLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	l, err := h.Store.RenameLabel(r.Context(), owner, boardID, labelID, name)
+	l, err := h.Store.RenameLabel(r.Context(), owner, boardID, labelID, name.Name)
 	if !respondLabelError(w, err, "failed to rename label") {
 		helper.RespondJSON(w, http.StatusOK, l)
 	}

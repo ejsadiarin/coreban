@@ -32,6 +32,7 @@ func (h *Handler) mountCards(r chi.Router) {
 }
 
 type createCardRequest struct {
+	offlineWrite
 	ColumnID uuid.UUID `json:"column_id"`
 	Title    string    `json:"title"`
 	// Note, when set, gives the card a note in the Feed: "new" adds one,
@@ -72,9 +73,13 @@ func (h *Handler) createCard(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	c, err := h.Store.CreateCard(r.Context(), owner, boardID, req.ColumnID, title, link)
+	n, ok := req.create(w)
+	if !ok {
+		return
+	}
+	c, created, err := h.Store.CreateCard(r.Context(), owner, boardID, req.ColumnID, n, title, link)
 	if !respondCardError(w, err, "failed to create card") {
-		respondZoned(h, w, r, owner, http.StatusCreated, c)
+		respondZoned(h, w, r, owner, createdStatus(created), c)
 	}
 }
 
@@ -139,6 +144,7 @@ func (h *Handler) deleteCard(w http.ResponseWriter, r *http.Request) {
 // Due is null to clear it, else {"date": "2026-11-14"} or {"at": …} (an
 // RFC 3339 instant, or a wall-clock time read in the owner's timezone).
 type editCardRequest struct {
+	offlineWrite
 	Title       *string         `json:"title"`
 	Description *string         `json:"description"`
 	Due         json.RawMessage `json:"due"`
@@ -195,6 +201,10 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Title = &title
 	}
+	at, ok := req.editedAt(w)
+	if !ok {
+		return
+	}
 	e := CardEdit{Title: req.Title, Description: req.Description, Archived: req.Archived}
 	if len(req.Due) > 0 {
 		loc, err := h.Settings.Zone(r.Context(), owner)
@@ -209,7 +219,7 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 		}
 		e.SetDue, e.Due = true, due
 	}
-	c, err := h.Store.EditCard(r.Context(), owner, boardID, cardID, e)
+	c, err := h.Store.EditCard(r.Context(), owner, boardID, cardID, e, at)
 	if !respondCardError(w, err, "failed to edit card") {
 		respondZoned(h, w, r, owner, http.StatusOK, c)
 	}
@@ -218,6 +228,7 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 // moveCardRequest names the destination column and the slot among that
 // column's other cards, top first.
 type moveCardRequest struct {
+	offlineWrite
 	ColumnID uuid.UUID `json:"column_id"`
 	Index    int       `json:"index"`
 }
@@ -235,7 +246,11 @@ func (h *Handler) moveCard(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	c, err := h.Store.MoveCard(r.Context(), owner, boardID, cardID, req.ColumnID, req.Index)
+	at, ok := req.editedAt(w)
+	if !ok {
+		return
+	}
+	c, err := h.Store.MoveCard(r.Context(), owner, boardID, cardID, req.ColumnID, req.Index, at)
 	if !respondCardError(w, err, "failed to move card") {
 		respondZoned(h, w, r, owner, http.StatusOK, c)
 	}

@@ -58,7 +58,9 @@ migrates at start.
   (ADR-0001), so "completed" means "in a Done column".
 - Add, rename, reorder, and re-status columns. A board always keeps at
   least one column per status, and a column holding any card (archived
-  ones included) can't be deleted.
+  ones included) can't be deleted. A column's position is a decimal: a
+  move takes the midpoint between its new neighbours, like a card's, and
+  equal positions order by id (ADR-0007).
 
 **Cards**
 - A title and a markdown description, in a column; drag between and within
@@ -183,6 +185,15 @@ migrates at start.
   two devices' edits to different fields both stay and the later edit of
   one field wins. Archived is a field: an archive and an older text edit
   both apply. An edit to a record that is gone is 404.
+- Boards, columns and cards take `id` and `edited_at` the same way; a
+  create's `edited_at` is the edit time of the fields it sets. A board's
+  name, a column's name, status and position, and a card's title,
+  description, due, archived and place (its column and position, which a
+  move changes together) each keep an edit time, so the later move wins.
+  A card moved before it was archived still moves when the move arrives
+  later. A card created for a column the owner no longer holds (deleted
+  while the card waited) lands in the board's first column with
+  `"column_gone": true`; one for a board that is gone is 404.
 
 ## Running
 

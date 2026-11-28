@@ -20,6 +20,7 @@ func (h *Handler) mountColumns(r chi.Router) {
 }
 
 type addColumnRequest struct {
+	offlineWrite
 	Name   string `json:"name"`
 	Status Status `json:"status"`
 }
@@ -48,14 +49,19 @@ func (h *Handler) addColumn(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, invalidStatus)
 		return
 	}
-	c, err := h.Store.AddColumn(r.Context(), owner, boardID, name, req.Status)
+	n, ok := req.create(w)
+	if !ok {
+		return
+	}
+	c, created, err := h.Store.AddColumn(r.Context(), owner, boardID, n, name, req.Status)
 	if !respondColumnError(w, err, "failed to add column") {
-		helper.RespondJSON(w, http.StatusCreated, c)
+		respondZoned(h, w, r, owner, createdStatus(created), c)
 	}
 }
 
 // editColumnRequest is a partial edit: absent fields are left unchanged.
 type editColumnRequest struct {
+	offlineWrite
 	Name   *string `json:"name"`
 	Status *Status `json:"status"`
 }
@@ -85,7 +91,11 @@ func (h *Handler) editColumn(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, invalidStatus)
 		return
 	}
-	c, err := h.Store.EditColumn(r.Context(), owner, boardID, columnID, ColumnEdit{Name: req.Name, Status: req.Status})
+	at, ok := req.editedAt(w)
+	if !ok {
+		return
+	}
+	c, err := h.Store.EditColumn(r.Context(), owner, boardID, columnID, ColumnEdit{Name: req.Name, Status: req.Status}, at)
 	if !respondColumnError(w, err, "failed to edit column") {
 		respondZoned(h, w, r, owner, http.StatusOK, c)
 	}
@@ -94,6 +104,7 @@ func (h *Handler) editColumn(w http.ResponseWriter, r *http.Request) {
 // moveColumnRequest names the slot among the board's other columns, first
 // (leftmost) is 0.
 type moveColumnRequest struct {
+	offlineWrite
 	Index int `json:"index"`
 }
 
@@ -110,7 +121,11 @@ func (h *Handler) moveColumn(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	c, err := h.Store.MoveColumn(r.Context(), owner, boardID, columnID, req.Index)
+	at, ok := req.editedAt(w)
+	if !ok {
+		return
+	}
+	c, err := h.Store.MoveColumn(r.Context(), owner, boardID, columnID, req.Index, at)
 	if !respondColumnError(w, err, "failed to move column") {
 		respondZoned(h, w, r, owner, http.StatusOK, c)
 	}

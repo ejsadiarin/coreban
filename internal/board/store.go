@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 // Store persists boards through the sqlc queries in
@@ -21,21 +23,33 @@ type Store struct {
 
 func (s *Store) queries() *dbgen.Queries { return dbgen.New(s.Pool) }
 
-// Create makes a board with the default columns in one transaction.
-func (s *Store) Create(ctx context.Context, owner uuid.UUID, name string) (Board, error) {
-	var b Board
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+// Create makes a board with the default columns in one transaction. A
+// board the owner already holds under a web-picked id comes back as it is
+// (created false); one another owner holds is offline.ErrIDTaken.
+func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string) (b Board, created bool, err error) {
+	if n.IDGiven {
+		if b, err = s.Get(ctx, owner, n.ID); !errors.Is(err, ErrNotFound) {
+			return b, false, err
+		}
+	}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		b = Board{ID: uuid.New(), Name: name}
-		row, err := q.CreateBoard(ctx, dbgen.CreateBoardParams{ID: b.ID, OwnerID: owner, Name: name})
+		b = Board{ID: n.ID, Name: name}
+		times := offline.EditTimes{}
+		times.Set(n.EditedAt, fieldName)
+		row, err := q.CreateBoard(ctx, dbgen.CreateBoardParams{ID: b.ID, OwnerID: owner, Name: name, FieldEditedAt: times.JSON()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errIDTaken
+		}
 		if err != nil {
 			return fmt.Errorf("insert board: %w", err)
 		}
 		b.CreatedAt, b.UpdatedAt = row.CreatedAt.Time, row.UpdatedAt.Time
 		for i, c := range defaultColumns {
-			c.ID, c.Position, c.Cards = uuid.New(), int32(i), []Card{}
-			if err := q.CreateColumn(ctx, dbgen.CreateColumnParams{
+			c.ID, c.Position, c.Cards = uuid.New(), float64(i), []Card{}
+			if _, err := q.CreateColumn(ctx, dbgen.CreateColumnParams{
 				ID: c.ID, BoardID: b.ID, Name: c.Name, Status: string(c.Status), Position: c.Position,
+				FieldEditedAt: []byte(`{}`),
 			}); err != nil {
 				return fmt.Errorf("insert column: %w", err)
 			}
@@ -43,7 +57,14 @@ func (s *Store) Create(ctx context.Context, owner uuid.UUID, name string) (Board
 		}
 		return nil
 	})
-	return b, err
+	if errors.Is(err, errIDTaken) {
+		// A resend that raced the first send, or another owner's id.
+		if b, err = s.Get(ctx, owner, n.ID); errors.Is(err, ErrNotFound) {
+			err = offline.ErrIDTaken
+		}
+		return b, false, err
+	}
+	return b, err == nil, err
 }
 
 // List returns the owner's boards, oldest first, without columns.
@@ -103,13 +124,29 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID) (Board, error) {
 	return b, err
 }
 
-// Rename changes the name of one of the owner's boards.
-func (s *Store) Rename(ctx context.Context, owner, id uuid.UUID, name string) (Board, error) {
-	row, err := s.queries().RenameBoard(ctx, dbgen.RenameBoardParams{ID: id, OwnerID: owner, Name: name})
-	if err != nil {
-		return Board{}, notFound(err)
-	}
-	return Board{ID: id, Name: name, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time}, nil
+// Rename changes the name of one of the owner's boards, unless the name
+// was last changed after at (ADR-0007): then the board comes back as it is.
+func (s *Store) Rename(ctx context.Context, owner, id uuid.UUID, name string, at time.Time) (Board, error) {
+	var b Board
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		cur, err := q.LockBoardEdits(ctx, dbgen.LockBoardEditsParams{ID: id, OwnerID: owner})
+		if err != nil {
+			return notFound(err)
+		}
+		b = Board{ID: id, Name: cur.Name, CreatedAt: cur.CreatedAt.Time, UpdatedAt: cur.UpdatedAt.Time}
+		times, err := offline.ParseEditTimes(cur.FieldEditedAt)
+		if err != nil || !times.Apply(fieldName, at) {
+			return err
+		}
+		row, err := q.RenameBoard(ctx, dbgen.RenameBoardParams{ID: id, OwnerID: owner, Name: name, FieldEditedAt: times.JSON()})
+		if err != nil {
+			return err
+		}
+		b.Name, b.UpdatedAt = name, row.UpdatedAt.Time
+		return nil
+	})
+	return b, err
 }
 
 // Delete removes one of the owner's boards and everything on it.
