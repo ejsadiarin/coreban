@@ -23,8 +23,9 @@ import (
 // field (coregateway ADR-0008).
 const MaxImportBytes = 25 << 20
 
-// MaxMediaImportBytes caps a multipart import: the part and its files.
-const MaxMediaImportBytes = 2 << 30
+// MaxMediaImportBytes caps a multipart import, the part and its files:
+// twice the default attachment quota, as the gateway's zip cap.
+const MaxMediaImportBytes = 10 << 30
 
 type Handler struct {
 	Store *Store
