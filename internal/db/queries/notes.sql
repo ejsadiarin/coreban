@@ -102,8 +102,9 @@ WHERE id = $1 AND owner_id = $2
 FOR UPDATE;
 
 -- name: UpdateNote :one
+-- The caller has merged the edit by field_edited_at under GetNoteForUpdate.
 UPDATE notes
-SET body = $3, archived_at = $4, archived_card = $5, updated_at = now()
+SET body = $3, archived_at = $4, archived_card = $5, field_edited_at = $6, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 

@@ -337,12 +337,13 @@ Content-Type: application/json
 
 { "text": "done, it was good", "reply_to": "PASTE_NOTE_UUID_HERE" }
 
-### Edit a note's text (an archived note → 409; restore it first)
+### Edit a note's text (an archived note → 409; restore it first). edited_at is
+### optional (capped at now; absent is now): an edit older than the text's last is ignored
 
 PATCH {{host}}/api/coreban/notes/PASTE_NOTE_UUID_HERE
 Content-Type: application/json
 
-{ "text": "read this weekend https://example.com/article" }
+{ "text": "read this weekend https://example.com/article", "edited_at": "2026-11-29T08:20:00+08:00" }
 
 ### Archive (true) or restore (false)
 

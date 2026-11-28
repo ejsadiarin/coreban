@@ -176,6 +176,13 @@ migrates at start.
   plain 409. Without `id` coreban picks one.
 - A note takes an optional `"posted_at"` (RFC 3339), when it was written,
   capped at now, so a note written offline sits where it was written.
+- Edits take an optional `"edited_at"` (RFC 3339), when the device made
+  them, capped at now; absent is now. Each record keeps an edit time per
+  field (`field_edited_at`), and a write changes a field only when its
+  time is no older than that field's (an equal time goes to the write), so
+  two devices' edits to different fields both stay and the later edit of
+  one field wins. Archived is a field: an archive and an older text edit
+  both apply. An edit to a record that is gone is 404.
 
 ## Running
 

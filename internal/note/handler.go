@@ -442,10 +442,14 @@ func (h *Handler) removeRecord(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// editRequest changes a note. edited_at is when the device made the edit
+// (RFC 3339, capped at now; absent is now): each field it carries applies
+// only where that is no older than the field's last edit (ADR-0007).
 type editRequest struct {
 	Text     *string         `json:"text"`
 	Archived *bool           `json:"archived"`
 	Snapshot json.RawMessage `json:"snapshot"`
+	EditedAt *string         `json:"edited_at"`
 }
 
 func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
@@ -461,7 +465,12 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	e := Edit{Archived: req.Archived}
+	editedAt, err := offline.Time("edited_at", req.EditedAt, time.Now())
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	e := Edit{Archived: req.Archived, EditedAt: editedAt}
 	if req.Snapshot != nil {
 		if s := bytes.TrimSpace(req.Snapshot); len(s) == 0 || s[0] != '{' {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, "snapshot must be the record as a JSON object")

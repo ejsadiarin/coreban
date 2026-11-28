@@ -95,6 +95,7 @@ type Note struct {
 	Origin          string             `json:"origin"`
 	ReplyToID       pgtype.UUID        `json:"reply_to_id"`
 	IsReply         bool               `json:"is_reply"`
+	FieldEditedAt   []byte             `json:"field_edited_at"`
 }
 
 type NoteCard struct {

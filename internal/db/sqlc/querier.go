@@ -267,6 +267,7 @@ type Querier interface {
 	// set_due replaces the due (both fields; NULLs clear it), else it's kept.
 	UpdateCard(ctx context.Context, arg UpdateCardParams) (int64, error)
 	UpdateColumn(ctx context.Context, arg UpdateColumnParams) error
+	// The caller has merged the edit by field_edited_at under GetNoteForUpdate.
 	UpdateNote(ctx context.Context, arg UpdateNoteParams) (Note, error)
 	// set_schedule replaces the whole schedule, re-arming the reminder.
 	UpdateReminder(ctx context.Context, arg UpdateReminderParams) (int64, error)

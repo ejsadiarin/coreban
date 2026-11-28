@@ -657,7 +657,7 @@ func (q *Queries) PartNextColumnPosition(ctx context.Context, boardID uuid.UUID)
 }
 
 const partNotes = `-- name: PartNotes :many
-SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply FROM notes WHERE owner_id = $1 ORDER BY seq
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at FROM notes WHERE owner_id = $1 ORDER BY seq
 `
 
 func (q *Queries) PartNotes(ctx context.Context, ownerID uuid.UUID) ([]Note, error) {
@@ -688,6 +688,7 @@ func (q *Queries) PartNotes(ctx context.Context, ownerID uuid.UUID) ([]Note, err
 			&i.Origin,
 			&i.ReplyToID,
 			&i.IsReply,
+			&i.FieldEditedAt,
 		); err != nil {
 			return nil, err
 		}

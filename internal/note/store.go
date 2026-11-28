@@ -385,11 +385,24 @@ type Edit struct {
 	// Snapshot is what the web last showed of an expense or income it
 	// found gone: a JSON object, kept only if the note has none yet.
 	Snapshot json.RawMessage
+	// EditedAt is when the device made the edit, already capped at now
+	// (offline.Time): text and archived change only where it is no older
+	// than their last edit (ADR-0007).
+	EditedAt time.Time
 }
 
-// Edit applies e to one of the owner's notes. Archiving or restoring
-// happens before a text change, so a note can be restored and edited at
-// once, but an archived note's text can't change (ErrArchived), and a
+// Note fields that keep an edit time.
+const (
+	fieldText     = "text"
+	fieldArchived = "archived"
+)
+
+// Edit applies e to one of the owner's notes, field by field: Text and
+// Archived each change only when e.EditedAt is no older than that field's
+// last edit, so the latest edit of each wins whatever order they arrive in.
+// Archiving or restoring happens before a text change, so a note can be
+// restored and edited at once, but an archived note's text can't change
+// (ErrArchived) unless the edit was made before it was archived, and a
 // linked note has none of its own (ErrLinked).
 //
 // Archiving a linked note archives its card, or deletes its reminder for
@@ -397,7 +410,8 @@ type Edit struct {
 // archived along with the note; a deleted reminder stays deleted.
 // Archiving an expense or income note changes only the note: the web has
 // deleted the record in corefinance first (ADR-0003), and sends the
-// content it last showed as the snapshot.
+// content it last showed as the snapshot, which is kept whatever the
+// edit time (the first snapshot wins).
 func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, error) {
 	var row dbgen.Note
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -406,8 +420,12 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 		if err != nil {
 			return notFound(err)
 		}
+		times, err := offline.ParseEditTimes(cur.FieldEditedAt)
+		if err != nil {
+			return err
+		}
 		archivedAt, archivedCard := cur.ArchivedAt, cur.ArchivedCard
-		if e.Archived != nil {
+		if e.Archived != nil && times.Apply(fieldArchived, e.EditedAt) {
 			switch {
 			case *e.Archived && !archivedAt.Valid:
 				archivedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
@@ -436,19 +454,25 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 		}
 		body := cur.Body
 		if e.Text != nil {
-			switch {
-			case cur.LinkKind.Valid:
+			if cur.LinkKind.Valid {
 				return ErrLinked
-			case archivedAt.Valid:
-				return ErrArchived
 			}
-			if *e.Text == "" && cur.AttachmentCount == 0 {
-				return ErrTextRequired
+			if times.Wins(fieldText, e.EditedAt) {
+				// An edit made while the note was still live applies
+				// even if it arrives after the archive.
+				if archivedAt.Valid && !e.EditedAt.Before(times[fieldArchived]) {
+					return ErrArchived
+				}
+				if *e.Text == "" && cur.AttachmentCount == 0 {
+					return ErrTextRequired
+				}
+				times.Apply(fieldText, e.EditedAt)
+				body = pgtype.Text{String: *e.Text, Valid: *e.Text != ""}
 			}
-			body = pgtype.Text{String: *e.Text, Valid: *e.Text != ""}
 		}
 		row, err = q.UpdateNote(ctx, dbgen.UpdateNoteParams{
 			ID: id, OwnerID: owner, Body: body, ArchivedAt: archivedAt, ArchivedCard: archivedCard,
+			FieldEditedAt: times.JSON(),
 		})
 		return err
 	})
