@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -294,7 +295,16 @@ func TestKanbanImportCopiesAnotherAccountsFile(t *testing.T) {
 	ctx := context.Background()
 	source, target := uuid.New(), uuid.New()
 	s := seed(t, pool, source)
+	// Snapshots as the trigger and the web save them: with the account in.
+	category := uuid.New()
+	exec(t, pool, `UPDATE notes SET snapshot = jsonb_build_object('owner_id', $2::uuid, 'id', $3::uuid, 'board_id', $4::uuid,
+		'column_id', $5::uuid, 'title', 'Fix the NAS') WHERE id = $1`, s.cardNote, source, s.card, s.board, s.todo)
+	exec(t, pool, `UPDATE notes SET snapshot = jsonb_build_object('user_id', $2::uuid, 'id', $3::uuid, 'category_id', $4::uuid,
+		'description', 'coffee') WHERE id = $1`, s.budgetNote, source, s.record, category)
 	file := exportOf(t, router(t, source, nil))
+	if bytes.Contains(file, []byte(source.String())) {
+		t.Fatalf("the export names its account: %s", file)
+	}
 	h := router(t, target, nil, "coreban:write")
 
 	code, res := importInto(t, h, file, "")
@@ -340,6 +350,22 @@ func TestKanbanImportCopiesAnotherAccountsFile(t *testing.T) {
 		if err := pool.QueryRow(ctx, c.sql, c.id).Scan(c.into); err != nil || *c.into != c.want {
 			t.Errorf("%s: %s (%v), want %s", c.sql, *c.into, err, c.want)
 		}
+	}
+
+	snapshot := func(note uuid.UUID) map[string]string {
+		var m map[string]string
+		if err := pool.QueryRow(ctx, `SELECT snapshot FROM notes WHERE id = $1`, d(note)).Scan(&m); err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		return m
+	}
+	if got, want := snapshot(s.cardNote), map[string]string{"id": d(s.card).String(), "board_id": d(s.board).String(),
+		"column_id": d(s.todo).String(), "title": "Fix the NAS"}; !maps.Equal(got, want) {
+		t.Errorf("card snapshot = %v, want %v", got, want)
+	}
+	if got, want := snapshot(s.budgetNote), map[string]string{"id": d(s.record).String(), "category_id": category.String(),
+		"description": "coffee"}; !maps.Equal(got, want) {
+		t.Errorf("budget snapshot = %v, want %v", got, want)
 	}
 
 	for _, cleared := range []bool{false, true} {
@@ -423,4 +449,35 @@ func sameData(t *testing.T, a, b []byte) bool {
 		return false
 	}
 	return bytes.Equal(x.Data, y.Data)
+}
+
+// A file exported before snapshots were cleaned comes in without the
+// account its snapshots named.
+func TestKanbanImportCleansOlderSnapshots(t *testing.T) {
+	pool := testharness.Postgres(t)
+	source, target := uuid.New(), uuid.New()
+	s := seed(t, pool, source)
+	file := exportOf(t, router(t, source, nil))
+	clear(t, pool, source)
+
+	var part map[string]any
+	if err := json.Unmarshal(file, &part); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range part["data"].(map[string]any)["notes"].([]any) {
+		if note := n.(map[string]any); note["id"] == s.cardNote.String() {
+			note["snapshot"] = map[string]any{"owner_id": source.String(), "id": s.card.String(), "title": "Fix the NAS"}
+		}
+	}
+	old, _ := json.Marshal(part)
+	if code, res := importInto(t, router(t, target, nil, "coreban:write"), old, ""); code != http.StatusOK {
+		t.Fatalf("status %d, result %+v", code, res)
+	}
+	var m map[string]string
+	if err := pool.QueryRow(context.Background(), `SELECT snapshot FROM notes WHERE id = $1`, s.cardNote).Scan(&m); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"id": s.card.String(), "title": "Fix the NAS"}; !maps.Equal(m, want) {
+		t.Errorf("snapshot = %v, want %v", m, want)
+	}
 }

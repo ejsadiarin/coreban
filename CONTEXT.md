@@ -95,5 +95,5 @@ _Avoid_: chat, inbox, timeline, stream
 ### Export
 
 **Kanban part**:
-The owner's coreban data as one part of a coregateway export: boards with their columns, labels and cards, reminders with how far they have got, and Feed notes with their attachments' details but not their files. Importing it keeps every id, or, for another account's file, gives every row an id derived for the owner the same way corefinance does, so links between notes, cards, reminders and budget records survive; what the owner already has is skipped, and an imported reminder never sends for a time already past.
+The owner's coreban data as one part of a coregateway export: boards with their columns, labels and cards, reminders with how far they have got, and Feed notes with their attachments' details but not their files. Importing it keeps every id, or, for another account's file, gives every row an id derived for the owner the same way corefinance does, so links between notes, cards, reminders and budget records survive; what the owner already has is skipped, and an imported reminder never sends for a time already past. A snapshot in it names no account: the owner's id is left out, and a copy derives the row ids it holds.
 _Avoid_: backup, dump, board export

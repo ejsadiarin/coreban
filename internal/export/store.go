@@ -2,6 +2,7 @@ package export
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -178,7 +179,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 				RecordID: optUUID(n.RecordID)}
 		}
 		if len(n.Snapshot) > 0 {
-			note.Snapshot = n.Snapshot
+			note.Snapshot = cleanSnapshot(n.Snapshot, nil)
 		}
 		data.Notes = append(data.Notes, note)
 	}
@@ -409,6 +410,7 @@ func (in *importer) adopt(ctx context.Context) error {
 	for i := range in.data.Notes {
 		n := &in.data.Notes[i]
 		n.ID, n.ReplyTo = to(n.ID), toOpt(n.ReplyTo)
+		n.Snapshot = cleanSnapshot(n.Snapshot, to)
 		if l := n.Link; l != nil {
 			l.ReminderID, l.CardID, l.RecordID = toOpt(l.ReminderID), toOpt(l.CardID), toOpt(l.RecordID)
 		}
@@ -666,6 +668,8 @@ func (in *importer) notes(ctx context.Context) error {
 		}
 		if len(n.Snapshot) == 0 || string(n.Snapshot) == "null" {
 			p.Snapshot = nil
+		} else {
+			p.Snapshot = cleanSnapshot(n.Snapshot, nil)
 		}
 		if l := n.Link; l != nil {
 			p.LinkKind = pgtype.Text{String: l.Kind, Valid: true}
@@ -852,4 +856,40 @@ func nonNilFiles(a []Attachment) []Attachment {
 		return []Attachment{}
 	}
 	return a
+}
+
+// snapshotIDs are the keys in a snapshot that name the owner's own rows: a
+// copy derives them like every other id. A category id is the system's,
+// the same in every account, so it is not one of them.
+var snapshotIDs = []string{"id", "card_id", "board_id", "card_board_id", "column_id", "source_rule_id"}
+
+// cleanSnapshot is a note's snapshot without the account it came from
+// (owner_id, user_id), and with its own row ids passed through derive when
+// one is given. A snapshot that isn't a JSON object is kept as it is.
+func cleanSnapshot(raw json.RawMessage, derive func(uuid.UUID) uuid.UUID) json.RawMessage {
+	if len(raw) == 0 || string(raw) == "null" {
+		return raw
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return raw
+	}
+	delete(obj, "owner_id")
+	delete(obj, "user_id")
+	if derive != nil {
+		for _, k := range snapshotIDs {
+			var v string
+			if json.Unmarshal(obj[k], &v) != nil {
+				continue
+			}
+			if id, err := uuid.Parse(v); err == nil {
+				obj[k], _ = json.Marshal(derive(id).String())
+			}
+		}
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
 }
