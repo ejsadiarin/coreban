@@ -218,6 +218,23 @@ func TestKanbanImportMediaRefusals(t *testing.T) {
 		}
 	})
 
+	t.Run("files adding up past the quota are a 413", func(t *testing.T) {
+		source, target := uuid.New(), uuid.New()
+		s := seed(t, pool, source)
+		// Files it doesn't need still count toward what one request may send.
+		body, ct := withMedia(t, exportOf(t, router(t, source, nil)), map[string][]byte{
+			"media/" + uuid.NewString(): bytes.Repeat([]byte{1}, 64), "media/" + s.photo.String(): photoBytes})
+		code, _ := importMultipart(t, routerQuota(t, target, b, 16, "coreban:write"), body, ct, "")
+		if code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status %d", code)
+		}
+		var n int
+		_ = pool.QueryRow(context.Background(), `SELECT count(*) FROM notes WHERE owner_id = $1`, target).Scan(&n)
+		if n != 0 {
+			t.Errorf("%d notes written", n)
+		}
+	})
+
 	t.Run("a stray field is a 400", func(t *testing.T) {
 		owner := uuid.New()
 		body, ct := withMedia(t, []byte(`{"format":"coregateway.kanban","version":1,"data":{}}`), map[string][]byte{"photo.webp": {1}})
@@ -227,49 +244,50 @@ func TestKanbanImportMediaRefusals(t *testing.T) {
 	})
 }
 
-// failingMedia gives a file's size but can't open the second one.
-type failingMedia struct {
-	files map[string][]byte
-	opens int
+// brokenFiles sends its files, then breaks off as a dropped request would.
+type brokenFiles struct {
+	names  []string
+	bodies [][]byte
 }
 
-func (m *failingMedia) Size(name string) (int64, bool) {
-	b, ok := m.files[name]
-	return int64(len(b)), ok
-}
-
-func (m *failingMedia) Open(name string) (io.ReadCloser, error) {
-	m.opens++
-	if m.opens > 1 {
-		return nil, errors.New("gone")
+func (b *brokenFiles) Next() (string, io.Reader, error) {
+	if len(b.names) == 0 {
+		return "", nil, errors.New("connection reset")
 	}
-	return io.NopCloser(bytes.NewReader(m.files[name])), nil
+	name, body := b.names[0], b.bodies[0]
+	b.names, b.bodies = b.names[1:], b.bodies[1:]
+	return name, bytes.NewReader(body), nil
 }
 
-// An import that fails after uploading leaves its files queued, so the
-// cleaner deletes them.
+// An import that breaks off after uploading leaves its files queued, so
+// the cleaner deletes them, and writes no rows.
 func TestKanbanImportFailedUploadsAreQueued(t *testing.T) {
 	pool := testharness.Postgres(t)
 	b := testharness.Bucket(t)
 	source, target := uuid.New(), uuid.New()
 	s := seed(t, pool, source)
-	second := uuid.New()
-	exec(t, pool, `INSERT INTO attachments (id, owner_id, note_id, position, kind, content_type, size_bytes)
-		VALUES ($1, $2, $3, 1, 'image', 'image/webp', 4)`, second, source, s.photoNt)
-	exec(t, pool, `UPDATE notes SET attachment_count = 2 WHERE id = $1`, s.photoNt)
 	data, version, err := export.ReadPart(exportOf(t, router(t, source, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := &export.Store{Pool: pool, Bucket: b}
-	media := &failingMedia{files: map[string][]byte{s.photo.String(): photoBytes, second.String(): photoBytes}}
-	if _, err := store.Import(context.Background(), target, data, version, false, export.ImportOptions{Media: media}); err == nil {
-		t.Fatal("the import didn't fail")
+	files := &brokenFiles{names: []string{s.photo.String()}, bodies: [][]byte{photoBytes}}
+	_, err = store.Import(context.Background(), target, data, version, false, export.ImportOptions{Files: files})
+	var broke *export.StreamError
+	if !errors.As(err, &broke) {
+		t.Fatalf("err = %v, want a StreamError", err)
 	}
-	for _, id := range []uuid.UUID{s.photo, second} {
-		if key := attachment.Key(target, export.DeriveID(target, id)); !queued(t, pool, key) {
-			t.Errorf("%s isn't queued for the cleaner", key)
-		}
+	key := attachment.Key(target, export.DeriveID(target, s.photo))
+	if _, ok := read(t, b, key); !ok {
+		t.Fatal("the file wasn't uploaded before the break")
+	}
+	if !queued(t, pool, key) {
+		t.Errorf("%s isn't queued for the cleaner", key)
+	}
+	var n int
+	_ = pool.QueryRow(context.Background(), `SELECT count(*) FROM notes WHERE owner_id = $1`, target).Scan(&n)
+	if n != 0 {
+		t.Errorf("%d notes written", n)
 	}
 }
 

@@ -20,12 +20,9 @@ import (
 )
 
 // MaxImportBytes caps an import's part, alone or as the multipart "part"
-// field (coregateway ADR-0008).
+// field (coregateway ADR-0008). The files after it are held to the owner's
+// attachment quota instead.
 const MaxImportBytes = 25 << 20
-
-// MaxMediaImportBytes caps a multipart import, the part and its files:
-// twice the default attachment quota, as the gateway's zip cap.
-const MaxMediaImportBytes = 10 << 30
 
 type Handler struct {
 	Store *Store
@@ -148,12 +145,7 @@ func (h *Handler) importPart(w http.ResponseWriter, r *http.Request) {
 	var raw []byte
 	var err error
 	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "multipart/form-data" {
-		var files *spooled
-		raw, files, err = readMultipart(w, r)
-		if files != nil {
-			defer files.remove()
-			opts.Media = files
-		}
+		raw, opts.Files, err = readMultipart(r)
 	} else {
 		raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, MaxImportBytes))
 	}
@@ -162,7 +154,7 @@ func (h *Handler) importPart(w http.ResponseWriter, r *http.Request) {
 		var bad badRequest
 		switch {
 		case errors.As(err, &tooBig):
-			helper.RespondErrorJSON(w, http.StatusRequestEntityTooLarge, "import is larger than the limit")
+			helper.RespondErrorJSON(w, http.StatusRequestEntityTooLarge, "import file is larger than 25 MB")
 		case errors.As(err, &bad):
 			helper.RespondErrorJSON(w, http.StatusBadRequest, bad.Error())
 		default:
@@ -177,7 +169,20 @@ func (h *Handler) importPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.Store.Import(r.Context(), owner, data, version, r.URL.Query().Get("dry_run") == "true", opts)
-	if err != nil {
+	var bad badRequest
+	var stream *StreamError
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		helper.RespondErrorJSON(w, http.StatusRequestEntityTooLarge, err.Error())
+		return
+	case errors.As(err, &bad):
+		helper.RespondErrorJSON(w, http.StatusBadRequest, bad.Error())
+		return
+	case errors.As(err, &stream):
+		slog.Warn("import: the request broke off", "error", err, "owner", owner)
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "the import's files couldn't be read")
+		return
+	case err != nil:
 		slog.Error("import: failed", "error", err, "owner", owner)
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, "couldn't import your kanban data")
 		return
