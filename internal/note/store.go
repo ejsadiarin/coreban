@@ -429,7 +429,8 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 			switch {
 			case *e.Archived && !archivedAt.Valid:
 				archivedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
-				if archivedCard, err = archiveRecord(ctx, q, owner, cur); err != nil {
+				times[offline.ArchivedSince] = e.EditedAt
+				if archivedCard, err = archiveRecord(ctx, q, owner, cur, e.EditedAt); err != nil {
 					return err
 				}
 			case !*e.Archived && archivedAt.Valid:
@@ -437,6 +438,9 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 				if cur.ArchivedCard && cur.CardID.Valid {
 					if err := q.RestoreCard(ctx, cur.CardID.Bytes); err != nil {
 						return fmt.Errorf("restore card: %w", err)
+					}
+					if err := cardArchiveTimes(ctx, q, cur.CardID.Bytes, e.EditedAt, false); err != nil {
+						return err
 					}
 				}
 				archivedCard = false
@@ -460,7 +464,7 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 			if times.Wins(fieldText, e.EditedAt) {
 				// An edit made while the note was still live applies
 				// even if it arrives after the archive.
-				if archivedAt.Valid && !e.EditedAt.Before(times[fieldArchived]) {
+				if times.MadeWhileArchived(archivedAt.Valid, e.EditedAt) {
 					return ErrArchived
 				}
 				if *e.Text == "" && cur.AttachmentCount == 0 {
@@ -486,12 +490,17 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 // card is archived (reporting whether this did it), its reminder deleted.
 // The record goes first, so the note is never archived while its record
 // lives on.
-func archiveRecord(ctx context.Context, q *dbgen.Queries, owner uuid.UUID, n dbgen.Note) (bool, error) {
+func archiveRecord(ctx context.Context, q *dbgen.Queries, owner uuid.UUID, n dbgen.Note, at time.Time) (bool, error) {
 	switch {
 	case n.CardID.Valid:
 		rows, err := q.ArchiveLinkedCard(ctx, dbgen.ArchiveLinkedCardParams{ID: n.CardID.Bytes, OwnerID: owner})
 		if err != nil {
 			return false, fmt.Errorf("archive card: %w", err)
+		}
+		if rows > 0 {
+			if err := cardArchiveTimes(ctx, q, n.CardID.Bytes, at, true); err != nil {
+				return false, err
+			}
 		}
 		return rows > 0, nil
 	case n.ReminderID.Valid:
@@ -500,6 +509,23 @@ func archiveRecord(ctx context.Context, q *dbgen.Queries, owner uuid.UUID, n dbg
 		}
 	}
 	return false, nil
+}
+
+// cardArchiveTimes gives a card its note archived (archived) or restored
+// at at the edit time of that, as if the card had been edited, so a
+// delayed edit of the card's own made before then can't undo it.
+func cardArchiveTimes(ctx context.Context, q *dbgen.Queries, card uuid.UUID, at time.Time, archived bool) error {
+	times := offline.EditTimes{fieldArchived: at}
+	if archived {
+		times[offline.ArchivedSince] = at
+	}
+	err := q.MergeCardArchiveTimes(ctx, dbgen.MergeCardArchiveTimesParams{
+		ID: card, Times: times.JSON(), At: pgtype.Timestamptz{Time: at, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("card edit times: %w", err)
+	}
+	return nil
 }
 
 // Delete permanently deletes one of the owner's notes. Its attachments'

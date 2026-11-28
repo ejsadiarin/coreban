@@ -171,3 +171,25 @@ func TestARecurringReminderMadeOfflineSendsItsFirstTimeLateWithinADay(t *testing
 		t.Errorf("sent %+v, want the next day's time too", got)
 	}
 }
+
+func TestADueScheduleChangesOnlyWithTheCardItCameFrom(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	b := o.board()
+	a, bk, c := o.card(b, "A"), o.card(b, "B"), o.card(b, "C")
+	o.patchCard(bk, map[string]any{"due": map[string]string{"at": stamp(time.Now().Add(72 * time.Hour))}})
+	at := wall(future(time.UTC, 5*time.Hour))
+	rec := o.do(http.MethodPost, reminders, map[string]any{"message": "x", "schedule": once(at), "card_id": a.ID, "edited_at": stamp(t0)})
+	expect(t, rec, http.StatusCreated)
+	r := decode[item](t, rec)
+	path := reminders + "/" + r.ID
+	expect(t, o.do(http.MethodPatch, path, map[string]any{"card_id": c.ID, "edited_at": stamp(t0.Add(2 * time.Minute))}), http.StatusOK)
+
+	// Made before the move to C: its card loses, so its due schedule must too.
+	rec = o.do(http.MethodPatch, path, map[string]any{"card_id": bk.ID, "schedule": map[string]any{"kind": "due"}, "edited_at": stamp(t0.Add(time.Minute))})
+	expect(t, rec, http.StatusOK)
+	got := decode[item](t, rec)
+	if got.Card == nil || got.Card.ID != c.ID || got.Schedule.At != r.Schedule.At {
+		t.Errorf("reminder = %+v, want it still on C at its old time %s", got, r.Schedule.At)
+	}
+}

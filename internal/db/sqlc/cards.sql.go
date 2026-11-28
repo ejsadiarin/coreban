@@ -321,6 +321,28 @@ func (q *Queries) LockOwnedColumn(ctx context.Context, arg LockOwnedColumnParams
 	return id, err
 }
 
+const mergeCardArchiveTimes = `-- name: MergeCardArchiveTimes :exec
+UPDATE cards
+SET field_edited_at = field_edited_at || $1::jsonb
+WHERE id = $2
+  AND (field_edited_at->>'archived' IS NULL
+       OR (field_edited_at->>'archived')::timestamptz <= $3::timestamptz)
+`
+
+type MergeCardArchiveTimesParams struct {
+	Times []byte             `json:"times"`
+	ID    uuid.UUID          `json:"id"`
+	At    pgtype.Timestamptz `json:"at"`
+}
+
+// Records times (an "archived" edit time, and "archived_since" when it was
+// archived) on a card its note archived or restored, unless the card's
+// own archived edit is newer.
+func (q *Queries) MergeCardArchiveTimes(ctx context.Context, arg MergeCardArchiveTimesParams) error {
+	_, err := q.db.Exec(ctx, mergeCardArchiveTimes, arg.Times, arg.ID, arg.At)
+	return err
+}
+
 const placeCard = `-- name: PlaceCard :exec
 UPDATE cards
 SET column_id = $2, position = $3, field_edited_at = $4, updated_at = now()

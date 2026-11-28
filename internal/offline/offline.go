@@ -50,6 +50,18 @@ func Time(field string, raw *string, now time.Time) (time.Time, error) {
 // never been edited since edit times were kept, so any write to it applies.
 type EditTimes map[string]time.Time
 
+// ArchivedSince is the EditTimes key for when a record last became
+// archived, by the edit that archived it. Unlike its "archived" edit time,
+// a repeated archive doesn't move it, so it tells an edit made before the
+// record was archived (which still applies) from one made after.
+const ArchivedSince = "archived_since"
+
+// MadeWhileArchived reports whether a write made at at to a record that is
+// archived now came after it was archived.
+func (e EditTimes) MadeWhileArchived(archived bool, at time.Time) bool {
+	return archived && !at.Before(e[ArchivedSince])
+}
+
 // ParseEditTimes reads a field_edited_at column.
 func ParseEditTimes(raw []byte) (EditTimes, error) {
 	e := EditTimes{}

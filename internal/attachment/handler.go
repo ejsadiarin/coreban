@@ -120,11 +120,13 @@ func posterSize(r Request) int64 {
 // sign makes the upload links for attachment id of owner: its file, and
 // its poster when it has one.
 func (h *Handler) sign(r *http.Request, owner, id uuid.UUID, contentType string, size int64, poster bool, posterBytes int64) (Reservation, error) {
-	res := Reservation{ID: id, ExpiresAt: time.Now().Add(UploadLinkTTL).UTC()}
-	var err error
-	if res.Upload, err = h.Bucket.UploadLink(r.Context(), Key(owner, id), contentType, size); err != nil {
+	expires := time.Now().Add(UploadLinkTTL).UTC()
+	res := Reservation{ID: id, ExpiresAt: &expires}
+	l, err := h.Bucket.UploadLink(r.Context(), Key(owner, id), contentType, size)
+	if err != nil {
 		return Reservation{}, err
 	}
+	res.Upload = &l
 	if poster {
 		l, err := h.Bucket.UploadLink(r.Context(), PosterKey(owner, id), PosterContentType, posterBytes)
 		if err != nil {
@@ -135,8 +137,13 @@ func (h *Handler) sign(r *http.Request, owner, id uuid.UUID, contentType string,
 	return res, nil
 }
 
-// respond answers with the reservation row already kept, signed afresh.
+// respond answers with the reservation row already kept, signed afresh,
+// or without links once a note has taken it: a posted file never changes.
 func (h *Handler) respond(w http.ResponseWriter, r *http.Request, status int, row dbgen.Attachment) {
+	if row.NoteID.Valid {
+		helper.RespondJSON(w, status, Reservation{ID: row.ID, Posted: true})
+		return
+	}
 	res, err := h.sign(r, row.OwnerID, row.ID, row.ContentType, row.SizeBytes, row.PosterBytes.Valid, row.PosterBytes.Int64)
 	if err != nil {
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to sign the upload")

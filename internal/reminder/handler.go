@@ -340,6 +340,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		e.Schedule = &sched
+		e.ScheduleFromCard = req.Schedule.Kind == KindDue && e.SetCard
 	}
 	if h.respondError(w, h.Store.Edit(r.Context(), owner, id, e, v), "failed to edit reminder") {
 		return

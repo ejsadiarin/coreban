@@ -34,6 +34,18 @@ func (q *Queries) AttachToNote(ctx context.Context, arg AttachToNoteParams) (int
 	return result.RowsAffected(), nil
 }
 
+const attachmentIDTaken = `-- name: AttachmentIDTaken :one
+SELECT EXISTS (SELECT 1 FROM attachments WHERE id = $1)::boolean
+`
+
+// Whether any owner holds id. Says nothing more about it.
+func (q *Queries) AttachmentIDTaken(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, attachmentIDTaken, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const attachmentUsage = `-- name: AttachmentUsage :one
 SELECT (
     COALESCE((SELECT SUM(a.size_bytes + COALESCE(a.poster_bytes, 0)) FROM attachments a WHERE a.owner_id = $1::uuid), 0)

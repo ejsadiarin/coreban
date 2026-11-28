@@ -98,6 +98,16 @@ SET archived_at = NULL,
     updated_at = now()
 WHERE k.id = $1 AND k.archived_at IS NOT NULL;
 
+-- name: MergeCardArchiveTimes :exec
+-- Records times (an "archived" edit time, and "archived_since" when it was
+-- archived) on a card its note archived or restored, unless the card's
+-- own archived edit is newer.
+UPDATE cards
+SET field_edited_at = field_edited_at || sqlc.arg(times)::jsonb
+WHERE id = sqlc.arg(id)
+  AND (field_edited_at->>'archived' IS NULL
+       OR (field_edited_at->>'archived')::timestamptz <= sqlc.arg(at)::timestamptz);
+
 -- name: DeleteCard :execrows
 DELETE FROM cards k
 USING boards b

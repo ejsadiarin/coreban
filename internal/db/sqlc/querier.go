@@ -20,6 +20,8 @@ type Querier interface {
 	ArchiveLinkedCard(ctx context.Context, arg ArchiveLinkedCardParams) (int64, error)
 	// Gives a just-posted note its uploads, in the order the ids were given.
 	AttachToNote(ctx context.Context, arg AttachToNoteParams) (int64, error)
+	// Whether any owner holds id. Says nothing more about it.
+	AttachmentIDTaken(ctx context.Context, id uuid.UUID) (bool, error)
 	// Bytes the owner stores or is uploading: posted attachments (archived
 	// notes included), unposted uploads, posters, and files queued for
 	// deletion that the bucket still holds.
@@ -173,6 +175,10 @@ type Querier interface {
 	// The owner's note a reply answers, held until the reply is in so it
 	// can't be deleted meanwhile; reports whether it is archived.
 	LockReplyTarget(ctx context.Context, arg LockReplyTargetParams) (interface{}, error)
+	// Records times (an "archived" edit time, and "archived_since" when it was
+	// archived) on a card its note archived or restored, unless the card's
+	// own archived edit is newer.
+	MergeCardArchiveTimes(ctx context.Context, arg MergeCardArchiveTimesParams) error
 	// Moves the note of each budget record that has a time of its own to
 	// exactly that time (coreban#30), whoever posted the note. A note already
 	// there is left alone, so a repeat sync changes nothing.

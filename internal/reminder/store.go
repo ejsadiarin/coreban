@@ -101,15 +101,25 @@ func rowOfNew(s Schedule, v view, made time.Time) (row scheduleRow, sendLate boo
 	return row, sendLate
 }
 
-// rowOfEdit stores s as an edit made earlier than v's moment sets it: a
-// one-off whose time has passed by then is kept but not sent, since an
-// edit never sends late (it may re-arm a reminder already sent).
-func rowOfEdit(s Schedule, v view) scheduleRow {
-	row := rowOf(s, v)
-	if s.Kind == KindOnce && !s.At.After(v.now) {
-		row.next = pgtype.Timestamptz{}
+// rowOfEdit stores s as an edit made at made sets it, arriving when v
+// sees it: a recurring rule starts on the day it was made, and a one-off
+// whose time has passed by v's moment is kept but not sent, since an edit
+// never sends late (it may re-arm a reminder already sent).
+func rowOfEdit(s Schedule, v view, made time.Time) scheduleRow {
+	if s.Kind == KindOnce {
+		row := rowOf(s, v)
+		if !s.At.After(v.now) {
+			row.next = pgtype.Timestamptz{}
+		}
+		return row
 	}
-	return row
+	r := ruleOf(s, made.In(v.loc).Format(dateLayout))
+	return scheduleRow{
+		rrule:      pgtype.Text{String: r.rrule(), Valid: true},
+		localStart: pgtype.Timestamp{Time: r.start, Valid: true},
+		next:       timestamptz(r.next(v.now, v.loc)),
+		nextTZ:     pgtype.Text{String: v.loc.String(), Valid: true},
+	}
 }
 
 // fromRow renders a row as v shows it. A recurring reminder's next
@@ -341,6 +351,9 @@ type Edit struct {
 	// SetCard attaches the reminder to Card, or detaches it if Card is nil.
 	SetCard bool
 	Card    *uuid.UUID
+	// ScheduleFromCard says Schedule is the due of the card the edit
+	// moves the reminder to, so the two change together or not at all.
+	ScheduleFromCard bool
 	// EditedAt is when the device made the edit, capped at now: each field
 	// changes only when it is no older than that field's last edit.
 	EditedAt time.Time
@@ -366,8 +379,12 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit, v view) e
 		if e.Message != nil && times.Apply(fieldMessage, e.EditedAt) {
 			p.Message = pgtype.Text{String: *e.Message, Valid: true}
 		}
+		if e.ScheduleFromCard && e.Schedule != nil && e.SetCard &&
+			(!times.Wins(fieldSchedule, e.EditedAt) || !times.Wins(fieldCard, e.EditedAt)) {
+			e.Schedule, e.SetCard = nil, false
+		}
 		if e.Schedule != nil && times.Apply(fieldSchedule, e.EditedAt) {
-			row := rowOfEdit(*e.Schedule, v)
+			row := rowOfEdit(*e.Schedule, v, e.EditedAt)
 			p.SetSchedule = true
 			p.StartsAt, p.Rrule, p.LocalStart, p.NextFireAt, p.NextTz = row.startsAt, row.rrule, row.localStart, row.next, row.nextTZ
 		}

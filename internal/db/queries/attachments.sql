@@ -22,6 +22,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
+-- name: AttachmentIDTaken :one
+-- Whether any owner holds id. Says nothing more about it.
+SELECT EXISTS (SELECT 1 FROM attachments WHERE id = $1)::boolean;
+
 -- name: GetAttachment :one
 SELECT *
 FROM attachments

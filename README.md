@@ -191,8 +191,8 @@ migrates at start.
   description, due, archived and place (its column and position, which a
   move changes together) each keep an edit time, so the later move wins.
   A card moved before it was archived still moves when the move arrives
-  later. A card created for a column the owner no longer holds (deleted
-  while the card waited) lands in the board's first column with
+  later. A card created with an `id` for a column the owner no longer
+  holds (deleted while the card waited) lands in the board's first column with
   `"column_gone": true`; one for a board that is gone is 404.
 - Reminders take `id` and `edited_at` too; message, schedule and card
   each keep an edit time. A schedule must have been in the future when

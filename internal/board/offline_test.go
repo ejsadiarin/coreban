@@ -281,13 +281,17 @@ func TestACardForAColumnThatIsGoneLandsInTheFirstColumn(t *testing.T) {
 	gone := o.addColumn(b, "Soon gone", "todo")
 	o.must(http.MethodDelete, columnPath(b, gone), nil, http.StatusNoContent)
 
-	rec := o.do(http.MethodPost, cardsPath(b), map[string]any{"column_id": gone.ID, "title": "written offline"})
+	rec := o.do(http.MethodPost, cardsPath(b), map[string]any{"id": uuid.NewString(), "column_id": gone.ID, "title": "written offline"})
 	got := decode[offlineCard](t, rec)
 	if rec.Code != http.StatusCreated || got.ColumnID != b.Columns[0].ID || !got.ColumnGone {
 		t.Errorf("status = %d, body %s; want 201 in the first column, saying its column is gone", rec.Code, rec.Body)
 	}
-	if fresh := decode[offlineCard](t, o.do(http.MethodPost, cardsPath(b), map[string]any{"column_id": b.Columns[1].ID, "title": "normal"})); fresh.ColumnGone {
+	if fresh := decode[offlineCard](t, o.do(http.MethodPost, cardsPath(b), map[string]any{"id": uuid.NewString(), "column_id": b.Columns[1].ID, "title": "normal"})); fresh.ColumnGone {
 		t.Errorf("card = %+v, want column_gone only when it was", fresh)
+	}
+	// Without the web's id it is a wrong column, as before.
+	if rec := o.do(http.MethodPost, cardsPath(b), map[string]any{"column_id": gone.ID, "title": "x"}); rec.Code != http.StatusBadRequest {
+		t.Errorf("card without an id for a gone column: status = %d, want 400", rec.Code)
 	}
 
 	o.must(http.MethodDelete, "/api/coreban/boards/"+b.ID, nil, http.StatusNoContent)

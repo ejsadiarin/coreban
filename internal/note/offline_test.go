@@ -204,3 +204,34 @@ func TestAnUploadIdMustBeAUUIDAndYours(t *testing.T) {
 		}
 	}
 }
+
+func TestAResentUploadAlreadyPostedGetsNoNewLinks(t *testing.T) {
+	o, _ := bucketOwner(t, 0)
+	id := uuid.NewString()
+	body := image(64)
+	body["id"] = id
+	u := decode[upload](t, o.do(http.MethodPost, "/api/coreban/attachments", body))
+	if res := put(t, u.Upload, make([]byte, 64)); res.StatusCode != http.StatusOK {
+		t.Fatalf("upload: status = %d", res.StatusCode)
+	}
+	if rec := o.postAttached("album", id); rec.Code != http.StatusCreated {
+		t.Fatalf("post: status = %d, body %s", rec.Code, rec.Body)
+	}
+	rec := o.do(http.MethodPost, "/api/coreban/attachments", body)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "url") || !strings.Contains(rec.Body.String(), `"posted":true`) {
+		t.Errorf("resend: status = %d, body %s; want 200, posted, with no upload link", rec.Code, rec.Body)
+	}
+}
+
+func TestAnUploadIdAnotherOwnerHoldsIsTakenEvenNearTheQuota(t *testing.T) {
+	o, _ := bucketOwner(t, 100)
+	other, _ := bucketOwner(t, 0)
+	theirs := other.reserve(image(10))
+	o.reserve(image(95))
+	body := image(10)
+	body["id"] = theirs.ID
+	rec := o.do(http.MethodPost, "/api/coreban/attachments", body)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already in use") {
+		t.Errorf("status = %d, body %s; want the id-taken 409, not the quota", rec.Code, rec.Body)
+	}
+}

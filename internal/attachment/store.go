@@ -52,6 +52,13 @@ func (s *Store) Reserve(ctx context.Context, owner, id uuid.UUID, r Request, quo
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+			// Another owner's id is refused as taken, not as over quota.
+			if taken, err := q.AttachmentIDTaken(ctx, id); err != nil || taken {
+				if err == nil {
+					err = offline.ErrIDTaken
+				}
+				return err
+			}
 			used, err := q.AttachmentUsage(ctx, owner)
 			if err != nil {
 				return err
@@ -105,10 +112,12 @@ func (b *Bucket) Uploaded(ctx context.Context, a dbgen.Attachment) (bool, error)
 }
 
 // Reservation is what the web gets back: the attachment's id and where
-// to upload it, and its poster.
+// to upload it, and its poster. A resend for an attachment already posted
+// in a note gets Posted and no links: its file is fixed (ADR-0004).
 type Reservation struct {
-	ID           uuid.UUID `json:"id"`
-	Upload       Link      `json:"upload"`
-	PosterUpload *Link     `json:"poster_upload,omitempty"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	ID           uuid.UUID  `json:"id"`
+	Upload       *Link      `json:"upload,omitempty"`
+	PosterUpload *Link      `json:"poster_upload,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	Posted       bool       `json:"posted,omitempty"`
 }

@@ -94,3 +94,40 @@ func TestAnEditNeedsAnRFC3339EditTimeAndANoteThatIsThere(t *testing.T) {
 		t.Errorf("edit of a missing note: status = %d, want 404", rec.Code)
 	}
 }
+
+func TestArchivingAgainDoesNotLetALaterEditIntoAnArchivedNote(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	n := o.post("draft")
+	o.edit(n.ID, map[string]any{"archived": true, "edited_at": stamp(t0.Add(3 * time.Minute))})
+	o.edit(n.ID, map[string]any{"archived": true, "edited_at": stamp(t0.Add(5 * time.Minute))})
+	// Made at t0+4m, after the note was archived at t0+3m.
+	if rec := o.patch(n.ID, map[string]any{"text": "while archived", "edited_at": stamp(t0.Add(4 * time.Minute))}); rec.Code != http.StatusConflict {
+		t.Errorf("edit made while archived: status = %d, want 409", rec.Code)
+	}
+}
+
+func TestACardArchivedThroughItsNoteStaysArchivedAgainstAnOlderRestore(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	rec := o.do(http.MethodPost, "/api/coreban/boards", map[string]string{"name": "Home"})
+	b := decode[struct {
+		ID      string `json:"id"`
+		Columns []struct {
+			ID string `json:"id"`
+		} `json:"columns"`
+	}](t, rec)
+	rec = o.do(http.MethodPost, "/api/coreban/boards/"+b.ID+"/cards",
+		map[string]any{"column_id": b.Columns[0].ID, "title": "Fix the NAS", "note": "new", "edited_at": stamp(t0)})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create card: status = %d, body %s", rec.Code, rec.Body)
+	}
+	cardPath := "/api/coreban/boards/" + b.ID + "/cards/" + decode[note](t, rec).ID
+	feed := o.linkedFeed()
+	o.edit(feed[len(feed)-1].ID, map[string]any{"archived": true, "edited_at": stamp(t0.Add(3 * time.Minute))})
+
+	rec = o.do(http.MethodPatch, cardPath, map[string]any{"archived": false, "edited_at": stamp(t0.Add(2 * time.Minute))})
+	if got := decode[note](t, rec); rec.Code != http.StatusOK || got.ArchivedAt == nil {
+		t.Errorf("older restore: status = %d, body %s; want the card still archived", rec.Code, rec.Body)
+	}
+}

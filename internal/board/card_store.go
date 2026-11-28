@@ -63,10 +63,11 @@ func lockColumn(ctx context.Context, q *dbgen.Queries, owner, boardID, column uu
 
 // CreateCard adds a card with a title at the bottom of a column on one of
 // the owner's boards. With link, the card gets its note in the Feed in
-// the same transaction. A column the owner holds on no board, which may
-// have been deleted while the card waited to be sent, puts the card in the
-// board's first column instead (ColumnGone); a column on another of the
-// owner's boards is ErrColumnNotFound. A card the owner already holds
+// the same transaction. For a card with a web-picked id, a column the
+// owner holds on no board, which may have been deleted while the card
+// waited to be sent, puts the card in the board's first column instead
+// (ColumnGone); otherwise, and for a column on another of the owner's
+// boards, a column not on the board is ErrColumnNotFound. A card the owner already holds
 // under a web-picked id comes back as it is (created false); one another
 // owner holds is offline.ErrIDTaken.
 func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target) (c Card, created bool, err error) {
@@ -82,7 +83,9 @@ func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID
 		if column != uuid.Nil {
 			err = lockColumn(ctx, q, owner, boardID, column)
 		}
-		if errors.Is(err, ErrColumnNotFound) && column != uuid.Nil {
+		// Only a write from the web's queue (with its id) can have waited
+		// while its column was deleted; any other names a wrong column.
+		if errors.Is(err, ErrColumnNotFound) && column != uuid.Nil && n.IDGiven {
 			if column, gone, err = firstColumnIfGone(ctx, q, owner, boardID, column); err == nil {
 				err = lockColumn(ctx, q, owner, boardID, column)
 			}
@@ -225,6 +228,9 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 			}
 		}
 		archive := e.Archived != nil && times.Apply(fieldArchived, at)
+		if archive && *e.Archived && !locked.ArchivedAt.Valid {
+			times[offline.ArchivedSince] = at
+		}
 		p.FieldEditedAt = times.JSON()
 		if _, err := q.UpdateCard(ctx, p); err != nil {
 			return err
@@ -282,7 +288,7 @@ func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UU
 			return err
 		}
 		if times.Wins(fieldPlace, at) {
-			if locked.ArchivedAt.Valid && !at.Before(times[fieldArchived]) {
+			if times.MadeWhileArchived(locked.ArchivedAt.Valid, at) {
 				return ErrCardArchived
 			}
 			times.Apply(fieldPlace, at)
