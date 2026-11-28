@@ -15,6 +15,7 @@ import (
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/feedlink"
 	"github.com/ejsadiarin/coreban/internal/helper"
+	"github.com/ejsadiarin/coreban/internal/offline"
 	"github.com/ejsadiarin/coreban/internal/settings"
 )
 
@@ -95,6 +96,10 @@ func (h *Handler) respondError(w http.ResponseWriter, err error, msg string) boo
 		helper.RespondErrorJSON(w, http.StatusBadRequest, invalid.Error())
 	case errors.Is(err, ErrNotFound):
 		helper.RespondErrorJSON(w, http.StatusNotFound, "reminder not found")
+	case errors.Is(err, ErrCardNotFound):
+		helper.RespondErrorJSON(w, http.StatusNotFound, "card not found")
+	case errors.Is(err, offline.ErrIDTaken):
+		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrCapReached):
 		helper.RespondErrorJSON(w, http.StatusConflict,
 			fmt.Sprintf("you already have %d reminders, the most one owner may have; delete one first", h.Cap))
@@ -154,8 +159,11 @@ func (h *Handler) respondReminder(w http.ResponseWriter, r *http.Request, owner,
 
 // createRequest is a new reminder. With a card_id, the message defaults to
 // the card's title and the schedule may be {"kind": "due"}: once, at the
-// card's due.
+// card's due. id is the id the web picked, and edited_at when the device
+// made it (ADR-0007): its schedule must have been in the future then.
 type createRequest struct {
+	ID       *string         `json:"id"`
+	EditedAt *string         `json:"edited_at"`
 	Message  string          `json:"message"`
 	Schedule scheduleRequest `json:"schedule"`
 	CardID   *string         `json:"card_id"`
@@ -199,9 +207,31 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	id, given, err := offline.ParseID(req.ID)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	v, err := h.ownerView(r.Context(), owner)
 	if h.respondError(w, err, "failed to create reminder") {
 		return
+	}
+	made, err := offline.Time("edited_at", req.EditedAt, v.now)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if given {
+		// A resend gets the reminder back as it is, even if what it named
+		// has changed since.
+		held, err := h.Store.Existing(r.Context(), owner, id)
+		if h.respondError(w, err, "failed to create reminder") {
+			return
+		}
+		if held {
+			h.respondReminder(w, r, owner, id, http.StatusOK, "failed to fetch reminder")
+			return
+		}
 	}
 	var c *card
 	var cardID *uuid.UUID
@@ -211,7 +241,8 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		}
 		cardID = &c.ref.ID
 	}
-	sched, err := scheduleFor(req.Schedule, c, v)
+	// The schedule must have been in the future when it was made.
+	sched, err := scheduleFor(req.Schedule, c, v.at(made))
 	if h.respondError(w, err, "") {
 		return
 	}
@@ -223,17 +254,23 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if h.respondError(w, err, "") {
 		return
 	}
-	id, err := h.Store.Create(r.Context(), owner, msg, sched, cardID, link, v, h.Cap)
+	created, err := h.Store.Create(r.Context(), owner, New{ID: id, IDGiven: given, Made: made}, msg, sched, cardID, link, v, h.Cap)
 	if h.respondError(w, err, "failed to create reminder") {
 		return
 	}
-	h.changed()
-	h.respondReminder(w, r, owner, id, http.StatusCreated, "failed to fetch reminder")
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+		h.changed()
+	}
+	h.respondReminder(w, r, owner, id, status, "failed to fetch reminder")
 }
 
 // editRequest is a partial edit: absent fields are left unchanged.
-// card_id: null detaches the reminder from its card.
+// card_id: null detaches the reminder from its card. edited_at is when the
+// device made the edit (ADR-0007).
 type editRequest struct {
+	EditedAt *string          `json:"edited_at"`
 	Message  *string          `json:"message"`
 	Schedule *scheduleRequest `json:"schedule"`
 	CardID   json.RawMessage  `json:"card_id"`
@@ -256,7 +293,12 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	if h.respondError(w, err, "failed to edit reminder") {
 		return
 	}
-	var e Edit
+	made, err := offline.Time("edited_at", req.EditedAt, v.now)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	e := Edit{EditedAt: made}
 	var c *card
 	if len(req.CardID) > 0 {
 		e.SetCard = true
@@ -292,7 +334,8 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 		e.Message = &msg
 	}
 	if req.Schedule != nil {
-		sched, err := scheduleFor(*req.Schedule, c, v)
+		// The schedule must have been in the future when it was made.
+		sched, err := scheduleFor(*req.Schedule, c, v.at(made))
 		if h.respondError(w, err, "") {
 			return
 		}

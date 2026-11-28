@@ -12,6 +12,7 @@ import (
 )
 
 type Querier interface {
+	// Claiming an occurrence uses up a late send.
 	AdvanceReminder(ctx context.Context, arg AdvanceReminderParams) error
 	ApplyLabel(ctx context.Context, arg ApplyLabelParams) error
 	ArchiveCard(ctx context.Context, id uuid.UUID) error
@@ -66,7 +67,8 @@ type Querier interface {
 	// can't call corefinance.
 	// posted_at and an id already taken are as in CreateNote.
 	CreateRecordNote(ctx context.Context, arg CreateRecordNoteParams) (Note, error)
-	CreateReminder(ctx context.Context, arg CreateReminderParams) error
+	// An id already taken inserts nothing (0 rows).
+	CreateReminder(ctx context.Context, arg CreateReminderParams) (int64, error)
 	DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64, error)
 	DeleteCard(ctx context.Context, arg DeleteCardParams) (int64, error)
 	DeleteColumn(ctx context.Context, arg DeleteColumnParams) error
@@ -166,6 +168,8 @@ type Querier interface {
 	// Serialises an owner's reminder creates for the transaction, so the cap
 	// check and the insert can't interleave.
 	LockOwnerReminders(ctx context.Context, ownerID uuid.UUID) error
+	// The reminder as an edit merges into it, held for the transaction.
+	LockReminderEdits(ctx context.Context, arg LockReminderEditsParams) ([]byte, error)
 	// The owner's note a reply answers, held until the reply is in so it
 	// can't be deleted meanwhile; reports whether it is archived.
 	LockReplyTarget(ctx context.Context, arg LockReplyTargetParams) (interface{}, error)
@@ -283,7 +287,8 @@ type Querier interface {
 	UpdateColumn(ctx context.Context, arg UpdateColumnParams) error
 	// The caller has merged the edit by field_edited_at under GetNoteForUpdate.
 	UpdateNote(ctx context.Context, arg UpdateNoteParams) (Note, error)
-	// set_schedule replaces the whole schedule, re-arming the reminder.
+	// set_schedule replaces the whole schedule, re-arming the reminder. The
+	// caller has merged the edit by field_edited_at under LockReminderEdits.
 	UpdateReminder(ctx context.Context, arg UpdateReminderParams) (int64, error)
 }
 

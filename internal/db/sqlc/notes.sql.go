@@ -443,7 +443,7 @@ const listNoteReminders = `-- name: ListNoteReminders :many
 SELECT id, message, starts_at, rrule, local_start, next_fire_at, next_tz,
        last_delivery_at, last_delivery_late, last_delivery_error,
        created_at, updated_at,
-       card_id, card_board_id, card_title, card_completed, card_archived
+       card_id, card_board_id, card_title, card_completed, card_archived, send_late
 FROM note_reminders
 WHERE owner_id = $1 AND id = ANY($2::uuid[])
 `
@@ -471,6 +471,7 @@ type ListNoteRemindersRow struct {
 	CardTitle         pgtype.Text        `json:"card_title"`
 	CardCompleted     bool               `json:"card_completed"`
 	CardArchived      bool               `json:"card_archived"`
+	SendLate          bool               `json:"send_late"`
 }
 
 // The owner's reminders among ids, as their notes show them.
@@ -501,6 +502,7 @@ func (q *Queries) ListNoteReminders(ctx context.Context, arg ListNoteRemindersPa
 			&i.CardTitle,
 			&i.CardCompleted,
 			&i.CardArchived,
+			&i.SendLate,
 		); err != nil {
 			return nil, err
 		}

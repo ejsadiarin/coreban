@@ -84,6 +84,10 @@ func normalizeMessage(raw string) (string, error) {
 // distinguishes "missing" from "someone else's".
 var ErrNotFound = errors.New("reminder not found")
 
+// ErrCardNotFound is returned for a card_id that is a card's id but not
+// one of the owner's: someone else's, or deleted (ADR-0007 decision 4).
+var ErrCardNotFound = errors.New("card not found")
+
 // ErrCapReached is returned when the owner already has as many reminders
 // as one owner may.
 var ErrCapReached = errors.New("reminder cap reached")

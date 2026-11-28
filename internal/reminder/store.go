@@ -14,6 +14,7 @@ import (
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/feedlink"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 // Store persists reminders through internal/db/queries/reminders.sql. Every
@@ -33,6 +34,12 @@ type view struct {
 	loc      *time.Location
 	noTarget bool
 	now      time.Time
+}
+
+// at is v as of an earlier moment, such as when an offline write was made.
+func (v view) at(t time.Time) view {
+	v.now = t
+	return v
 }
 
 // scheduleRow is a schedule as stored: a one-off's starts_at, or a
@@ -59,9 +66,55 @@ func rowOf(s Schedule, v view) scheduleRow {
 	}
 }
 
+// lateWindow is how long after its time a reminder made offline may still
+// be sent once, late, when it syncs (ADR-0007).
+const lateWindow = 24 * time.Hour
+
+// rowOfNew stores s for a reminder made at made, arriving when v sees it.
+// A time that passed before it arrived, less than lateWindow ago, is kept
+// as its next so it is sent once, late (sendLate marks a recurring one
+// for the dispatcher); one that passed longer ago is not sent.
+func rowOfNew(s Schedule, v view, made time.Time) (row scheduleRow, sendLate bool) {
+	cutoff := v.now.Add(-lateWindow)
+	if s.Kind == KindOnce {
+		row = rowOf(s, v)
+		if !s.At.After(cutoff) {
+			row.next = pgtype.Timestamptz{}
+		}
+		return row, false
+	}
+	r := ruleOf(s, made.In(v.loc).Format(dateLayout))
+	row = scheduleRow{
+		rrule:      pgtype.Text{String: r.rrule(), Valid: true},
+		localStart: pgtype.Timestamp{Time: r.start, Valid: true},
+		nextTZ:     pgtype.Text{String: v.loc.String(), Valid: true},
+	}
+	next := r.next(made, v.loc)
+	switch {
+	case !next.Before(v.now):
+	case next.After(cutoff):
+		sendLate = true
+	default:
+		next = r.next(v.now, v.loc)
+	}
+	row.next = timestamptz(next)
+	return row, sendLate
+}
+
+// rowOfEdit stores s as an edit made earlier than v's moment sets it: a
+// one-off whose time has passed by then is kept but not sent, since an
+// edit never sends late (it may re-arm a reminder already sent).
+func rowOfEdit(s Schedule, v view) scheduleRow {
+	row := rowOf(s, v)
+	if s.Kind == KindOnce && !s.At.After(v.now) {
+		row.next = pgtype.Timestamptz{}
+	}
+	return row
+}
+
 // fromRow renders a row as v shows it. A recurring reminder's next
 // occurrence is worked out afresh if the stored one is behind v's moment
-// or in a zone the owner has left.
+// (unless it is still to be sent late) or in a zone the owner has left.
 func fromRow(r dbgen.GetReminderRow, v view) (Reminder, error) {
 	loc := v.loc
 	out := Reminder{
@@ -81,7 +134,7 @@ func fromRow(r dbgen.GetReminderRow, v view) (Reminder, error) {
 			return Reminder{}, err
 		}
 		out.Schedule = rl.schedule()
-		if next == nil || next.Before(v.now) || r.NextTz.String != loc.String() {
+		if next == nil || (next.Before(v.now) && !r.SendLate) || r.NextTz.String != loc.String() {
 			n := rl.next(v.now, loc)
 			next = &n
 		}
@@ -133,11 +186,12 @@ type card struct {
 	dueDay *time.Time
 }
 
-// ownedCard looks up one of the owner's cards; any other id is invalid.
+// ownedCard looks up one of the owner's cards: any other, which may have
+// been deleted while a write waited to be sent, is ErrCardNotFound.
 func (s *Store) ownedCard(ctx context.Context, owner, id uuid.UUID) (card, error) {
 	row, err := dbgen.New(s.Pool).GetOwnedCard(ctx, dbgen.GetOwnedCardParams{ID: id, OwnerID: owner})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return card{}, errNotYourCard
+		return card{}, ErrCardNotFound
 	}
 	if err != nil {
 		return card{}, err
@@ -152,40 +206,85 @@ func (s *Store) ownedCard(ctx context.Context, owner, id uuid.UUID) (card, error
 	return c, nil
 }
 
+// New is a reminder about to be created: its id, and when the device made
+// it, already capped at now. IDGiven says the web picked the id (ADR-0007).
+type New struct {
+	ID      uuid.UUID
+	IDGiven bool
+	Made    time.Time
+}
+
+// errIDTaken tells Create its insert found the id taken.
+var errIDTaken = errors.New("id taken")
+
 // Create adds a reminder, attached to cardID if set, unless the owner
 // already has limit of them. With link, the reminder gets its note in the
-// Feed in the same transaction.
-func (s *Store) Create(ctx context.Context, owner uuid.UUID, message string, sched Schedule, cardID *uuid.UUID, link *feedlink.Target, v view, limit int) (uuid.UUID, error) {
-	id := uuid.New()
-	row := rowOf(sched, v)
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+// Feed in the same transaction. A schedule whose time passed between
+// n.Made and v's moment is sent once, late, if that was within lateWindow
+// (rowOfNew). An id the owner already holds is a resend: nothing is
+// created (created false); one another owner holds is offline.ErrIDTaken.
+func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, message string, sched Schedule, cardID *uuid.UUID, link *feedlink.Target, v view, limit int) (created bool, err error) {
+	row, sendLate := rowOfNew(sched, v, n.Made)
+	times := offline.EditTimes{}
+	times.Set(n.Made, fieldMessage, fieldSchedule, fieldCard)
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := q.LockOwnerReminders(ctx, owner); err != nil {
 			return err
 		}
-		n, err := q.CountOwnerReminders(ctx, owner)
+		if n.IDGiven {
+			// A resend counts once toward the cap.
+			if _, err := q.GetReminder(ctx, dbgen.GetReminderParams{ID: n.ID, OwnerID: owner}); err == nil {
+				return errIDTaken
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		count, err := q.CountOwnerReminders(ctx, owner)
 		if err != nil {
 			return err
 		}
-		if n >= int64(limit) {
+		if count >= int64(limit) {
 			return ErrCapReached
 		}
-		if err := q.CreateReminder(ctx, dbgen.CreateReminderParams{
-			ID: id, OwnerID: owner, Message: message, StartsAt: row.startsAt, Rrule: row.rrule,
+		k, err := q.CreateReminder(ctx, dbgen.CreateReminderParams{
+			ID: n.ID, OwnerID: owner, Message: message, StartsAt: row.startsAt, Rrule: row.rrule,
 			LocalStart: row.localStart, NextFireAt: row.next, NextTz: row.nextTZ, CardID: nullUUID(cardID),
-		}); err != nil {
+			FieldEditedAt: times.JSON(), SendLate: sendLate,
+		})
+		switch {
+		case err != nil:
 			return fmt.Errorf("insert reminder: %w", err)
+		case k == 0:
+			return errIDTaken
 		}
 		if link == nil {
 			return nil
 		}
-		err = feedlink.Link(ctx, q, owner, *link, feedlink.Record{Kind: feedlink.KindReminder, ID: id})
+		err = feedlink.Link(ctx, q, owner, *link, feedlink.Record{Kind: feedlink.KindReminder, ID: n.ID})
 		if errors.Is(err, feedlink.ErrNotLinkable) {
 			return errInvalid(err.Error())
 		}
 		return err
 	})
-	return id, err
+	if errors.Is(err, errIDTaken) {
+		// The owner's own resend, or another owner's id.
+		_, err = dbgen.New(s.Pool).GetReminder(ctx, dbgen.GetReminderParams{ID: n.ID, OwnerID: owner})
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = offline.ErrIDTaken
+		}
+		return false, err
+	}
+	return err == nil, err
+}
+
+// Existing reports whether the owner holds a reminder under id.
+func (s *Store) Existing(ctx context.Context, owner, id uuid.UUID) (bool, error) {
+	_, err := dbgen.New(s.Pool).GetReminder(ctx, dbgen.GetReminderParams{ID: id, OwnerID: owner})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Get returns one of the owner's reminders as v shows it.
@@ -227,6 +326,13 @@ func (s *Store) List(ctx context.Context, owner uuid.UUID, cardID *uuid.UUID, v 
 	return out, nil
 }
 
+// Reminder fields that keep an edit time.
+const (
+	fieldMessage  = "message"
+	fieldSchedule = "schedule"
+	fieldCard     = "card"
+)
+
 // Edit is a partial change: nil fields are left as they are. A new
 // schedule replaces the old one and re-arms the reminder.
 type Edit struct {
@@ -235,21 +341,42 @@ type Edit struct {
 	// SetCard attaches the reminder to Card, or detaches it if Card is nil.
 	SetCard bool
 	Card    *uuid.UUID
+	// EditedAt is when the device made the edit, capped at now: each field
+	// changes only when it is no older than that field's last edit.
+	EditedAt time.Time
 }
 
-// Edit applies e to one of the owner's reminders, seen as v.
+// Edit applies e to one of the owner's reminders, seen as v, field by
+// field (ADR-0007).
 func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit, v view) error {
-	p := dbgen.UpdateReminderParams{ID: id, OwnerID: owner}
-	if e.Message != nil {
-		p.Message = pgtype.Text{String: *e.Message, Valid: true}
-	}
-	if e.Schedule != nil {
-		row := rowOf(*e.Schedule, v)
-		p.SetSchedule = true
-		p.StartsAt, p.Rrule, p.LocalStart, p.NextFireAt, p.NextTz = row.startsAt, row.rrule, row.localStart, row.next, row.nextTZ
-	}
-	p.SetCard, p.CardID = e.SetCard, nullUUID(e.Card)
-	return found(dbgen.New(s.Pool).UpdateReminder(ctx, p))
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		raw, err := q.LockReminderEdits(ctx, dbgen.LockReminderEditsParams{ID: id, OwnerID: owner})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		times, err := offline.ParseEditTimes(raw)
+		if err != nil {
+			return err
+		}
+		p := dbgen.UpdateReminderParams{ID: id, OwnerID: owner}
+		if e.Message != nil && times.Apply(fieldMessage, e.EditedAt) {
+			p.Message = pgtype.Text{String: *e.Message, Valid: true}
+		}
+		if e.Schedule != nil && times.Apply(fieldSchedule, e.EditedAt) {
+			row := rowOfEdit(*e.Schedule, v)
+			p.SetSchedule = true
+			p.StartsAt, p.Rrule, p.LocalStart, p.NextFireAt, p.NextTz = row.startsAt, row.rrule, row.localStart, row.next, row.nextTZ
+		}
+		if e.SetCard && times.Apply(fieldCard, e.EditedAt) {
+			p.SetCard, p.CardID = true, nullUUID(e.Card)
+		}
+		p.FieldEditedAt = times.JSON()
+		return found(q.UpdateReminder(ctx, p))
+	})
 }
 
 // Delete removes one of the owner's reminders for good.

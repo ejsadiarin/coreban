@@ -245,6 +245,19 @@ Content-Type: application/json
   "schedule": { "kind": "once", "at": "2026-12-01T09:00" }
 }
 
+### Create a reminder made offline: the web's id (a resend → 200) and when it was
+### made. A time that passed before it synced is sent once, late, within 24 hours
+
+POST {{host}}/api/coreban/reminders
+Content-Type: application/json
+
+{
+  "id": "PASTE_NEW_UUID_HERE",
+  "message": "Take the bins out",
+  "schedule": { "kind": "once", "at": "2026-11-29T07:00" },
+  "edited_at": "2026-11-29T06:30:00+08:00"
+}
+
 ### Create a recurring reminder: daily, weekly on chosen days, or every N days
 
 POST {{host}}/api/coreban/reminders

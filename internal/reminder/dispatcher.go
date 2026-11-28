@@ -177,8 +177,10 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 			// From the stored occurrence, unless it was missed or worked out
 			// in a zone the owner has left; never at or before the last
 			// send, so moving zones can't repeat it.
+			// A reminder made offline sends its stored time late, once
+			// (send_late, ADR-0007).
 			from := now.Add(-lateAfter)
-			if row.NextTz.String == row.Timezone && row.NextFireAt.Time.After(from) {
+			if row.NextTz.String == row.Timezone && (row.NextFireAt.Time.After(from) || row.SendLate) {
 				from = row.NextFireAt.Time
 			}
 			if row.LastDeliveryAt.Valid && !from.After(row.LastDeliveryAt.Time) {

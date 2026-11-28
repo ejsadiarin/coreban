@@ -194,6 +194,14 @@ migrates at start.
   later. A card created for a column the owner no longer holds (deleted
   while the card waited) lands in the board's first column with
   `"column_gone": true`; one for a board that is gone is 404.
+- Reminders take `id` and `edited_at` too; message, schedule and card
+  each keep an edit time. A schedule must have been in the future when
+  the reminder was made (`edited_at`). One made offline whose time passed
+  before it synced is sent once, late, on the dispatcher's next pass if
+  that time passed less than 24 hours ago, and otherwise saved without
+  sending for that time (for a recurring reminder, its first time after
+  it was made; ADR-0002 still holds). An edit never sends late. A card_id
+  that isn't one of the caller's cards (gone, or someone else's) is 404.
 
 ## Running
 

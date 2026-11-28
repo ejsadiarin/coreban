@@ -9,9 +9,19 @@ SELECT pg_advisory_xact_lock(hashtextextended('coreban.reminders:' || sqlc.arg(o
 -- name: CountOwnerReminders :one
 SELECT count(*) FROM reminders WHERE owner_id = $1;
 
--- name: CreateReminder :exec
-INSERT INTO reminders (id, owner_id, message, starts_at, rrule, local_start, next_fire_at, next_tz, card_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+-- name: CreateReminder :execrows
+-- An id already taken inserts nothing (0 rows).
+INSERT INTO reminders (id, owner_id, message, starts_at, rrule, local_start, next_fire_at, next_tz, card_id,
+                       field_edited_at, send_late)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (id) DO NOTHING;
+
+-- name: LockReminderEdits :one
+-- The reminder as an edit merges into it, held for the transaction.
+SELECT field_edited_at
+FROM reminders
+WHERE id = $1 AND owner_id = $2
+FOR UPDATE;
 
 -- name: GetOwnedCard :one
 -- A card on one of the owner's boards, with its due.
@@ -26,7 +36,8 @@ SELECT r.id, r.message, r.starts_at, r.rrule, r.local_start, r.next_fire_at, r.n
        r.created_at, r.updated_at,
        r.card_id, k.board_id AS card_board_id, k.title AS card_title,
        COALESCE(c.status = 'done', false)::boolean AS card_completed,
-       COALESCE(k.archived_at IS NOT NULL, false)::boolean AS card_archived
+       COALESCE(k.archived_at IS NOT NULL, false)::boolean AS card_archived,
+       r.send_late
 FROM reminders r
 LEFT JOIN cards k ON k.id = r.card_id
 LEFT JOIN columns c ON c.id = k.column_id
@@ -38,7 +49,8 @@ SELECT r.id, r.message, r.starts_at, r.rrule, r.local_start, r.next_fire_at, r.n
        r.created_at, r.updated_at,
        r.card_id, k.board_id AS card_board_id, k.title AS card_title,
        COALESCE(c.status = 'done', false)::boolean AS card_completed,
-       COALESCE(k.archived_at IS NOT NULL, false)::boolean AS card_archived
+       COALESCE(k.archived_at IS NOT NULL, false)::boolean AS card_archived,
+       r.send_late
 FROM reminders r
 LEFT JOIN cards k ON k.id = r.card_id
 LEFT JOIN columns c ON c.id = k.column_id
@@ -47,7 +59,8 @@ WHERE r.owner_id = sqlc.arg(owner_id)
 ORDER BY r.created_at, r.id;
 
 -- name: UpdateReminder :execrows
--- set_schedule replaces the whole schedule, re-arming the reminder.
+-- set_schedule replaces the whole schedule, re-arming the reminder. The
+-- caller has merged the edit by field_edited_at under LockReminderEdits.
 UPDATE reminders
 SET message = COALESCE(sqlc.narg(message), message),
     starts_at = CASE WHEN sqlc.arg(set_schedule)::boolean THEN sqlc.narg(starts_at)::timestamptz ELSE starts_at END,
@@ -55,7 +68,9 @@ SET message = COALESCE(sqlc.narg(message), message),
     local_start = CASE WHEN sqlc.arg(set_schedule)::boolean THEN sqlc.narg(local_start)::timestamp ELSE local_start END,
     next_fire_at = CASE WHEN sqlc.arg(set_schedule)::boolean THEN sqlc.narg(next_fire_at)::timestamptz ELSE next_fire_at END,
     next_tz = CASE WHEN sqlc.arg(set_schedule)::boolean THEN sqlc.narg(next_tz)::text ELSE next_tz END,
+    send_late = CASE WHEN sqlc.arg(set_schedule)::boolean THEN false ELSE send_late END,
     card_id = CASE WHEN sqlc.arg(set_card)::boolean THEN sqlc.narg(card_id)::uuid ELSE card_id END,
+    field_edited_at = sqlc.arg(field_edited_at),
     updated_at = now()
 WHERE id = sqlc.arg(id) AND owner_id = sqlc.arg(owner_id);
 
@@ -69,7 +84,8 @@ DELETE FROM reminders WHERE id = $1 AND owner_id = $2;
 -- rows another dispatcher holds are skipped.
 -- paused: its card is completed (Done) or archived, so this occurrence is
 -- skipped, not sent.
-SELECT r.id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, s.ntfy_topic, s.timezone,
+SELECT r.id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
+       s.ntfy_topic, s.timezone,
        COALESCE(c.status = 'done' OR k.archived_at IS NOT NULL, false)::boolean AS paused
 FROM reminders r
 JOIN owner_settings s ON s.owner_id = r.owner_id
@@ -82,8 +98,9 @@ LIMIT 1
 FOR UPDATE OF r SKIP LOCKED;
 
 -- name: AdvanceReminder :exec
+-- Claiming an occurrence uses up a late send.
 UPDATE reminders
-SET next_fire_at = sqlc.narg(next_fire_at), next_tz = sqlc.narg(next_tz)
+SET next_fire_at = sqlc.narg(next_fire_at), next_tz = sqlc.narg(next_tz), send_late = false
 WHERE id = sqlc.arg(id);
 
 -- name: RestoreReminder :exec

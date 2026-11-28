@@ -132,6 +132,7 @@ type NoteReminder struct {
 	CardTitle         pgtype.Text        `json:"card_title"`
 	CardCompleted     bool               `json:"card_completed"`
 	CardArchived      bool               `json:"card_archived"`
+	SendLate          bool               `json:"send_late"`
 }
 
 type OwnerSetting struct {
@@ -157,4 +158,6 @@ type Reminder struct {
 	LocalStart        pgtype.Timestamp   `json:"local_start"`
 	NextTz            pgtype.Text        `json:"next_tz"`
 	CardID            pgtype.UUID        `json:"card_id"`
+	FieldEditedAt     []byte             `json:"field_edited_at"`
+	SendLate          bool               `json:"send_late"`
 }

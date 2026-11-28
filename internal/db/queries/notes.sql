@@ -133,7 +133,7 @@ WHERE id = $1 AND owner_id = $2 AND link_kind IS NULL AND archived_at IS NULL AN
 SELECT id, message, starts_at, rrule, local_start, next_fire_at, next_tz,
        last_delivery_at, last_delivery_late, last_delivery_error,
        created_at, updated_at,
-       card_id, card_board_id, card_title, card_completed, card_archived
+       card_id, card_board_id, card_title, card_completed, card_archived, send_late
 FROM note_reminders
 WHERE owner_id = $1 AND id = ANY(@ids::uuid[]);
 

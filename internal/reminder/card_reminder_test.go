@@ -103,15 +103,16 @@ func TestOnlyYourOwnCardsTakeReminders(t *testing.T) {
 	alice, _ := newOwner(t)
 	theirs := alice.card(alice.board(), "Alice's")
 	bob, _ := newOwner(t)
-	for _, body := range []map[string]any{
-		{"message": "x", "schedule": once(wall(future(time.UTC, time.Hour))), "card_id": theirs.ID},
-		{"message": "x", "schedule": once(wall(future(time.UTC, time.Hour))), "card_id": "not-a-uuid"},
-	} {
-		rec := bob.do(http.MethodPost, reminders, body)
-		expect(t, rec, http.StatusBadRequest)
-		if got := decode[map[string]string](t, rec)["error"]; got != "card_id is not one of your cards" {
-			t.Errorf("error = %q", got)
-		}
+	// Another owner's card reads as a card that is gone (ADR-0007).
+	rec := bob.do(http.MethodPost, reminders, map[string]any{"message": "x", "schedule": once(wall(future(time.UTC, time.Hour))), "card_id": theirs.ID})
+	expect(t, rec, http.StatusNotFound)
+	if got := decode[map[string]string](t, rec)["error"]; got != "card not found" {
+		t.Errorf("error = %q", got)
+	}
+	rec = bob.do(http.MethodPost, reminders, map[string]any{"message": "x", "schedule": once(wall(future(time.UTC, time.Hour))), "card_id": "not-a-uuid"})
+	expect(t, rec, http.StatusBadRequest)
+	if got := decode[map[string]string](t, rec)["error"]; got != "card_id is not one of your cards" {
+		t.Errorf("error = %q", got)
 	}
 }
 
@@ -219,12 +220,12 @@ func TestAReminderCannotBeMovedOntoSomeoneElsesCard(t *testing.T) {
 	bob, _ := newOwner(t)
 	r := bob.create("mine", wall(future(time.UTC, time.Hour)))
 	rec := bob.do(http.MethodPatch, reminders+"/"+r.ID, map[string]any{"card_id": theirs.ID})
-	expect(t, rec, http.StatusBadRequest)
-	if got := decode[map[string]string](t, rec)["error"]; got != "card_id is not one of your cards" {
+	expect(t, rec, http.StatusNotFound)
+	if got := decode[map[string]string](t, rec)["error"]; got != "card not found" {
 		t.Errorf("error = %q", got)
 	}
 	// A targeted read can't write through to the target's cards either.
 	admin := as(t, testharness.Identity{Owner: uuid.New(), Scopes: []string{"admin"}, ActAs: aliceID})
 	rec = admin.do(http.MethodPost, reminders, map[string]any{"message": "x", "schedule": once(wall(future(time.UTC, time.Hour))), "card_id": theirs.ID})
-	expect(t, rec, http.StatusBadRequest)
+	expect(t, rec, http.StatusNotFound)
 }

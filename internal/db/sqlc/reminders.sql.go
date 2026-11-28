@@ -14,7 +14,7 @@ import (
 
 const advanceReminder = `-- name: AdvanceReminder :exec
 UPDATE reminders
-SET next_fire_at = $1, next_tz = $2
+SET next_fire_at = $1, next_tz = $2, send_late = false
 WHERE id = $3
 `
 
@@ -24,13 +24,15 @@ type AdvanceReminderParams struct {
 	ID         uuid.UUID          `json:"id"`
 }
 
+// Claiming an occurrence uses up a late send.
 func (q *Queries) AdvanceReminder(ctx context.Context, arg AdvanceReminderParams) error {
 	_, err := q.db.Exec(ctx, advanceReminder, arg.NextFireAt, arg.NextTz, arg.ID)
 	return err
 }
 
 const claimOccurrence = `-- name: ClaimOccurrence :one
-SELECT r.id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, s.ntfy_topic, s.timezone,
+SELECT r.id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
+       s.ntfy_topic, s.timezone,
        COALESCE(c.status = 'done' OR k.archived_at IS NOT NULL, false)::boolean AS paused
 FROM reminders r
 JOIN owner_settings s ON s.owner_id = r.owner_id
@@ -51,6 +53,7 @@ type ClaimOccurrenceRow struct {
 	NextFireAt     pgtype.Timestamptz `json:"next_fire_at"`
 	NextTz         pgtype.Text        `json:"next_tz"`
 	LastDeliveryAt pgtype.Timestamptz `json:"last_delivery_at"`
+	SendLate       bool               `json:"send_late"`
 	NtfyTopic      pgtype.Text        `json:"ntfy_topic"`
 	Timezone       string             `json:"timezone"`
 	Paused         bool               `json:"paused"`
@@ -73,6 +76,7 @@ func (q *Queries) ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (
 		&i.NextFireAt,
 		&i.NextTz,
 		&i.LastDeliveryAt,
+		&i.SendLate,
 		&i.NtfyTopic,
 		&i.Timezone,
 		&i.Paused,
@@ -91,25 +95,30 @@ func (q *Queries) CountOwnerReminders(ctx context.Context, ownerID uuid.UUID) (i
 	return count, err
 }
 
-const createReminder = `-- name: CreateReminder :exec
-INSERT INTO reminders (id, owner_id, message, starts_at, rrule, local_start, next_fire_at, next_tz, card_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+const createReminder = `-- name: CreateReminder :execrows
+INSERT INTO reminders (id, owner_id, message, starts_at, rrule, local_start, next_fire_at, next_tz, card_id,
+                       field_edited_at, send_late)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (id) DO NOTHING
 `
 
 type CreateReminderParams struct {
-	ID         uuid.UUID          `json:"id"`
-	OwnerID    uuid.UUID          `json:"owner_id"`
-	Message    string             `json:"message"`
-	StartsAt   pgtype.Timestamptz `json:"starts_at"`
-	Rrule      pgtype.Text        `json:"rrule"`
-	LocalStart pgtype.Timestamp   `json:"local_start"`
-	NextFireAt pgtype.Timestamptz `json:"next_fire_at"`
-	NextTz     pgtype.Text        `json:"next_tz"`
-	CardID     pgtype.UUID        `json:"card_id"`
+	ID            uuid.UUID          `json:"id"`
+	OwnerID       uuid.UUID          `json:"owner_id"`
+	Message       string             `json:"message"`
+	StartsAt      pgtype.Timestamptz `json:"starts_at"`
+	Rrule         pgtype.Text        `json:"rrule"`
+	LocalStart    pgtype.Timestamp   `json:"local_start"`
+	NextFireAt    pgtype.Timestamptz `json:"next_fire_at"`
+	NextTz        pgtype.Text        `json:"next_tz"`
+	CardID        pgtype.UUID        `json:"card_id"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
+	SendLate      bool               `json:"send_late"`
 }
 
-func (q *Queries) CreateReminder(ctx context.Context, arg CreateReminderParams) error {
-	_, err := q.db.Exec(ctx, createReminder,
+// An id already taken inserts nothing (0 rows).
+func (q *Queries) CreateReminder(ctx context.Context, arg CreateReminderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createReminder,
 		arg.ID,
 		arg.OwnerID,
 		arg.Message,
@@ -119,8 +128,13 @@ func (q *Queries) CreateReminder(ctx context.Context, arg CreateReminderParams) 
 		arg.NextFireAt,
 		arg.NextTz,
 		arg.CardID,
+		arg.FieldEditedAt,
+		arg.SendLate,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteReminder = `-- name: DeleteReminder :execrows
@@ -195,7 +209,8 @@ SELECT r.id, r.message, r.starts_at, r.rrule, r.local_start, r.next_fire_at, r.n
        r.created_at, r.updated_at,
        r.card_id, k.board_id AS card_board_id, k.title AS card_title,
        COALESCE(c.status = 'done', false)::boolean AS card_completed,
-       COALESCE(k.archived_at IS NOT NULL, false)::boolean AS card_archived
+       COALESCE(k.archived_at IS NOT NULL, false)::boolean AS card_archived,
+       r.send_late
 FROM reminders r
 LEFT JOIN cards k ON k.id = r.card_id
 LEFT JOIN columns c ON c.id = k.column_id
@@ -225,6 +240,7 @@ type GetReminderRow struct {
 	CardTitle         pgtype.Text        `json:"card_title"`
 	CardCompleted     bool               `json:"card_completed"`
 	CardArchived      bool               `json:"card_archived"`
+	SendLate          bool               `json:"send_late"`
 }
 
 func (q *Queries) GetReminder(ctx context.Context, arg GetReminderParams) (GetReminderRow, error) {
@@ -248,6 +264,7 @@ func (q *Queries) GetReminder(ctx context.Context, arg GetReminderParams) (GetRe
 		&i.CardTitle,
 		&i.CardCompleted,
 		&i.CardArchived,
+		&i.SendLate,
 	)
 	return i, err
 }
@@ -258,7 +275,8 @@ SELECT r.id, r.message, r.starts_at, r.rrule, r.local_start, r.next_fire_at, r.n
        r.created_at, r.updated_at,
        r.card_id, k.board_id AS card_board_id, k.title AS card_title,
        COALESCE(c.status = 'done', false)::boolean AS card_completed,
-       COALESCE(k.archived_at IS NOT NULL, false)::boolean AS card_archived
+       COALESCE(k.archived_at IS NOT NULL, false)::boolean AS card_archived,
+       r.send_late
 FROM reminders r
 LEFT JOIN cards k ON k.id = r.card_id
 LEFT JOIN columns c ON c.id = k.column_id
@@ -290,6 +308,7 @@ type ListOwnerRemindersRow struct {
 	CardTitle         pgtype.Text        `json:"card_title"`
 	CardCompleted     bool               `json:"card_completed"`
 	CardArchived      bool               `json:"card_archived"`
+	SendLate          bool               `json:"send_late"`
 }
 
 func (q *Queries) ListOwnerReminders(ctx context.Context, arg ListOwnerRemindersParams) ([]ListOwnerRemindersRow, error) {
@@ -319,6 +338,7 @@ func (q *Queries) ListOwnerReminders(ctx context.Context, arg ListOwnerReminders
 			&i.CardTitle,
 			&i.CardCompleted,
 			&i.CardArchived,
+			&i.SendLate,
 		); err != nil {
 			return nil, err
 		}
@@ -342,6 +362,26 @@ SELECT pg_advisory_xact_lock(hashtextextended('coreban.reminders:' || $1::uuid::
 func (q *Queries) LockOwnerReminders(ctx context.Context, ownerID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockOwnerReminders, ownerID)
 	return err
+}
+
+const lockReminderEdits = `-- name: LockReminderEdits :one
+SELECT field_edited_at
+FROM reminders
+WHERE id = $1 AND owner_id = $2
+FOR UPDATE
+`
+
+type LockReminderEditsParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+// The reminder as an edit merges into it, held for the transaction.
+func (q *Queries) LockReminderEdits(ctx context.Context, arg LockReminderEditsParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lockReminderEdits, arg.ID, arg.OwnerID)
+	var field_edited_at []byte
+	err := row.Scan(&field_edited_at)
+	return field_edited_at, err
 }
 
 const recordDelivery = `-- name: RecordDelivery :exec
@@ -394,26 +434,30 @@ SET message = COALESCE($1, message),
     local_start = CASE WHEN $2::boolean THEN $5::timestamp ELSE local_start END,
     next_fire_at = CASE WHEN $2::boolean THEN $6::timestamptz ELSE next_fire_at END,
     next_tz = CASE WHEN $2::boolean THEN $7::text ELSE next_tz END,
+    send_late = CASE WHEN $2::boolean THEN false ELSE send_late END,
     card_id = CASE WHEN $8::boolean THEN $9::uuid ELSE card_id END,
+    field_edited_at = $10,
     updated_at = now()
-WHERE id = $10 AND owner_id = $11
+WHERE id = $11 AND owner_id = $12
 `
 
 type UpdateReminderParams struct {
-	Message     pgtype.Text        `json:"message"`
-	SetSchedule bool               `json:"set_schedule"`
-	StartsAt    pgtype.Timestamptz `json:"starts_at"`
-	Rrule       pgtype.Text        `json:"rrule"`
-	LocalStart  pgtype.Timestamp   `json:"local_start"`
-	NextFireAt  pgtype.Timestamptz `json:"next_fire_at"`
-	NextTz      pgtype.Text        `json:"next_tz"`
-	SetCard     bool               `json:"set_card"`
-	CardID      pgtype.UUID        `json:"card_id"`
-	ID          uuid.UUID          `json:"id"`
-	OwnerID     uuid.UUID          `json:"owner_id"`
+	Message       pgtype.Text        `json:"message"`
+	SetSchedule   bool               `json:"set_schedule"`
+	StartsAt      pgtype.Timestamptz `json:"starts_at"`
+	Rrule         pgtype.Text        `json:"rrule"`
+	LocalStart    pgtype.Timestamp   `json:"local_start"`
+	NextFireAt    pgtype.Timestamptz `json:"next_fire_at"`
+	NextTz        pgtype.Text        `json:"next_tz"`
+	SetCard       bool               `json:"set_card"`
+	CardID        pgtype.UUID        `json:"card_id"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
+	ID            uuid.UUID          `json:"id"`
+	OwnerID       uuid.UUID          `json:"owner_id"`
 }
 
-// set_schedule replaces the whole schedule, re-arming the reminder.
+// set_schedule replaces the whole schedule, re-arming the reminder. The
+// caller has merged the edit by field_edited_at under LockReminderEdits.
 func (q *Queries) UpdateReminder(ctx context.Context, arg UpdateReminderParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateReminder,
 		arg.Message,
@@ -425,6 +469,7 @@ func (q *Queries) UpdateReminder(ctx context.Context, arg UpdateReminderParams) 
 		arg.NextTz,
 		arg.SetCard,
 		arg.CardID,
+		arg.FieldEditedAt,
 		arg.ID,
 		arg.OwnerID,
 	)
