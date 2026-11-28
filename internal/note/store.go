@@ -18,6 +18,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/attachment"
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/feedlink"
+	"github.com/ejsadiarin/coreban/internal/offline"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 )
 
@@ -40,48 +41,120 @@ type Store struct {
 
 func (s *Store) queries() *dbgen.Queries { return dbgen.New(s.Pool) }
 
-// Post adds a note to the end of the owner's feed: text (already clean,
+// NewNote is a note about to be posted.
+type NewNote struct {
+	// ID is the note's id; IDGiven says the web picked it (ADR-0007), so
+	// a note the owner already holds under it is a resend.
+	ID      uuid.UUID
+	IDGiven bool
+	// PostedAt is when the web says the note was written (capped at now
+	// by the database); nil is now.
+	PostedAt *time.Time
+}
+
+func (n NewNote) postedAt() pgtype.Timestamptz {
+	if n.PostedAt == nil {
+		return pgtype.Timestamptz{}
+	}
+	return pgtype.Timestamptz{Time: *n.PostedAt, Valid: true}
+}
+
+// existing returns the owner's note under a web-picked id, if the owner
+// already holds one: a resend gets it back as it is.
+func (s *Store) existing(ctx context.Context, owner uuid.UUID, n NewNote) (Note, bool, error) {
+	if !n.IDGiven {
+		return Note{}, false, nil
+	}
+	row, err := s.queries().GetNote(ctx, dbgen.GetNoteParams{ID: n.ID, OwnerID: owner})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Note{}, false, nil
+	}
+	if err != nil {
+		return Note{}, false, err
+	}
+	out, err := s.one(ctx, owner, row)
+	return out, true, err
+}
+
+// taken answers a create whose id was already taken when it was inserted:
+// the owner's note under it (a resend that raced the first send), or
+// offline.ErrIDTaken when another owner holds it.
+func (s *Store) taken(ctx context.Context, owner uuid.UUID, n NewNote) (Note, bool, error) {
+	out, found, err := s.existing(ctx, owner, NewNote{ID: n.ID, IDGiven: true})
+	if err == nil && !found {
+		err = offline.ErrIDTaken
+	}
+	return out, false, err
+}
+
+// errIDTaken tells a transaction's caller that its insert found the id
+// taken.
+var errIDTaken = errors.New("id taken")
+
+// Post adds a note to the owner's feed at n.PostedAt: text (already clean,
 // CleanText; empty for none), uploads (attachment ids, distinct, at most
 // attachment.MaxPerNote, in album order), or both. Each upload must be
 // the owner's, not yet posted (ErrNotYourUpload), and in the bucket at the
 // size it declared (ErrNotUploaded). A reply names the note it answers in
-// replyTo: one of the owner's notes that isn't archived (ErrReplyTarget).
-func (s *Store) Post(ctx context.Context, owner uuid.UUID, text string, uploads []uuid.UUID, replyTo *uuid.UUID) (Note, error) {
+// replyTo: one of the owner's notes that isn't archived (ErrReplyTarget);
+// one the owner doesn't hold, which may have been permanently deleted
+// while the reply waited to be sent, leaves it a plain note. It reports
+// whether it created the note: a note the owner already holds under a
+// web-picked id comes back as it is.
+func (s *Store) Post(ctx context.Context, owner uuid.UUID, n NewNote, text string, uploads []uuid.UUID, replyTo *uuid.UUID) (Note, bool, error) {
+	if out, found, err := s.existing(ctx, owner, n); found || err != nil {
+		return out, false, err
+	}
 	if text == "" && len(uploads) == 0 {
-		return Note{}, ErrTextRequired
+		return Note{}, false, ErrTextRequired
 	}
 	if len(uploads) > 0 {
 		if err := s.checkUploads(ctx, owner, uploads); err != nil {
-			return Note{}, err
+			return Note{}, false, err
 		}
 	}
 	var row dbgen.Note
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		if replyTo != nil {
+			archived, err := q.LockReplyTarget(ctx, dbgen.LockReplyTargetParams{ID: *replyTo, OwnerID: owner})
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				replyTo = nil
+			case err != nil:
+				return err
+			case archived:
+				return ErrReplyTarget
+			}
+		}
 		var err error
 		row, err = q.CreateNote(ctx, dbgen.CreateNoteParams{
-			ID: uuid.New(), OwnerID: owner, Body: pgtype.Text{String: text, Valid: text != ""},
-			AttachmentCount: int16(len(uploads)), ReplyToID: optionalID(replyTo),
+			ID: n.ID, OwnerID: owner, Body: pgtype.Text{String: text, Valid: text != ""},
+			AttachmentCount: int16(len(uploads)), ReplyToID: optionalID(replyTo), PostedAt: n.postedAt(),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrReplyTarget
+			return errIDTaken
 		}
 		if err != nil || len(uploads) == 0 {
 			return err
 		}
 		// Another post may have taken an upload since checkUploads.
-		n, err := q.AttachToNote(ctx, dbgen.AttachToNoteParams{
+		k, err := q.AttachToNote(ctx, dbgen.AttachToNoteParams{
 			NoteID: pgtype.UUID{Bytes: row.ID, Valid: true}, OwnerID: owner, Ids: uploads,
 		})
-		if err == nil && n != int64(len(uploads)) {
+		if err == nil && k != int64(len(uploads)) {
 			err = ErrNotYourUpload
 		}
 		return err
 	})
-	if err != nil {
-		return Note{}, err
+	if errors.Is(err, errIDTaken) {
+		return s.taken(ctx, owner, n)
 	}
-	return s.one(ctx, owner, row)
+	if err != nil {
+		return Note{}, false, err
+	}
+	out, err := s.one(ctx, owner, row)
+	return out, true, err
 }
 
 // checkUploads makes sure every upload is the owner's, waiting, and whole
@@ -115,23 +188,30 @@ func (s *Store) checkUploads(ctx context.Context, owner uuid.UUID, uploads []uui
 	return g.Wait()
 }
 
-// PostRecord adds a note to the end of the owner's feed showing the
+// PostRecord adds a note to the owner's feed at n.PostedAt showing the
 // expense or income (feedlink.CrossService) the web just created in
 // corefinance. coreban can't check recordID; a record already linked to
-// one of the owner's notes is refused (ErrRecordTaken).
-func (s *Store) PostRecord(ctx context.Context, owner uuid.UUID, kind string, recordID uuid.UUID) (Note, error) {
+// one of the owner's notes is refused (ErrRecordTaken). It reports whether
+// it created the note, as Post does.
+func (s *Store) PostRecord(ctx context.Context, owner uuid.UUID, n NewNote, kind string, recordID uuid.UUID) (Note, bool, error) {
+	if out, found, err := s.existing(ctx, owner, n); found || err != nil {
+		return out, false, err
+	}
 	row, err := s.queries().CreateRecordNote(ctx, dbgen.CreateRecordNoteParams{
-		ID: uuid.New(), OwnerID: owner,
+		ID: n.ID, OwnerID: owner, PostedAt: n.postedAt(),
 		LinkKind: pgtype.Text{String: kind, Valid: true}, RecordID: pgtype.UUID{Bytes: recordID, Valid: true},
 	})
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == "notes_record_key" {
-		return Note{}, ErrRecordTaken
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return s.taken(ctx, owner, n)
+	case errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == "notes_record_key":
+		return Note{}, false, ErrRecordTaken
+	case err != nil:
+		return Note{}, false, err
 	}
-	if err != nil {
-		return Note{}, err
-	}
-	return s.one(ctx, owner, row)
+	out, err := s.one(ctx, owner, row)
+	return out, true, err
 }
 
 const uniqueViolation = "23505"

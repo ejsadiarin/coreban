@@ -124,6 +124,36 @@ func (q *Queries) DeletionsDone(ctx context.Context, keys []string) error {
 	return err
 }
 
+const getAttachment = `-- name: GetAttachment :one
+SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at
+FROM attachments
+WHERE id = $1 AND owner_id = $2
+`
+
+type GetAttachmentParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+func (q *Queries) GetAttachment(ctx context.Context, arg GetAttachmentParams) (Attachment, error) {
+	row := q.db.QueryRow(ctx, getAttachment, arg.ID, arg.OwnerID)
+	var i Attachment
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.NoteID,
+		&i.Position,
+		&i.Kind,
+		&i.ContentType,
+		&i.SizeBytes,
+		&i.Width,
+		&i.Height,
+		&i.PosterBytes,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listNoteAttachments = `-- name: ListNoteAttachments :many
 SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at
 FROM attachments
@@ -241,6 +271,7 @@ func (q *Queries) NextDeletion(ctx context.Context) (pgtype.Timestamptz, error) 
 const reserveAttachment = `-- name: ReserveAttachment :one
 INSERT INTO attachments (id, owner_id, kind, content_type, size_bytes, width, height, poster_bytes)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (id) DO NOTHING
 RETURNING id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at
 `
 
@@ -255,6 +286,8 @@ type ReserveAttachmentParams struct {
 	PosterBytes pgtype.Int8 `json:"poster_bytes"`
 }
 
+// An id already taken inserts nothing (no rows): the caller reads it back
+// scoped to the owner.
 func (q *Queries) ReserveAttachment(ctx context.Context, arg ReserveAttachmentParams) (Attachment, error) {
 	row := q.db.QueryRow(ctx, reserveAttachment,
 		arg.ID,

@@ -52,12 +52,15 @@ type Querier interface {
 	// change another owner's note.
 	// A plain note: text, attachments (counted here, attached by
 	// AttachToNote in the same transaction), or both. A reply names the note
-	// it answers in reply_to_id, which must be one of the owner's notes that
-	// isn't archived; otherwise nothing is inserted (no rows).
+	// it answers in reply_to_id, which the caller has locked as one of the
+	// owner's live notes (LockReplyTarget). posted_at is when the web says it
+	// was written, capped at now; NULL is now. An id already taken inserts
+	// nothing (no rows): the caller reads it back scoped to the owner.
 	CreateNote(ctx context.Context, arg CreateNoteParams) (Note, error)
 	// A note for an expense or income just captured from the Feed in
 	// corefinance, at the end of the feed. record_id is not checked: coreban
 	// can't call corefinance.
+	// posted_at and an id already taken are as in CreateNote.
 	CreateRecordNote(ctx context.Context, arg CreateRecordNoteParams) (Note, error)
 	CreateReminder(ctx context.Context, arg CreateReminderParams) error
 	DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64, error)
@@ -79,9 +82,11 @@ type Querier interface {
 	DeletionsDone(ctx context.Context, keys []string) error
 	// When the dispatcher next has something to send.
 	EarliestFireAt(ctx context.Context) (pgtype.Timestamptz, error)
+	GetAttachment(ctx context.Context, arg GetAttachmentParams) (Attachment, error)
 	GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow, error)
 	GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error)
 	GetColumn(ctx context.Context, arg GetColumnParams) (GetColumnRow, error)
+	GetNote(ctx context.Context, arg GetNoteParams) (Note, error)
 	GetNoteForUpdate(ctx context.Context, arg GetNoteForUpdateParams) (Note, error)
 	// A card on one of the owner's boards, with its due.
 	GetOwnedCard(ctx context.Context, arg GetOwnedCardParams) (GetOwnedCardRow, error)
@@ -150,6 +155,9 @@ type Querier interface {
 	// Serialises an owner's reminder creates for the transaction, so the cap
 	// check and the insert can't interleave.
 	LockOwnerReminders(ctx context.Context, ownerID uuid.UUID) error
+	// The owner's note a reply answers, held until the reply is in so it
+	// can't be deleted meanwhile; reports whether it is archived.
+	LockReplyTarget(ctx context.Context, arg LockReplyTargetParams) (interface{}, error)
 	// Moves the note of each budget record that has a time of its own to
 	// exactly that time (coreban#30), whoever posted the note. A note already
 	// there is left alone, so a repeat sync changes nothing.
@@ -222,6 +230,8 @@ type Querier interface {
 	// in their current order. Only needed when repeated inserts between the
 	// same neighbours exhaust the gap between them.
 	RenumberColumn(ctx context.Context, arg RenumberColumnParams) error
+	// An id already taken inserts nothing (no rows): the caller reads it back
+	// scoped to the owner.
 	ReserveAttachment(ctx context.Context, arg ReserveAttachmentParams) (Attachment, error)
 	// Back to the bottom of its column.
 	RestoreCard(ctx context.Context, id uuid.UUID) error

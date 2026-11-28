@@ -2,6 +2,7 @@ package attachment
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 // Store keeps attachment rows through internal/db/queries/attachments.sql,
@@ -18,16 +20,36 @@ type Store struct {
 	Pool *pgxpool.Pool
 }
 
+// Get returns one of the owner's attachments, posted or not; ok is false
+// when the owner holds none under id.
+func (s *Store) Get(ctx context.Context, owner, id uuid.UUID) (row dbgen.Attachment, ok bool, err error) {
+	row, err = dbgen.New(s.Pool).GetAttachment(ctx, dbgen.GetAttachmentParams{ID: id, OwnerID: owner})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return row, false, nil
+	}
+	return row, err == nil, err
+}
+
 // Reserve records an upload the owner is about to make, unless it would
 // take them over quota bytes (0: no quota). Every row counts, posted or
 // not, so an upload that never becomes a note still uses the quota until
-// it is swept.
-func (s *Store) Reserve(ctx context.Context, owner, id uuid.UUID, r Request, quota int64) (dbgen.Attachment, error) {
-	var row dbgen.Attachment
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+// it is swept. An id the owner already holds is a resend: that row comes
+// back as it is (created false) and counts once; one another owner holds
+// is offline.ErrIDTaken.
+func (s *Store) Reserve(ctx context.Context, owner, id uuid.UUID, r Request, quota int64) (row dbgen.Attachment, created bool, err error) {
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if quota > 0 {
 			if err := q.LockAttachmentOwner(ctx, owner); err != nil {
+				return err
+			}
+			// A resend already counts: it mustn't be refused as over quota.
+			got, err := q.GetAttachment(ctx, dbgen.GetAttachmentParams{ID: id, OwnerID: owner})
+			if err == nil {
+				row = got
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			used, err := q.AttachmentUsage(ctx, owner)
@@ -50,11 +72,20 @@ func (s *Store) Reserve(ctx context.Context, owner, id uuid.UUID, r Request, quo
 		if r.Poster != nil {
 			p.PosterBytes = pgtype.Int8{Int64: r.Poster.Size, Valid: true}
 		}
-		var err error
-		row, err = q.ReserveAttachment(ctx, p)
+		got, err := q.ReserveAttachment(ctx, p)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Taken: by this owner's resend, or by another owner.
+			got, err = q.GetAttachment(ctx, dbgen.GetAttachmentParams{ID: id, OwnerID: owner})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return offline.ErrIDTaken
+			}
+			row = got
+			return err
+		}
+		row, created = got, err == nil
 		return err
 	})
-	return row, err
+	return row, created, err
 }
 
 // Uploaded reports whether a's file, and its poster if it declared one,

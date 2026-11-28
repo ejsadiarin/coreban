@@ -60,30 +60,31 @@ func (q *Queries) CreateLinkedNote(ctx context.Context, arg CreateLinkedNotePara
 
 const createNote = `-- name: CreateNote :one
 
-INSERT INTO notes (id, owner_id, body, attachment_count, reply_to_id, is_reply)
-SELECT $1, $2, $3, $4,
-       $5::uuid, $5::uuid IS NOT NULL
-WHERE $5::uuid IS NULL
-   OR EXISTS (SELECT 1 FROM notes q
-              WHERE q.id = $5::uuid AND q.owner_id = $2
-                AND q.archived_at IS NULL)
+INSERT INTO notes (id, owner_id, body, attachment_count, reply_to_id, is_reply, posted_at)
+VALUES ($1, $2, $3, $4,
+        $5::uuid, $5::uuid IS NOT NULL,
+        LEAST($6::timestamptz, now()))
+ON CONFLICT (id) DO NOTHING
 RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
 `
 
 type CreateNoteParams struct {
-	ID              uuid.UUID   `json:"id"`
-	OwnerID         uuid.UUID   `json:"owner_id"`
-	Body            pgtype.Text `json:"body"`
-	AttachmentCount int16       `json:"attachment_count"`
-	ReplyToID       pgtype.UUID `json:"reply_to_id"`
+	ID              uuid.UUID          `json:"id"`
+	OwnerID         uuid.UUID          `json:"owner_id"`
+	Body            pgtype.Text        `json:"body"`
+	AttachmentCount int16              `json:"attachment_count"`
+	ReplyToID       pgtype.UUID        `json:"reply_to_id"`
+	PostedAt        pgtype.Timestamptz `json:"posted_at"`
 }
 
 // Every note statement is scoped by owner_id, so an owner can never read or
 // change another owner's note.
 // A plain note: text, attachments (counted here, attached by
 // AttachToNote in the same transaction), or both. A reply names the note
-// it answers in reply_to_id, which must be one of the owner's notes that
-// isn't archived; otherwise nothing is inserted (no rows).
+// it answers in reply_to_id, which the caller has locked as one of the
+// owner's live notes (LockReplyTarget). posted_at is when the web says it
+// was written, capped at now; NULL is now. An id already taken inserts
+// nothing (no rows): the caller reads it back scoped to the owner.
 func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, error) {
 	row := q.db.QueryRow(ctx, createNote,
 		arg.ID,
@@ -91,6 +92,7 @@ func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, e
 		arg.Body,
 		arg.AttachmentCount,
 		arg.ReplyToID,
+		arg.PostedAt,
 	)
 	var i Note
 	err := row.Scan(
@@ -117,27 +119,32 @@ func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, e
 }
 
 const createRecordNote = `-- name: CreateRecordNote :one
-INSERT INTO notes (id, owner_id, link_kind, record_id)
-VALUES ($1, $2, $3, $4)
+INSERT INTO notes (id, owner_id, link_kind, record_id, posted_at)
+VALUES ($1, $2, $3, $4,
+        LEAST($5::timestamptz, now()))
+ON CONFLICT (id) DO NOTHING
 RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
 `
 
 type CreateRecordNoteParams struct {
-	ID       uuid.UUID   `json:"id"`
-	OwnerID  uuid.UUID   `json:"owner_id"`
-	LinkKind pgtype.Text `json:"link_kind"`
-	RecordID pgtype.UUID `json:"record_id"`
+	ID       uuid.UUID          `json:"id"`
+	OwnerID  uuid.UUID          `json:"owner_id"`
+	LinkKind pgtype.Text        `json:"link_kind"`
+	RecordID pgtype.UUID        `json:"record_id"`
+	PostedAt pgtype.Timestamptz `json:"posted_at"`
 }
 
 // A note for an expense or income just captured from the Feed in
 // corefinance, at the end of the feed. record_id is not checked: coreban
 // can't call corefinance.
+// posted_at and an id already taken are as in CreateNote.
 func (q *Queries) CreateRecordNote(ctx context.Context, arg CreateRecordNoteParams) (Note, error) {
 	row := q.db.QueryRow(ctx, createRecordNote,
 		arg.ID,
 		arg.OwnerID,
 		arg.LinkKind,
 		arg.RecordID,
+		arg.PostedAt,
 	)
 	var i Note
 	err := row.Scan(
@@ -224,6 +231,43 @@ func (q *Queries) DeleteRecordNote(ctx context.Context, arg DeleteRecordNotePara
 	var origin string
 	err := row.Scan(&origin)
 	return origin, err
+}
+
+const getNote = `-- name: GetNote :one
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply
+FROM notes
+WHERE id = $1 AND owner_id = $2
+`
+
+type GetNoteParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+func (q *Queries) GetNote(ctx context.Context, arg GetNoteParams) (Note, error) {
+	row := q.db.QueryRow(ctx, getNote, arg.ID, arg.OwnerID)
+	var i Note
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Seq,
+		&i.Body,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LinkKind,
+		&i.ReminderID,
+		&i.CardID,
+		&i.Snapshot,
+		&i.ArchivedCard,
+		&i.RecordID,
+		&i.AttachmentCount,
+		&i.PostedAt,
+		&i.Origin,
+		&i.ReplyToID,
+		&i.IsReply,
+	)
+	return i, err
 }
 
 const getNoteForUpdate = `-- name: GetNoteForUpdate :one
@@ -587,6 +631,27 @@ func (q *Queries) ListQuotedNotes(ctx context.Context, arg ListQuotedNotesParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockReplyTarget = `-- name: LockReplyTarget :one
+SELECT archived_at IS NOT NULL AS archived
+FROM notes
+WHERE id = $1 AND owner_id = $2
+FOR SHARE
+`
+
+type LockReplyTargetParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+// The owner's note a reply answers, held until the reply is in so it
+// can't be deleted meanwhile; reports whether it is archived.
+func (q *Queries) LockReplyTarget(ctx context.Context, arg LockReplyTargetParams) (interface{}, error) {
+	row := q.db.QueryRow(ctx, lockReplyTarget, arg.ID, arg.OwnerID)
+	var archived interface{}
+	err := row.Scan(&archived)
+	return archived, err
 }
 
 const moveTimedRecordNotes = `-- name: MoveTimedRecordNotes :execrows

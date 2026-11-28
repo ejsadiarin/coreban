@@ -84,14 +84,24 @@ func TestReplyToMustBeOneOfYourNotesInTheFeed(t *testing.T) {
 	o.patch(archived.ID, map[string]bool{"archived": true})
 
 	for name, to := range map[string]string{
-		"another owner's": theirs.ID,
-		"archived":        archived.ID,
-		"missing":         uuid.NewString(),
-		"not an id":       "nope",
+		"archived":  archived.ID,
+		"not an id": "nope",
 	} {
 		rec := o.do(http.MethodPost, "/api/coreban/notes", map[string]string{"text": "hi", "reply_to": to})
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400, body %s", name, rec.Code, rec.Body)
+		}
+	}
+	// A note the owner doesn't hold may have been permanently deleted
+	// while the reply waited offline: the reply posts as a plain note
+	// (ADR-0007), and says nothing of another owner's note.
+	for name, to := range map[string]string{
+		"another owner's": theirs.ID,
+		"missing":         uuid.NewString(),
+	} {
+		rec := o.do(http.MethodPost, "/api/coreban/notes", map[string]string{"text": name, "reply_to": to})
+		if got := decode[reply](t, rec); rec.Code != http.StatusCreated || got.ReplyTo != nil {
+			t.Errorf("%s: status = %d, body %s; want a plain note", name, rec.Code, rec.Body)
 		}
 	}
 	if rec := o.do(http.MethodPost, "/api/coreban/notes", map[string]any{
@@ -99,8 +109,8 @@ func TestReplyToMustBeOneOfYourNotesInTheFeed(t *testing.T) {
 	}); rec.Code != http.StatusBadRequest {
 		t.Errorf("linked reply: status = %d, want 400", rec.Code)
 	}
-	if got := o.replies("?archived=include"); len(got) != 1 {
-		t.Errorf("feed = %+v, want no reply posted", got)
+	if got := o.replies("?archived=include"); len(got) != 3 {
+		t.Errorf("feed = %+v, want only the two plain notes posted", got)
 	}
 }
 

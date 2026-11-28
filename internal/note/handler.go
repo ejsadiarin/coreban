@@ -18,6 +18,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/feedlink"
 	"github.com/ejsadiarin/coreban/internal/helper"
 	"github.com/ejsadiarin/coreban/internal/moment"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 // maxNoteBody bounds a note request: one note's text, with room for JSON
@@ -138,8 +139,11 @@ func (h *Handler) days(w http.ResponseWriter, r *http.Request) {
 // optional text as their caption), or links an expense or income the web
 // just created in corefinance. Reminders and cards get their note when
 // they are created ("note": "new"). A plain note may be a reply: reply_to
-// names the note it answers.
+// names the note it answers. id is the id the web picked, and posted_at
+// when the note was written (ADR-0007); both are optional.
 type postRequest struct {
+	ID          *string      `json:"id"`
+	PostedAt    *string      `json:"posted_at"`
 	Text        string       `json:"text"`
 	Attachments *[]string    `json:"attachments"`
 	Link        *linkRequest `json:"link"`
@@ -160,6 +164,10 @@ func (h *Handler) post(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
+	n, ok := newNote(w, req)
+	if !ok {
+		return
+	}
 	if req.Link != nil {
 		if req.Attachments != nil {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, "a linked note takes no attachments")
@@ -169,7 +177,7 @@ func (h *Handler) post(w http.ResponseWriter, r *http.Request) {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, "only a plain note can be a reply")
 			return
 		}
-		h.postRecord(w, r, owner, req)
+		h.postRecord(w, r, owner, n, req)
 		return
 	}
 	uploads, ok := uploadIDs(w, req.Attachments)
@@ -192,10 +200,40 @@ func (h *Handler) post(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	n, err := h.Store.Post(r.Context(), owner, text, uploads, replyTo)
+	note, created, err := h.Store.Post(r.Context(), owner, n, text, uploads, replyTo)
 	if !respondStoreError(w, err, "failed to post note") {
-		helper.RespondJSON(w, http.StatusCreated, n)
+		helper.RespondJSON(w, createdStatus(created), note)
 	}
+}
+
+// newNote reads a post's id and posted_at, answering 400 for either
+// malformed.
+func newNote(w http.ResponseWriter, req postRequest) (NewNote, bool) {
+	id, given, err := offline.ParseID(req.ID)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return NewNote{}, false
+	}
+	n := NewNote{ID: id, IDGiven: given}
+	if req.PostedAt != nil {
+		// The database caps it at its own now.
+		at, err := time.Parse(time.RFC3339, *req.PostedAt)
+		if err != nil {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "posted_at must be an RFC 3339 time")
+			return NewNote{}, false
+		}
+		n.PostedAt = &at
+	}
+	return n, true
+}
+
+// createdStatus is 201 for a note just created, 200 for one a resend
+// found already there.
+func createdStatus(created bool) int {
+	if created {
+		return http.StatusCreated
+	}
+	return http.StatusOK
 }
 
 // uploadIDs reads the attachments a note names: distinct ids, at most
@@ -223,7 +261,7 @@ func uploadIDs(w http.ResponseWriter, named *[]string) ([]uuid.UUID, bool) {
 	return ids, true
 }
 
-func (h *Handler) postRecord(w http.ResponseWriter, r *http.Request, owner uuid.UUID, req postRequest) {
+func (h *Handler) postRecord(w http.ResponseWriter, r *http.Request, owner uuid.UUID, n NewNote, req postRequest) {
 	if req.Text != "" {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "a note has text or a link, not both")
 		return
@@ -238,9 +276,9 @@ func (h *Handler) postRecord(w http.ResponseWriter, r *http.Request, owner uuid.
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "link id must be the record's id")
 		return
 	}
-	n, err := h.Store.PostRecord(r.Context(), owner, req.Link.Kind, id)
+	note, created, err := h.Store.PostRecord(r.Context(), owner, n, req.Link.Kind, id)
 	if !respondStoreError(w, err, "failed to post note") {
-		helper.RespondJSON(w, http.StatusCreated, n)
+		helper.RespondJSON(w, createdStatus(created), note)
 	}
 }
 
@@ -489,6 +527,8 @@ func respondStoreError(w http.ResponseWriter, err error, msg string) bool {
 		return false
 	case errors.Is(err, ErrNotFound):
 		helper.RespondErrorJSON(w, http.StatusNotFound, "note not found")
+	case errors.Is(err, offline.ErrIDTaken):
+		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrArchived):
 		helper.RespondErrorJSON(w, http.StatusConflict, "the note is archived; restore it first")
 	case errors.Is(err, ErrLinked):

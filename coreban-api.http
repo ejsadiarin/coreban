@@ -321,8 +321,16 @@ Content-Type: application/json
 
 { "text": "read later https://example.com/article" }
 
+### Post a note written offline with the web's id → 201, a resend → 200 as it
+### is (id not a UUID → 400; another owner's id → 409). posted_at is capped at now
+
+POST {{host}}/api/coreban/notes
+Content-Type: application/json
+
+{ "id": "PASTE_NEW_UUID_HERE", "text": "on the train", "posted_at": "2026-11-29T08:15:00+08:00" }
+
 ### Reply to a note → 201 with reply_to: the quoted note as it is now
-### (not one of your notes in the Feed, or a linked note → 400)
+### (an archived note, or a linked note → 400; a note you don't hold → a plain note)
 
 POST {{host}}/api/coreban/notes
 Content-Type: application/json

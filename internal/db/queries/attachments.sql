@@ -15,9 +15,17 @@ SELECT (
 )::bigint;
 
 -- name: ReserveAttachment :one
+-- An id already taken inserts nothing (no rows): the caller reads it back
+-- scoped to the owner.
 INSERT INTO attachments (id, owner_id, kind, content_type, size_bytes, width, height, poster_bytes)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (id) DO NOTHING
 RETURNING *;
+
+-- name: GetAttachment :one
+SELECT *
+FROM attachments
+WHERE id = $1 AND owner_id = $2;
 
 -- name: ListUploads :many
 -- The owner's uploads among ids that no note has taken yet.

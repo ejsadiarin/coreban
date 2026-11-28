@@ -104,7 +104,9 @@ migrates at start.
   Archiving such a note archives only the note: the web deletes the record
   first.
 - **Replies**: a plain note posted with `"reply_to": "<note id>"` answers
-  one of the caller's notes that isn't archived. Every note response
+  one of the caller's notes that isn't archived; one the caller doesn't
+  hold (it may have been permanently deleted while the reply waited to be
+  sent) leaves it a plain note. Every note response
   carries `reply_to` on a reply: the quoted note as it is now (still
   quoted once archived), or `{"deleted": true, "note": null}` once it was
   permanently deleted. Converting a reply to a reminder or card keeps it a
@@ -165,6 +167,15 @@ migrates at start.
   `coreban:write` work through the gateway; an admin's targeted read
   (`act_as`) sees another owner's data, but writes always bind to the
   caller.
+
+**Offline writes** (ADR-0007; the web's Outbox queue, coregateway ADR-0009)
+- Creates of notes and attachment reservations take an optional `"id"`,
+  the UUID the web picked. Not a UUID, or the nil UUID, is 400; an id the
+  caller already holds answers 200 with that record unchanged (a resend:
+  an upload counts toward the quota once); an id another owner holds is a
+  plain 409. Without `id` coreban picks one.
+- A note takes an optional `"posted_at"` (RFC 3339), when it was written,
+  capped at now, so a note written offline sits where it was written.
 
 ## Running
 

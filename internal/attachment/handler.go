@@ -10,7 +10,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ejsadiarin/coreban/internal/auth"
+	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/helper"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 const maxRequestBody = 4 << 10
@@ -44,11 +46,33 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusServiceUnavailable, ErrNoBucket.Error())
 		return
 	}
-	var req Request
+	var req struct {
+		Request
+		// ID is the id the web picked (ADR-0007); optional.
+		ID *string `json:"id"`
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
 		return
+	}
+	id, given, err := offline.ParseID(req.ID)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if given {
+		// A resend gets its reservation back, signed afresh for the file
+		// it declared then.
+		row, found, err := h.Store.Get(r.Context(), owner, id)
+		if err != nil {
+			helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to reserve the upload")
+			return
+		}
+		if found {
+			h.respond(w, r, http.StatusOK, row)
+			return
+		}
 	}
 	if refused := req.Check(); refused != nil {
 		status := http.StatusBadRequest
@@ -64,28 +88,59 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 	}
 	// Links are signed before the row is kept, so a failure leaves no
 	// reservation the web never heard of counting toward the quota.
-	res := Reservation{ID: uuid.New(), ExpiresAt: time.Now().Add(UploadLinkTTL).UTC()}
-	var err error
-	if res.Upload, err = h.Bucket.UploadLink(r.Context(), Key(owner, res.ID), req.ContentType, req.Size); err != nil {
+	res, err := h.sign(r, owner, id, req.ContentType, req.Size, req.Poster != nil, posterSize(req.Request))
+	if err != nil {
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to sign the upload")
 		return
 	}
-	if req.Poster != nil {
-		l, err := h.Bucket.UploadLink(r.Context(), PosterKey(owner, res.ID), PosterContentType, req.Poster.Size)
-		if err != nil {
-			helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to sign the upload")
-			return
-		}
-		res.PosterUpload = &l
-	}
-	_, err = h.Store.Reserve(r.Context(), owner, res.ID, req, quota)
+	row, created, err := h.Store.Reserve(r.Context(), owner, id, req.Request, quota)
 	var over *QuotaError
 	switch {
 	case errors.As(err, &over):
 		helper.RespondErrorJSON(w, http.StatusConflict, over.Error())
+	case errors.Is(err, offline.ErrIDTaken):
+		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	case err != nil:
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to reserve the upload")
+	case !created:
+		// A resend that raced the first send: sign for the row kept.
+		h.respond(w, r, http.StatusOK, row)
 	default:
 		helper.RespondJSON(w, http.StatusCreated, res)
 	}
+}
+
+func posterSize(r Request) int64 {
+	if r.Poster == nil {
+		return 0
+	}
+	return r.Poster.Size
+}
+
+// sign makes the upload links for attachment id of owner: its file, and
+// its poster when it has one.
+func (h *Handler) sign(r *http.Request, owner, id uuid.UUID, contentType string, size int64, poster bool, posterBytes int64) (Reservation, error) {
+	res := Reservation{ID: id, ExpiresAt: time.Now().Add(UploadLinkTTL).UTC()}
+	var err error
+	if res.Upload, err = h.Bucket.UploadLink(r.Context(), Key(owner, id), contentType, size); err != nil {
+		return Reservation{}, err
+	}
+	if poster {
+		l, err := h.Bucket.UploadLink(r.Context(), PosterKey(owner, id), PosterContentType, posterBytes)
+		if err != nil {
+			return Reservation{}, err
+		}
+		res.PosterUpload = &l
+	}
+	return res, nil
+}
+
+// respond answers with the reservation row already kept, signed afresh.
+func (h *Handler) respond(w http.ResponseWriter, r *http.Request, status int, row dbgen.Attachment) {
+	res, err := h.sign(r, row.OwnerID, row.ID, row.ContentType, row.SizeBytes, row.PosterBytes.Valid, row.PosterBytes.Int64)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to sign the upload")
+		return
+	}
+	helper.RespondJSON(w, status, res)
 }

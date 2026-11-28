@@ -4,16 +4,29 @@
 -- name: CreateNote :one
 -- A plain note: text, attachments (counted here, attached by
 -- AttachToNote in the same transaction), or both. A reply names the note
--- it answers in reply_to_id, which must be one of the owner's notes that
--- isn't archived; otherwise nothing is inserted (no rows).
-INSERT INTO notes (id, owner_id, body, attachment_count, reply_to_id, is_reply)
-SELECT sqlc.arg(id), sqlc.arg(owner_id), sqlc.narg(body), sqlc.arg(attachment_count),
-       sqlc.narg(reply_to_id)::uuid, sqlc.narg(reply_to_id)::uuid IS NOT NULL
-WHERE sqlc.narg(reply_to_id)::uuid IS NULL
-   OR EXISTS (SELECT 1 FROM notes q
-              WHERE q.id = sqlc.narg(reply_to_id)::uuid AND q.owner_id = sqlc.arg(owner_id)
-                AND q.archived_at IS NULL)
+-- it answers in reply_to_id, which the caller has locked as one of the
+-- owner's live notes (LockReplyTarget). posted_at is when the web says it
+-- was written, capped at now; NULL is now. An id already taken inserts
+-- nothing (no rows): the caller reads it back scoped to the owner.
+INSERT INTO notes (id, owner_id, body, attachment_count, reply_to_id, is_reply, posted_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.narg(body), sqlc.arg(attachment_count),
+        sqlc.narg(reply_to_id)::uuid, sqlc.narg(reply_to_id)::uuid IS NOT NULL,
+        LEAST(sqlc.narg(posted_at)::timestamptz, now()))
+ON CONFLICT (id) DO NOTHING
 RETURNING *;
+
+-- name: LockReplyTarget :one
+-- The owner's note a reply answers, held until the reply is in so it
+-- can't be deleted meanwhile; reports whether it is archived.
+SELECT archived_at IS NOT NULL AS archived
+FROM notes
+WHERE id = $1 AND owner_id = $2
+FOR SHARE;
+
+-- name: GetNote :one
+SELECT *
+FROM notes
+WHERE id = $1 AND owner_id = $2;
 
 -- name: ListQuotedNotes :many
 -- The owner's notes among ids, archived or not: the notes replies quote.
@@ -145,8 +158,11 @@ DELETE FROM reminders WHERE id = $1 AND owner_id = $2;
 -- A note for an expense or income just captured from the Feed in
 -- corefinance, at the end of the feed. record_id is not checked: coreban
 -- can't call corefinance.
-INSERT INTO notes (id, owner_id, link_kind, record_id)
-VALUES ($1, $2, $3, $4)
+-- posted_at and an id already taken are as in CreateNote.
+INSERT INTO notes (id, owner_id, link_kind, record_id, posted_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(link_kind), sqlc.arg(record_id),
+        LEAST(sqlc.narg(posted_at)::timestamptz, now()))
+ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
 -- name: SaveRecordSnapshot :exec
