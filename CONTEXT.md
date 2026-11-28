@@ -92,6 +92,12 @@ _Avoid_: timestamped record, scheduled record
 An owner's notes in order of when they were posted (or, for a budget record's note, the record's date), newest last, like a chat with themselves. Every budget record has a note in it (ADR-0005).
 _Avoid_: chat, inbox, timeline, stream
 
+### Offline writes
+
+**Edit time**:
+When a field of a note, board, column, card or reminder was last changed, by the device that changed it, capped at coreban's clock. A write applies only to the fields where it is newer, so the latest edit of each field wins; a permanent delete wins over any edit (ADR-0007). Creates may carry the web's own id, and a note when it was written, so the web's Outbox queue can resend safely (coregateway ADR-0009).
+_Avoid_: updated at, version, revision
+
 ### Export
 
 **Kanban part**:
