@@ -98,11 +98,6 @@ func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New
 	if err := ownedBoard(ctx, q, owner, boardID); err != nil {
 		return Label{}, false, false, err
 	}
-	if n.IDGiven {
-		if l, matched, err = labelByName(ctx, q, boardID, name); err != nil || matched {
-			return l, false, matched, err
-		}
-	}
 	times := offline.EditTimes{}
 	times.Set(n.EditedAt, fieldName)
 	k, err := q.CreateLabel(ctx, dbgen.CreateLabelParams{ID: n.ID, BoardID: boardID, Name: name, FieldEditedAt: times.JSON()})
@@ -116,7 +111,9 @@ func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New
 			}
 			// Two devices made the same name offline: the first to arrive
 			// is the label (coreban#42).
-			if l, matched, found := labelByName(ctx, q, boardID, name); found == nil && matched {
+			if l, matched, found := labelByName(ctx, q, boardID, name); found != nil {
+				return Label{}, false, false, found
+			} else if matched {
 				return l, false, true, nil
 			}
 		}
@@ -139,7 +136,10 @@ func labelByName(ctx context.Context, q *dbgen.Queries, boardID uuid.UUID, name 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Label{}, false, nil
 	}
-	return Label{ID: row.ID, Name: row.Name}, err == nil, err
+	if err != nil {
+		return Label{}, false, err
+	}
+	return Label{ID: row.ID, Name: row.Name}, true, nil
 }
 
 // ownedLabel reads one of the owner's labels from whichever board it is on.
@@ -223,7 +223,7 @@ func (s *Store) SetCardLabel(ctx context.Context, owner, boardID, cardID, labelI
 			return err
 		}
 		if applied = times.Apply(cardLabelField(times, labelID), at); applied {
-			if err := setCardLabel(ctx, q, cardID, labelID, on, times); err != nil {
+			if err := writeCardLabel(ctx, q, cardID, labelID, on, times); err != nil {
 				return err
 			}
 		}
@@ -246,9 +246,9 @@ func cardLabelField(times offline.EditTimes, labelID uuid.UUID) string {
 	return key
 }
 
-// setCardLabel applies or removes the label and records the card's edit
+// writeCardLabel applies or removes the label and records the card's edit
 // times.
-func setCardLabel(ctx context.Context, q *dbgen.Queries, cardID, labelID uuid.UUID, on bool, times offline.EditTimes) error {
+func writeCardLabel(ctx context.Context, q *dbgen.Queries, cardID, labelID uuid.UUID, on bool, times offline.EditTimes) error {
 	var err error
 	if on {
 		err = q.ApplyLabel(ctx, dbgen.ApplyLabelParams{CardID: cardID, LabelID: labelID})

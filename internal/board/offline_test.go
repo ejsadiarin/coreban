@@ -398,7 +398,7 @@ type labelChange struct {
 	Applied bool `json:"applied"`
 }
 
-func labelNames(ls []label) []string {
+func labelNameList(ls []label) []string {
 	out := []string{}
 	for _, l := range ls {
 		out = append(out, l.Name)
@@ -421,7 +421,7 @@ func TestEachLabelOnACardKeepsItsOwnEditTime(t *testing.T) {
 	// syncs later with an older edit time: both apply.
 	o.must(http.MethodPatch, cardPath(b, k), map[string]any{"title": "v2", "edited_at": stamp(t0.Add(2 * time.Minute))}, http.StatusOK)
 	got := set(http.MethodPut, urgent, t0.Add(time.Minute))
-	if !got.Applied || got.Title != "v2" || !slices.Equal(labelNames(got.Labels), []string{"Urgent"}) {
+	if !got.Applied || got.Title != "v2" || !slices.Equal(labelNameList(got.Labels), []string{"Urgent"}) {
 		t.Errorf("answer = %+v, want applied, title v2 and label Urgent", got)
 	}
 
@@ -437,10 +437,10 @@ func TestEachLabelOnACardKeepsItsOwnEditTime(t *testing.T) {
 
 	// An add and a remove of one label resolve by edit time.
 	got = set(http.MethodDelete, urgent, t0.Add(30*time.Second))
-	if got.Applied || !slices.Contains(labelNames(got.Labels), "Urgent") {
+	if got.Applied || !slices.Contains(labelNameList(got.Labels), "Urgent") {
 		t.Errorf("answer = %+v, want an older removal not applied, the card as coreban has it", got)
 	}
-	if got := set(http.MethodDelete, urgent, t0.Add(time.Minute)); !got.Applied || slices.Contains(labelNames(got.Labels), "Urgent") {
+	if got := set(http.MethodDelete, urgent, t0.Add(time.Minute)); !got.Applied || slices.Contains(labelNameList(got.Labels), "Urgent") {
 		t.Errorf("answer = %+v, want a tie to go to the removal that arrives last", got)
 	}
 	if got := set(http.MethodPut, urgent, t0.Add(30*time.Second)); got.Applied {
