@@ -173,7 +173,9 @@ DELETE {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/cards/PASTE_CARD_UUID_H
 
 # ─── Labels ────────────────────────────────────────────────────────────────
 # Labels belong to one board; names are unique on it, ignoring case (409).
-# Cards list their labels by name in "labels".
+# Cards list their labels by name in "labels". A label create takes the web's
+# "id" and "edited_at" like a board's; a card's labels are one field of the
+# card, so applying or removing one takes an optional { "edited_at": … } body.
 
 ### List a board's labels
 
@@ -197,9 +199,12 @@ Content-Type: application/json
   "name": "Kubernetes"
 }
 
-### Apply a label to a card → 204 (DELETE the same path removes it)
+### Apply a label to a card → 204 (DELETE the same path removes it). The body is optional
 
 PUT {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/cards/PASTE_CARD_UUID_HERE/labels/PASTE_LABEL_UUID_HERE
+Content-Type: application/json
+
+{ "edited_at": "2026-11-29T08:15:00+08:00" }
 
 ### Delete a label, taking it off its cards → 204
 

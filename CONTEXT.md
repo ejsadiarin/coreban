@@ -95,7 +95,7 @@ _Avoid_: chat, inbox, timeline, stream
 ### Offline writes
 
 **Edit time**:
-When a field of a note, board, column, card or reminder was last changed, by the device that changed it, capped at coreban's clock. A write applies only to the fields where it is newer, so the latest edit of each field wins; a permanent delete wins over any edit (ADR-0007). Creates may carry the web's own id, and a note when it was written, so the web's Outbox queue can resend safely (coregateway ADR-0009).
+When a field of a note, board, column, card, label or reminder was last changed, by the device that changed it, capped at coreban's clock. A write applies only to the fields where it is newer, so the latest edit of each field wins; a permanent delete wins over any edit (ADR-0007). Creates may carry the web's own id, and a note when it was written, so the web's Outbox queue can resend safely (coregateway ADR-0009).
 _Avoid_: updated at, version, revision
 
 ### Export

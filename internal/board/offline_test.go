@@ -299,3 +299,116 @@ func TestACardForAColumnThatIsGoneLandsInTheFirstColumn(t *testing.T) {
 		t.Errorf("card for a deleted board: status = %d, want 404", rec.Code)
 	}
 }
+
+func TestLabelCreatesWithTheWebsIdHappenOnce(t *testing.T) {
+	o, _ := newOwner(t)
+	other, _ := newOwner(t)
+	b := o.create("Home")
+	id := uuid.NewString()
+	rec := o.do(http.MethodPost, labelsPath(b), map[string]any{"id": id, "name": "Urgent"})
+	if rec.Code != http.StatusCreated || decode[label](t, rec).ID != id {
+		t.Fatalf("status = %d, body %s; want 201 with the web's id", rec.Code, rec.Body)
+	}
+	rec = o.do(http.MethodPost, labelsPath(b), map[string]any{"id": id, "name": "resent differently"})
+	if got := decode[label](t, rec); rec.Code != http.StatusOK || got.ID != id || got.Name != "Urgent" {
+		t.Errorf("resend: status = %d, body %s; want 200 with the label unchanged", rec.Code, rec.Body)
+	}
+
+	for _, bad := range []string{"nope", "", uuid.Nil.String()} {
+		if rec := o.do(http.MethodPost, labelsPath(b), map[string]any{"id": bad, "name": "x"}); rec.Code != http.StatusBadRequest {
+			t.Errorf("id %q: status = %d, want 400", bad, rec.Code)
+		}
+	}
+	theirs := other.addLabel(other.create("Theirs"), "Their secret label")
+	rec = o.do(http.MethodPost, labelsPath(b), map[string]any{"id": theirs.ID, "name": "Mine"})
+	if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), "secret") {
+		t.Errorf("another owner's id: status = %d, body %s; want a plain 409", rec.Code, rec.Body)
+	}
+	if got := o.labelNames(b); !slices.Equal(got, []string{"Urgent"}) {
+		t.Errorf("labels = %v, want only Urgent", got)
+	}
+}
+
+func TestLabelRenamesApplyByEditTime(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	b := o.create("Home")
+	l := decode[label](t, o.must(http.MethodPost, labelsPath(b), map[string]any{"name": "v1", "edited_at": stamp(t0.Add(time.Minute))}, http.StatusCreated))
+	path := labelsPath(b) + "/" + l.ID
+	rename := func(name string, at time.Time) label {
+		return decode[label](t, o.must(http.MethodPatch, path, map[string]any{"name": name, "edited_at": stamp(at)}, http.StatusOK))
+	}
+
+	if got := rename("v0", t0); got.Name != "v1" {
+		t.Errorf("name = %q, want the create's v1 to beat an older rename", got.Name)
+	}
+	rename("v3", t0.Add(3*time.Minute))
+	if got := rename("v2", t0.Add(2*time.Minute)); got.Name != "v3" {
+		t.Errorf("name = %q, want the later rename v3", got.Name)
+	}
+	if got := rename("v3 again", t0.Add(3*time.Minute)); got.Name != "v3 again" {
+		t.Errorf("name = %q, want a tie to go to the rename that arrives last", got.Name)
+	}
+	// A rename that loses changes nothing, so it can't clash with a name.
+	o.addLabel(b, "Taken")
+	if got := rename("taken", t0); got.Name != "v3 again" {
+		t.Errorf("name = %q, want an older rename ignored, not refused", got.Name)
+	}
+
+	if rec := o.do(http.MethodPatch, path, map[string]any{"name": "x", "edited_at": "soon"}); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad edited_at: status = %d, want 400", rec.Code)
+	}
+	o.must(http.MethodDelete, path, nil, http.StatusNoContent)
+	if rec := o.do(http.MethodPatch, path, map[string]any{"name": "x", "edited_at": stamp(time.Now())}); rec.Code != http.StatusNotFound {
+		t.Errorf("rename of a deleted label: status = %d, want 404", rec.Code)
+	}
+}
+
+func TestACardsLabelsAreOneFieldOfTheCard(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	b := o.create("Home")
+	k := decode[card](t, o.must(http.MethodPost, cardsPath(b), map[string]any{"column_id": b.Columns[0].ID, "title": "v1", "edited_at": stamp(t0)}, http.StatusCreated))
+	urgent, later := o.addLabel(b, "Urgent"), o.addLabel(b, "Later")
+	set := func(method string, l label, at time.Time) {
+		t.Helper()
+		o.must(method, cardLabelPath(b, k, l), map[string]any{"edited_at": stamp(at)}, http.StatusNoContent)
+	}
+
+	// The title changed on one device and a label added on another, which
+	// syncs later with an older edit time: both apply.
+	o.must(http.MethodPatch, cardPath(b, k), map[string]any{"title": "v2", "edited_at": stamp(t0.Add(2 * time.Minute))}, http.StatusOK)
+	set(http.MethodPut, urgent, t0.Add(time.Minute))
+	if got := decode[card](t, o.do(http.MethodGet, cardPath(b, k), nil)); got.Title != "v2" || !slices.Equal(o.cardLabels(b, k), []string{"Urgent"}) {
+		t.Errorf("card = %+v, want title v2 and label Urgent", got)
+	}
+
+	// The labels are one field: a change older than the last one is ignored.
+	set(http.MethodPut, later, t0.Add(3*time.Minute))
+	set(http.MethodDelete, urgent, t0.Add(2*time.Minute))
+	if got := o.cardLabels(b, k); !slices.Equal(got, []string{"Later", "Urgent"}) {
+		t.Errorf("labels = %v, want the older removal ignored", got)
+	}
+	set(http.MethodDelete, urgent, t0.Add(3*time.Minute)) // a tie goes to the later arrival
+	if got := o.cardLabels(b, k); !slices.Equal(got, []string{"Later"}) {
+		t.Errorf("labels = %v, want Urgent removed", got)
+	}
+	// Without a body, a change is made now, as before.
+	o.must(http.MethodPut, cardLabelPath(b, k, urgent), nil, http.StatusNoContent)
+	if got := o.cardLabels(b, k); !slices.Equal(got, []string{"Later", "Urgent"}) {
+		t.Errorf("labels = %v, want Urgent applied", got)
+	}
+	if rec := o.do(http.MethodPut, cardLabelPath(b, k, urgent), map[string]any{"edited_at": "soon"}); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad edited_at: status = %d, want 400", rec.Code)
+	}
+
+	// Gone on another device: 404.
+	o.must(http.MethodDelete, labelsPath(b)+"/"+later.ID, nil, http.StatusNoContent)
+	if rec := o.do(http.MethodPut, cardLabelPath(b, k, later), map[string]any{"edited_at": stamp(time.Now())}); rec.Code != http.StatusNotFound {
+		t.Errorf("apply a deleted label: status = %d, want 404", rec.Code)
+	}
+	o.must(http.MethodDelete, cardPath(b, k), nil, http.StatusNoContent)
+	if rec := o.do(http.MethodDelete, cardLabelPath(b, k, urgent), map[string]any{"edited_at": stamp(time.Now())}); rec.Code != http.StatusNotFound {
+		t.Errorf("label change on a deleted card: status = %d, want 404", rec.Code)
+	}
+}

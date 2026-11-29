@@ -4,11 +4,25 @@
 -- name: ListLabels :many
 SELECT id, name FROM labels WHERE board_id = $1 ORDER BY lower(name), id;
 
--- name: CreateLabel :exec
-INSERT INTO labels (id, board_id, name) VALUES ($1, $2, $3);
+-- name: CreateLabel :execrows
+-- An id already taken inserts nothing (0 rows).
+INSERT INTO labels (id, board_id, name, field_edited_at) VALUES ($1, $2, $3, $4)
+ON CONFLICT (id) DO NOTHING;
 
--- name: RenameLabel :execrows
-UPDATE labels SET name = $3 WHERE id = $1 AND board_id = $2;
+-- name: GetOwnedLabel :one
+-- One of the owner's labels, whichever board it is on.
+SELECT l.id, l.name
+FROM labels l
+JOIN boards b ON b.id = l.board_id
+WHERE l.id = $1 AND b.owner_id = $2;
+
+-- name: LockLabel :one
+-- The label as an edit merges into it, held for the transaction.
+SELECT name, field_edited_at FROM labels WHERE id = $1 AND board_id = $2 FOR UPDATE;
+
+-- name: RenameLabel :exec
+-- The caller has merged the edit by field_edited_at under LockLabel.
+UPDATE labels SET name = $3, field_edited_at = $4 WHERE id = $1 AND board_id = $2;
 
 -- name: DeleteLabel :execrows
 DELETE FROM labels WHERE id = $1 AND board_id = $2;
@@ -16,8 +30,13 @@ DELETE FROM labels WHERE id = $1 AND board_id = $2;
 -- name: LabelOnBoard :one
 SELECT id FROM labels WHERE id = $1 AND board_id = $2;
 
--- name: CardOnBoard :one
-SELECT id FROM cards WHERE id = $1 AND board_id = $2;
+-- name: LockCardLabels :one
+-- The card's edit times as a change to its labels merges into them, held
+-- for the transaction.
+SELECT field_edited_at FROM cards WHERE id = $1 AND board_id = $2 FOR UPDATE;
+
+-- name: SetCardEditTimes :exec
+UPDATE cards SET field_edited_at = $2 WHERE id = $1;
 
 -- name: ApplyLabel :exec
 INSERT INTO card_labels (card_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;

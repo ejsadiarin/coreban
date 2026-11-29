@@ -615,7 +615,7 @@ func (q *Queries) PartLabelByName(ctx context.Context, arg PartLabelByNameParams
 }
 
 const partLabels = `-- name: PartLabels :many
-SELECT l.id, l.board_id, l.name, l.created_at FROM labels l JOIN boards b ON b.id = l.board_id
+SELECT l.id, l.board_id, l.name, l.created_at, l.field_edited_at FROM labels l JOIN boards b ON b.id = l.board_id
 WHERE b.owner_id = $1 ORDER BY l.board_id, l.created_at, l.id
 `
 
@@ -633,6 +633,7 @@ func (q *Queries) PartLabels(ctx context.Context, ownerID uuid.UUID) ([]Label, e
 			&i.BoardID,
 			&i.Name,
 			&i.CreatedAt,
+			&i.FieldEditedAt,
 		); err != nil {
 			return nil, err
 		}

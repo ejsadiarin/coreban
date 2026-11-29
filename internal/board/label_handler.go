@@ -42,13 +42,17 @@ func (h *Handler) createLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	name, ok := decodeName(w, r)
+	req, ok := decodeName(w, r)
 	if !ok {
 		return
 	}
-	l, err := h.Store.CreateLabel(r.Context(), owner, boardID, name.Name)
+	n, ok := req.create(w)
+	if !ok {
+		return
+	}
+	l, created, err := h.Store.CreateLabel(r.Context(), owner, boardID, n, req.Name)
 	if !respondLabelError(w, err, "failed to create label") {
-		helper.RespondJSON(w, http.StatusCreated, l)
+		helper.RespondJSON(w, createdStatus(created), l)
 	}
 }
 
@@ -61,11 +65,15 @@ func (h *Handler) renameLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	name, ok := decodeName(w, r)
+	req, ok := decodeName(w, r)
 	if !ok {
 		return
 	}
-	l, err := h.Store.RenameLabel(r.Context(), owner, boardID, labelID, name.Name)
+	at, ok := req.editedAt(w)
+	if !ok {
+		return
+	}
+	l, err := h.Store.RenameLabel(r.Context(), owner, boardID, labelID, req.Name, at)
 	if !respondLabelError(w, err, "failed to rename label") {
 		helper.RespondJSON(w, http.StatusOK, l)
 	}
@@ -86,7 +94,8 @@ func (h *Handler) deleteLabel(w http.ResponseWriter, r *http.Request) {
 }
 
 // setCardLabel returns the handler that applies (on) or removes the
-// {labelID} label on the {cardID} card.
+// {labelID} label on the {cardID} card. Its body is optional:
+// {"edited_at": …} says when the device made the change (ADR-0007).
 func (h *Handler) setCardLabel(on bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		owner, ok := helper.GetUserID(w, r)
@@ -101,7 +110,15 @@ func (h *Handler) setCardLabel(on bool) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		err := h.Store.SetCardLabel(r.Context(), owner, boardID, cardID, labelID, on)
+		var req offlineWrite
+		if !decodeOptionalBody(w, r, &req) {
+			return
+		}
+		at, ok := req.editedAt(w)
+		if !ok {
+			return
+		}
+		err := h.Store.SetCardLabel(r.Context(), owner, boardID, cardID, labelID, on, at)
 		if !respondLabelError(w, err, "failed to change the card's labels") {
 			w.WriteHeader(http.StatusNoContent)
 		}

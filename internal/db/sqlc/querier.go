@@ -26,7 +26,6 @@ type Querier interface {
 	// notes included), unposted uploads, posters, and files queued for
 	// deletion that the bucket still holds.
 	AttachmentUsage(ctx context.Context, ownerID uuid.UUID) (int64, error)
-	CardOnBoard(ctx context.Context, arg CardOnBoardParams) (uuid.UUID, error)
 	// Leases up to max_rows queued files due by now until lease_until, so no
 	// other cleaner takes them meanwhile; the bucket is called after this
 	// commits.
@@ -52,7 +51,8 @@ type Querier interface {
 	CreateCard(ctx context.Context, arg CreateCardParams) (int64, error)
 	// An id already taken inserts nothing (0 rows).
 	CreateColumn(ctx context.Context, arg CreateColumnParams) (int64, error)
-	CreateLabel(ctx context.Context, arg CreateLabelParams) error
+	// An id already taken inserts nothing (0 rows).
+	CreateLabel(ctx context.Context, arg CreateLabelParams) (int64, error)
 	// A note for a record just captured from the Feed, at the end of the feed.
 	CreateLinkedNote(ctx context.Context, arg CreateLinkedNoteParams) error
 	// Every note statement is scoped by owner_id, so an owner can never read or
@@ -102,6 +102,8 @@ type Querier interface {
 	GetOwnedCard(ctx context.Context, arg GetOwnedCardParams) (GetOwnedCardRow, error)
 	// The board of one of the owner's columns, whichever board it is on.
 	GetOwnedColumn(ctx context.Context, arg GetOwnedColumnParams) (uuid.UUID, error)
+	// One of the owner's labels, whichever board it is on.
+	GetOwnedLabel(ctx context.Context, arg GetOwnedLabelParams) (GetOwnedLabelRow, error)
 	// Settings are keyed by owner_id: an owner only ever reads or writes their
 	// own row.
 	GetOwnerSettings(ctx context.Context, ownerID uuid.UUID) (pgtype.Text, error)
@@ -155,6 +157,11 @@ type Querier interface {
 	LockAttachmentOwner(ctx context.Context, ownerID uuid.UUID) error
 	// The board as an edit merges into it, held for the transaction.
 	LockBoardEdits(ctx context.Context, arg LockBoardEditsParams) (LockBoardEditsRow, error)
+	// The card's edit times as a change to its labels merges into them, held
+	// for the transaction.
+	LockCardLabels(ctx context.Context, arg LockCardLabelsParams) ([]byte, error)
+	// The label as an edit merges into it, held for the transaction.
+	LockLabel(ctx context.Context, arg LockLabelParams) (LockLabelRow, error)
 	// Confirms the board is the owner's and serialises changes to its set of
 	// columns (the per-status invariant) for the rest of the transaction.
 	LockOwnedBoard(ctx context.Context, arg LockOwnedBoardParams) (uuid.UUID, error)
@@ -245,7 +252,8 @@ type Querier interface {
 	RemoveLabel(ctx context.Context, arg RemoveLabelParams) error
 	// The caller has merged the edit by field_edited_at under LockBoardEdits.
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (RenameBoardRow, error)
-	RenameLabel(ctx context.Context, arg RenameLabelParams) (int64, error)
+	// The caller has merged the edit by field_edited_at under LockLabel.
+	RenameLabel(ctx context.Context, arg RenameLabelParams) error
 	// Spreads the column's cards (except the one being placed) back to 1..n
 	// in their current order. Only needed when repeated inserts between the
 	// same neighbours exhaust the gap between them.
@@ -276,6 +284,7 @@ type Querier interface {
 	// amount, without commas. strpos, unlike LIKE, has no wildcards. A
 	// snapshot's notes lose the marker the web hides (cleanNotes).
 	SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Note, error)
+	SetCardEditTimes(ctx context.Context, arg SetCardEditTimesParams) error
 	SetColumnPosition(ctx context.Context, arg SetColumnPositionParams) error
 	// The cleaner works across owners: these are the only statements here not
 	// scoped by owner_id.

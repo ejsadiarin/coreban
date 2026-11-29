@@ -25,35 +25,30 @@ func (q *Queries) ApplyLabel(ctx context.Context, arg ApplyLabelParams) error {
 	return err
 }
 
-const cardOnBoard = `-- name: CardOnBoard :one
-SELECT id FROM cards WHERE id = $1 AND board_id = $2
-`
-
-type CardOnBoardParams struct {
-	ID      uuid.UUID `json:"id"`
-	BoardID uuid.UUID `json:"board_id"`
-}
-
-func (q *Queries) CardOnBoard(ctx context.Context, arg CardOnBoardParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, cardOnBoard, arg.ID, arg.BoardID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
-const createLabel = `-- name: CreateLabel :exec
-INSERT INTO labels (id, board_id, name) VALUES ($1, $2, $3)
+const createLabel = `-- name: CreateLabel :execrows
+INSERT INTO labels (id, board_id, name, field_edited_at) VALUES ($1, $2, $3, $4)
+ON CONFLICT (id) DO NOTHING
 `
 
 type CreateLabelParams struct {
-	ID      uuid.UUID `json:"id"`
-	BoardID uuid.UUID `json:"board_id"`
-	Name    string    `json:"name"`
+	ID            uuid.UUID `json:"id"`
+	BoardID       uuid.UUID `json:"board_id"`
+	Name          string    `json:"name"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
-func (q *Queries) CreateLabel(ctx context.Context, arg CreateLabelParams) error {
-	_, err := q.db.Exec(ctx, createLabel, arg.ID, arg.BoardID, arg.Name)
-	return err
+// An id already taken inserts nothing (0 rows).
+func (q *Queries) CreateLabel(ctx context.Context, arg CreateLabelParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createLabel,
+		arg.ID,
+		arg.BoardID,
+		arg.Name,
+		arg.FieldEditedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteLabel = `-- name: DeleteLabel :execrows
@@ -71,6 +66,31 @@ func (q *Queries) DeleteLabel(ctx context.Context, arg DeleteLabelParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const getOwnedLabel = `-- name: GetOwnedLabel :one
+SELECT l.id, l.name
+FROM labels l
+JOIN boards b ON b.id = l.board_id
+WHERE l.id = $1 AND b.owner_id = $2
+`
+
+type GetOwnedLabelParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+type GetOwnedLabelRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+// One of the owner's labels, whichever board it is on.
+func (q *Queries) GetOwnedLabel(ctx context.Context, arg GetOwnedLabelParams) (GetOwnedLabelRow, error) {
+	row := q.db.QueryRow(ctx, getOwnedLabel, arg.ID, arg.OwnerID)
+	var i GetOwnedLabelRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
 }
 
 const labelOnBoard = `-- name: LabelOnBoard :one
@@ -156,6 +176,46 @@ func (q *Queries) ListLabels(ctx context.Context, boardID uuid.UUID) ([]ListLabe
 	return items, nil
 }
 
+const lockCardLabels = `-- name: LockCardLabels :one
+SELECT field_edited_at FROM cards WHERE id = $1 AND board_id = $2 FOR UPDATE
+`
+
+type LockCardLabelsParams struct {
+	ID      uuid.UUID `json:"id"`
+	BoardID uuid.UUID `json:"board_id"`
+}
+
+// The card's edit times as a change to its labels merges into them, held
+// for the transaction.
+func (q *Queries) LockCardLabels(ctx context.Context, arg LockCardLabelsParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lockCardLabels, arg.ID, arg.BoardID)
+	var field_edited_at []byte
+	err := row.Scan(&field_edited_at)
+	return field_edited_at, err
+}
+
+const lockLabel = `-- name: LockLabel :one
+SELECT name, field_edited_at FROM labels WHERE id = $1 AND board_id = $2 FOR UPDATE
+`
+
+type LockLabelParams struct {
+	ID      uuid.UUID `json:"id"`
+	BoardID uuid.UUID `json:"board_id"`
+}
+
+type LockLabelRow struct {
+	Name          string `json:"name"`
+	FieldEditedAt []byte `json:"field_edited_at"`
+}
+
+// The label as an edit merges into it, held for the transaction.
+func (q *Queries) LockLabel(ctx context.Context, arg LockLabelParams) (LockLabelRow, error) {
+	row := q.db.QueryRow(ctx, lockLabel, arg.ID, arg.BoardID)
+	var i LockLabelRow
+	err := row.Scan(&i.Name, &i.FieldEditedAt)
+	return i, err
+}
+
 const removeLabel = `-- name: RemoveLabel :exec
 DELETE FROM card_labels WHERE card_id = $1 AND label_id = $2
 `
@@ -170,20 +230,38 @@ func (q *Queries) RemoveLabel(ctx context.Context, arg RemoveLabelParams) error 
 	return err
 }
 
-const renameLabel = `-- name: RenameLabel :execrows
-UPDATE labels SET name = $3 WHERE id = $1 AND board_id = $2
+const renameLabel = `-- name: RenameLabel :exec
+UPDATE labels SET name = $3, field_edited_at = $4 WHERE id = $1 AND board_id = $2
 `
 
 type RenameLabelParams struct {
-	ID      uuid.UUID `json:"id"`
-	BoardID uuid.UUID `json:"board_id"`
-	Name    string    `json:"name"`
+	ID            uuid.UUID `json:"id"`
+	BoardID       uuid.UUID `json:"board_id"`
+	Name          string    `json:"name"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
 }
 
-func (q *Queries) RenameLabel(ctx context.Context, arg RenameLabelParams) (int64, error) {
-	result, err := q.db.Exec(ctx, renameLabel, arg.ID, arg.BoardID, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// The caller has merged the edit by field_edited_at under LockLabel.
+func (q *Queries) RenameLabel(ctx context.Context, arg RenameLabelParams) error {
+	_, err := q.db.Exec(ctx, renameLabel,
+		arg.ID,
+		arg.BoardID,
+		arg.Name,
+		arg.FieldEditedAt,
+	)
+	return err
+}
+
+const setCardEditTimes = `-- name: SetCardEditTimes :exec
+UPDATE cards SET field_edited_at = $2 WHERE id = $1
+`
+
+type SetCardEditTimesParams struct {
+	ID            uuid.UUID `json:"id"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
+}
+
+func (q *Queries) SetCardEditTimes(ctx context.Context, arg SetCardEditTimesParams) error {
+	_, err := q.db.Exec(ctx, setCardEditTimes, arg.ID, arg.FieldEditedAt)
+	return err
 }

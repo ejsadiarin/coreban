@@ -100,7 +100,8 @@ type New struct {
 // taken, so it reads the id back scoped to the owner.
 var errIDTaken = errors.New("id taken")
 
-// Edit-time fields (offline.EditTimes keys) of boards, columns and cards.
+// Edit-time fields (offline.EditTimes keys) of boards, columns, cards and
+// labels.
 const (
 	fieldName        = "name"
 	fieldStatus      = "status"
@@ -112,6 +113,9 @@ const (
 	// fieldPlace is a card's column and position, which a move changes
 	// together.
 	fieldPlace = "place"
+	// fieldLabels is a card's set of labels, which applying or removing
+	// any one changes.
+	fieldLabels = "labels"
 )
 
 // Due is a calendar date ("2026-11-14") or an instant, exactly one of

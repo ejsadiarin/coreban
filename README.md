@@ -194,6 +194,12 @@ migrates at start.
   later. A card created with an `id` for a column the owner no longer
   holds (deleted while the card waited) lands in the board's first column with
   `"column_gone": true`; one for a board that is gone is 404.
+- Labels take `id` and `edited_at` the same way, and keep an edit time
+  for their name. A card's labels are one field of the card: applying or
+  removing a label takes an optional `{"edited_at": …}` body and applies
+  only when it is no older than the card's last change to its labels, so
+  a label added on one device and a title changed on another both stay.
+  A change to a label or card that is gone is 404.
 - Reminders take `id` and `edited_at` too; message, schedule and card
   each keep an edit time. A schedule must have been in the future when
   the reminder was made (`edited_at`). One made offline whose time passed

@@ -73,10 +73,11 @@ type Column struct {
 }
 
 type Label struct {
-	ID        uuid.UUID          `json:"id"`
-	BoardID   uuid.UUID          `json:"board_id"`
-	Name      string             `json:"name"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID            uuid.UUID          `json:"id"`
+	BoardID       uuid.UUID          `json:"board_id"`
+	Name          string             `json:"name"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
 }
 
 type Note struct {

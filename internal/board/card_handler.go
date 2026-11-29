@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -44,6 +45,16 @@ type createCardRequest struct {
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBoardRequestBody)
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
+		return false
+	}
+	return true
+}
+
+// decodeOptionalBody is decodeBody for a body that may be left out.
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBoardRequestBody)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
 		return false
 	}
