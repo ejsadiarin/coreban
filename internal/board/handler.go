@@ -112,6 +112,7 @@ type nameRequest struct {
 // name.
 func decodeName(w http.ResponseWriter, r *http.Request) (nameRequest, bool) {
 	var req nameRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxBoardRequestBody)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
 		return req, false

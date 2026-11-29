@@ -99,9 +99,18 @@ func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New
 	times := offline.EditTimes{}
 	times.Set(n.EditedAt, fieldName)
 	k, err := q.CreateLabel(ctx, dbgen.CreateLabelParams{ID: n.ID, BoardID: boardID, Name: name, FieldEditedAt: times.JSON()})
+	if err != nil {
+		err = labelTaken(err, name)
+		// A resend racing the first send can meet its name before its id.
+		var taken *LabelTakenError
+		if errors.As(err, &taken) && n.IDGiven {
+			if l, owned := s.ownedLabel(ctx, owner, n.ID); owned == nil {
+				return l, false, nil
+			}
+		}
+		return Label{}, false, err
+	}
 	switch {
-	case err != nil:
-		return Label{}, false, labelTaken(err, name)
 	case k == 0:
 		// A resend that raced the first send, or another owner's id.
 		if l, err = s.ownedLabel(ctx, owner, n.ID); errors.Is(err, ErrLabelNotFound) {
@@ -195,6 +204,11 @@ func (s *Store) SetCardLabel(ctx context.Context, owner, boardID, cardID, labelI
 			err = q.ApplyLabel(ctx, dbgen.ApplyLabelParams{CardID: cardID, LabelID: labelID})
 		} else {
 			err = q.RemoveLabel(ctx, dbgen.RemoveLabelParams{CardID: cardID, LabelID: labelID})
+		}
+		// A label deleted since LabelOnBoard is caught by the foreign key.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == foreignKeyViolation {
+			return ErrLabelNotFound
 		}
 		if err != nil {
 			return err

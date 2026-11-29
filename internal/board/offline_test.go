@@ -429,9 +429,14 @@ func TestACardMovedToAColumnThatIsGoneLandsInTheFirstColumn(t *testing.T) {
 		t.Errorf("older move to a gone column: status = %d, body %s; want 200 with the card left in Done", rec.Code, rec.Body)
 	}
 
+	o.createCard(b, b.Columns[0], "already first")
 	rec = o.do(http.MethodPost, path, map[string]any{"column_id": gone.ID, "index": 0, "edited_at": stamp(t0.Add(3 * time.Minute))})
 	if got := decode[offlineCard](t, rec); rec.Code != http.StatusOK || got.ColumnID != b.Columns[0].ID || got.Status != "todo" || !got.ColumnGone {
 		t.Errorf("move to a gone column: status = %d, body %s; want 200 in the first column, saying its column is gone", rec.Code, rec.Body)
+	}
+	// Its index was among the gone column's cards: it goes to the bottom.
+	if first := o.get(b).Columns[0].Cards; len(first) != 2 || first[1].ID != k.ID {
+		t.Errorf("first column = %+v, want the moved card at the bottom", first)
 	}
 	if got := decode[offlineCard](t, o.do(http.MethodPost, path, map[string]any{"column_id": b.Columns[1].ID, "index": 0, "edited_at": stamp(t0.Add(4 * time.Minute))})); got.ColumnGone || got.ColumnID != b.Columns[1].ID {
 		t.Errorf("card = %+v, want column_gone only when it was", got)

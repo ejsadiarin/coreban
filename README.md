@@ -194,7 +194,7 @@ migrates at start.
   later. A card created with an `id` for a column the owner no longer
   holds (deleted while the card waited) lands in the board's first column with
   `"column_gone": true`; one for a board that is gone is 404. A move with
-  `edited_at` to such a column lands the same way, unless it loses to a
+  `edited_at` to such a column lands the same way, at the bottom, unless it loses to a
   later move (then nothing changes); a column on another of the owner's
   boards stays 400.
 - Labels take `id` and `edited_at` the same way, and keep an edit time

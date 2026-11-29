@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,8 +66,8 @@ func lockColumn(ctx context.Context, q *dbgen.Queries, owner, boardID, column uu
 // the owner's boards. With link, the card gets its note in the Feed in
 // the same transaction. For a card with a web-picked id, a column the
 // owner holds on no board, which may have been deleted while the card
-// waited to be sent, puts the card in the board's first column instead
-// (ColumnGone); otherwise, and for a column on another of the owner's
+// waited to be sent, puts the card at the bottom of the board's first
+// column instead (ColumnGone); otherwise, and for a column on another of the owner's
 // boards, a column not on the board is ErrColumnNotFound. A card the owner already holds
 // under a web-picked id comes back as it is (created false); one another
 // owner holds is offline.ErrIDTaken.
@@ -267,8 +268,8 @@ func text(s *string) pgtype.Text {
 // gap between its new neighbours, in which case that column is renumbered
 // first. For a move that carried its edit time (queued), a column the
 // owner holds on no board, which may have been deleted while the move
-// waited to be sent, puts the card in the board's first column instead
-// (ColumnGone); otherwise, and for a column on another of the owner's
+// waited to be sent, puts the card at the bottom of the board's first
+// column instead (ColumnGone); otherwise, and for a column on another of the owner's
 // boards, a column not on the board is ErrColumnNotFound.
 func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UUID, index int, at time.Time, queued bool) (Card, error) {
 	var c Card
@@ -286,6 +287,11 @@ func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UU
 		}
 		if err != nil {
 			return err
+		}
+		if gone {
+			// Its slot was among another column's cards: the bottom of the
+			// first column, as a new card goes.
+			index = math.MaxInt
 		}
 		locked, err := q.LockOwnedCard(ctx, dbgen.LockOwnedCardParams{ID: id, BoardID: boardID, OwnerID: owner})
 		if errors.Is(err, pgx.ErrNoRows) {
