@@ -159,7 +159,9 @@ func TestBoardAndColumnEditsApplyFieldByFieldByEditTime(t *testing.T) {
 func TestColumnsMoveToMidpointsAndTheLaterMoveWins(t *testing.T) {
 	o, _ := newOwner(t)
 	t0 := time.Now().Add(-time.Hour)
-	b := o.create("Home") // Todo, Doing, Done at 0, 1, 2
+	// Todo, Doing, Done at 0, 1, 2, made before the moves below.
+	b := decode[board](t, o.must(http.MethodPost, "/api/coreban/boards",
+		map[string]any{"id": uuid.NewString(), "name": "Home", "edited_at": stamp(t0)}, http.StatusCreated))
 	done := b.Columns[2]
 	move := func(c column, index int, at time.Time) positioned {
 		return decode[positioned](t, o.do(http.MethodPost, columnPath(b, c)+"/move", map[string]any{"index": index, "edited_at": stamp(at)}))
@@ -297,6 +299,73 @@ func TestACardForAColumnThatIsGoneLandsInTheFirstColumn(t *testing.T) {
 	o.must(http.MethodDelete, "/api/coreban/boards/"+b.ID, nil, http.StatusNoContent)
 	if rec := o.do(http.MethodPost, cardsPath(b), map[string]any{"column_id": b.Columns[0].ID, "title": "x"}); rec.Code != http.StatusNotFound {
 		t.Errorf("card for a deleted board: status = %d, want 404", rec.Code)
+	}
+}
+
+func TestABoardCreateTakesItsDefaultColumnIDs(t *testing.T) {
+	o, _ := newOwner(t)
+	other, _ := newOwner(t)
+	boardID := uuid.NewString()
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	rec := o.do(http.MethodPost, "/api/coreban/boards", map[string]any{
+		"id": boardID, "name": "Home", "column_ids": ids,
+	})
+	b := decode[board](t, rec)
+	if rec.Code != http.StatusCreated || b.ID != boardID {
+		t.Fatalf("status = %d, body %s; want 201 with the web's board id", rec.Code, rec.Body)
+	}
+	got := []string{}
+	for _, c := range b.Columns {
+		got = append(got, c.ID)
+	}
+	if !slices.Equal(got, ids) {
+		t.Errorf("columns = %v, want the web's ids %v", got, ids)
+	}
+	if names := []string{b.Columns[0].Name, b.Columns[1].Name, b.Columns[2].Name}; !slices.Equal(names, []string{"Todo", "Doing", "Done"}) {
+		t.Errorf("columns = %v, want Todo, Doing, Done", names)
+	}
+
+	// A resend returns the board with those columns as they are.
+	rec = o.do(http.MethodPost, "/api/coreban/boards", map[string]any{
+		"id": boardID, "name": "Renamed", "column_ids": ids,
+	})
+	if again := decode[board](t, rec); rec.Code != http.StatusOK || len(again.Columns) != 3 || again.Columns[0].ID != ids[0] {
+		t.Errorf("resend: status = %d, body %s", rec.Code, rec.Body)
+	}
+
+	// A column id another board holds is refused and writes no board.
+	theirs := other.create("Theirs")
+	rec = o.do(http.MethodPost, "/api/coreban/boards", map[string]any{
+		"id": uuid.NewString(), "name": "Mine",
+		"column_ids": []string{uuid.NewString(), theirs.Columns[0].ID, uuid.NewString()},
+	})
+	if rec.Code != http.StatusConflict {
+		t.Errorf("another owner's column id: status = %d, want 409", rec.Code)
+	}
+	if got := o.list(); len(got) != 1 {
+		t.Errorf("boards = %v, want only the first board", names(got))
+	}
+
+	// Without column_ids coreban still picks the three ids.
+	b = decode[board](t, o.must(http.MethodPost, "/api/coreban/boards", map[string]string{"name": "Picked"}, http.StatusCreated))
+	if len(b.Columns) != 3 || b.Columns[0].ID == "" || b.Columns[0].ID == b.Columns[1].ID {
+		t.Errorf("columns = %+v, want three distinct picked ids", b.Columns)
+	}
+
+	for _, bad := range [][]string{
+		{},
+		{ids[0], ids[1]},
+		{ids[0], ids[1], ids[2], uuid.NewString()},
+		{ids[0], ids[1], "nope"},
+		{ids[0], ids[1], uuid.Nil.String()},
+		{ids[0], ids[0], ids[2]},
+	} {
+		rec := o.do(http.MethodPost, "/api/coreban/boards", map[string]any{
+			"id": uuid.NewString(), "name": "Bad", "column_ids": bad,
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("column_ids %v: status = %d, want 400", bad, rec.Code)
+		}
 	}
 }
 

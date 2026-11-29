@@ -125,12 +125,68 @@ func decodeName(w http.ResponseWriter, r *http.Request) (nameRequest, bool) {
 	return req, true
 }
 
+type createBoardRequest struct {
+	offlineWrite
+	Name string `json:"name"`
+	// ColumnIDs are the web's picks for the default columns, in Todo,
+	// Doing, Done order (coreban#43). Absent, coreban picks them.
+	ColumnIDs []string `json:"column_ids"`
+}
+
+// decodeCreateBoard reads {"name": …} and optional column_ids, writing 400
+// for an invalid one.
+func decodeCreateBoard(w http.ResponseWriter, r *http.Request) (createBoardRequest, bool) {
+	var req createBoardRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxBoardRequestBody)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
+		return req, false
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "name is required")
+		return req, false
+	}
+	return req, true
+}
+
+// parseColumnIDs reads a board create's optional default-column ids.
+func parseColumnIDs(w http.ResponseWriter, raw []string) ([]uuid.UUID, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	if len(raw) != len(defaultColumns) {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "column_ids must have one id per default column")
+		return nil, false
+	}
+	out := make([]uuid.UUID, len(raw))
+	seen := make(map[uuid.UUID]bool, len(raw))
+	for i, s := range raw {
+		id, err := uuid.Parse(strings.TrimSpace(s))
+		if err != nil || id == uuid.Nil {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "column_ids must be non-nil UUIDs")
+			return nil, false
+		}
+		if seen[id] {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "column_ids must be different ids")
+			return nil, false
+		}
+		seen[id] = true
+		out[i] = id
+	}
+	return out, true
+}
+
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	owner, ok := helper.GetUserID(w, r)
 	if !ok {
 		return
 	}
-	req, ok := decodeName(w, r)
+	req, ok := decodeCreateBoard(w, r)
+	if !ok {
+		return
+	}
+	columnIDs, ok := parseColumnIDs(w, req.ColumnIDs)
 	if !ok {
 		return
 	}
@@ -138,7 +194,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	b, created, err := h.Store.Create(r.Context(), owner, n, req.Name)
+	b, created, err := h.Store.Create(r.Context(), owner, n, req.Name, columnIDs)
 	if !respondStoreError(w, err, "failed to create board") {
 		respondZoned(h, w, r, owner, createdStatus(created), b)
 	}

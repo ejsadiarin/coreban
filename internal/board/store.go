@@ -25,8 +25,10 @@ func (s *Store) queries() *dbgen.Queries { return dbgen.New(s.Pool) }
 
 // Create makes a board with the default columns in one transaction. A
 // board the owner already holds under a web-picked id comes back as it is
-// (created false); one another owner holds is offline.ErrIDTaken.
-func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string) (b Board, created bool, err error) {
+// (created false); one another owner holds is offline.ErrIDTaken. When
+// columnIDs is given (one per default column), the columns take those ids
+// so cards made offline can name them before the board syncs (coreban#43).
+func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string, columnIDs []uuid.UUID) (b Board, created bool, err error) {
 	if n.IDGiven {
 		if b, err = s.Get(ctx, owner, n.ID); !errors.Is(err, ErrNotFound) {
 			return b, false, err
@@ -47,11 +49,21 @@ func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string)
 		b.CreatedAt, b.UpdatedAt = row.CreatedAt.Time, row.UpdatedAt.Time
 		for i, c := range defaultColumns {
 			c.ID, c.Position, c.Cards = uuid.New(), float64(i), []Card{}
-			if _, err := q.CreateColumn(ctx, dbgen.CreateColumnParams{
+			if columnIDs != nil {
+				c.ID = columnIDs[i]
+			}
+			times := offline.EditTimes{}
+			times.Set(n.EditedAt, fieldName, fieldStatus, fieldPosition)
+			k, err := q.CreateColumn(ctx, dbgen.CreateColumnParams{
 				ID: c.ID, BoardID: b.ID, Name: c.Name, Status: string(c.Status), Position: c.Position,
-				FieldEditedAt: []byte(`{}`),
-			}); err != nil {
+				FieldEditedAt: times.JSON(),
+			})
+			if err != nil {
 				return fmt.Errorf("insert column: %w", err)
+			}
+			if k == 0 {
+				// A column id another board holds: the board rolls back.
+				return errIDTaken
 			}
 			b.Columns = append(b.Columns, c)
 		}
