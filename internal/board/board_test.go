@@ -13,10 +13,11 @@ import (
 )
 
 type column struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Cards  []card `json:"cards"`
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Status   string  `json:"status"`
+	Position float64 `json:"position"`
+	Cards    []card  `json:"cards"`
 }
 
 type board struct {

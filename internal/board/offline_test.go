@@ -2,6 +2,7 @@ package board_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -305,10 +306,11 @@ func TestACardForAColumnThatIsGoneLandsInTheFirstColumn(t *testing.T) {
 func TestABoardCreateTakesItsDefaultColumnIDs(t *testing.T) {
 	o, _ := newOwner(t)
 	other, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
 	boardID := uuid.NewString()
 	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	rec := o.do(http.MethodPost, "/api/coreban/boards", map[string]any{
-		"id": boardID, "name": "Home", "column_ids": ids,
+		"id": boardID, "name": "Home", "column_ids": ids, "edited_at": stamp(t0),
 	})
 	b := decode[board](t, rec)
 	if rec.Code != http.StatusCreated || b.ID != boardID {
@@ -324,6 +326,25 @@ func TestABoardCreateTakesItsDefaultColumnIDs(t *testing.T) {
 	if names := []string{b.Columns[0].Name, b.Columns[1].Name, b.Columns[2].Name}; !slices.Equal(names, []string{"Todo", "Doing", "Done"}) {
 		t.Errorf("columns = %v, want Todo, Doing, Done", names)
 	}
+	for i, c := range b.Columns {
+		if c.Position != float64(i) {
+			t.Errorf("column %d position = %v, want %d", i, c.Position, i)
+		}
+		var raw []byte
+		if err := testharness.Postgres(t).QueryRow(context.Background(),
+			`SELECT field_edited_at FROM columns WHERE id = $1`, c.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var times map[string]string
+		if err := json.Unmarshal(raw, &times); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"name", "status", "position"} {
+			if times[field] != stamp(t0) {
+				t.Errorf("column %d %s time = %q, want %s", i, field, times[field], stamp(t0))
+			}
+		}
+	}
 
 	// A resend returns the board with those columns as they are.
 	rec = o.do(http.MethodPost, "/api/coreban/boards", map[string]any{
@@ -334,16 +355,18 @@ func TestABoardCreateTakesItsDefaultColumnIDs(t *testing.T) {
 	}
 
 	// A column id another board holds is refused and writes no board.
-	theirs := other.create("Theirs")
-	rec = o.do(http.MethodPost, "/api/coreban/boards", map[string]any{
-		"id": uuid.NewString(), "name": "Mine",
-		"column_ids": []string{uuid.NewString(), theirs.Columns[0].ID, uuid.NewString()},
-	})
-	if rec.Code != http.StatusConflict {
-		t.Errorf("another owner's column id: status = %d, want 409", rec.Code)
+	second := decode[board](t, o.must(http.MethodPost, "/api/coreban/boards", map[string]string{"name": "Second"}, http.StatusCreated))
+	for _, taken := range []string{second.Columns[0].ID, other.create("Theirs").Columns[0].ID} {
+		rec = o.do(http.MethodPost, "/api/coreban/boards", map[string]any{
+			"id": uuid.NewString(), "name": "Mine",
+			"column_ids": []string{uuid.NewString(), taken, uuid.NewString()},
+		})
+		if rec.Code != http.StatusConflict {
+			t.Errorf("column id %s already on another board: status = %d, want 409", taken, rec.Code)
+		}
 	}
-	if got := o.list(); len(got) != 1 {
-		t.Errorf("boards = %v, want only the first board", names(got))
+	if got := o.list(); len(got) != 2 {
+		t.Errorf("boards = %v, want only the first two", names(got))
 	}
 
 	// Without column_ids coreban still picks the three ids.
