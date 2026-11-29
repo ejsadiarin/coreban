@@ -85,16 +85,23 @@ func (s *Store) ListLabels(ctx context.Context, owner, boardID uuid.UUID) ([]Lab
 // CreateLabel defines a label on one of the owner's boards. A label the
 // owner already holds under a web-picked id comes back as it is, from
 // whichever board it is on (created false); one another owner holds is
-// offline.ErrIDTaken.
-func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New, name string) (l Label, created bool, err error) {
+// offline.ErrIDTaken. A label made offline on two devices under the same
+// name becomes one: the board's existing label answers the create
+// (matched true) instead of a 409 (coreban#42).
+func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New, name string) (l Label, created, matched bool, err error) {
 	if n.IDGiven {
 		if l, err = s.ownedLabel(ctx, owner, n.ID); !errors.Is(err, ErrLabelNotFound) {
-			return l, false, err
+			return l, false, false, err
 		}
 	}
 	q := s.queries()
 	if err := ownedBoard(ctx, q, owner, boardID); err != nil {
-		return Label{}, false, err
+		return Label{}, false, false, err
+	}
+	if n.IDGiven {
+		if l, matched, err = labelByName(ctx, q, boardID, name); err != nil || matched {
+			return l, false, matched, err
+		}
 	}
 	times := offline.EditTimes{}
 	times.Set(n.EditedAt, fieldName)
@@ -105,10 +112,15 @@ func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New
 		var taken *LabelTakenError
 		if errors.As(err, &taken) && n.IDGiven {
 			if l, owned := s.ownedLabel(ctx, owner, n.ID); owned == nil {
-				return l, false, nil
+				return l, false, false, nil
+			}
+			// Two devices made the same name offline: the first to arrive
+			// is the label (coreban#42).
+			if l, matched, found := labelByName(ctx, q, boardID, name); found == nil && matched {
+				return l, false, true, nil
 			}
 		}
-		return Label{}, false, err
+		return Label{}, false, false, err
 	}
 	switch {
 	case k == 0:
@@ -116,9 +128,18 @@ func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New
 		if l, err = s.ownedLabel(ctx, owner, n.ID); errors.Is(err, ErrLabelNotFound) {
 			err = offline.ErrIDTaken
 		}
-		return l, false, err
+		return l, false, false, err
 	}
-	return Label{ID: n.ID, Name: name}, true, nil
+	return Label{ID: n.ID, Name: name}, true, false, nil
+}
+
+// labelByName reads the board's label with this name, ignoring case.
+func labelByName(ctx context.Context, q *dbgen.Queries, boardID uuid.UUID, name string) (Label, bool, error) {
+	row, err := q.GetLabelByName(ctx, dbgen.GetLabelByNameParams{BoardID: boardID, Name: name})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Label{}, false, nil
+	}
+	return Label{ID: row.ID, Name: row.Name}, err == nil, err
 }
 
 // ownedLabel reads one of the owner's labels from whichever board it is on.
@@ -174,12 +195,13 @@ func (s *Store) DeleteLabel(ctx context.Context, owner, boardID, id uuid.UUID) e
 	return err
 }
 
-// SetCardLabel applies (on) or removes a board label on one of its cards.
-// Both are idempotent; a label from another board is ErrLabelNotFound. A
-// card's labels are one field of the card (ADR-0007): the change applies
-// only when at is no older than the card's last change to its labels.
-func (s *Store) SetCardLabel(ctx context.Context, owner, boardID, cardID, labelID uuid.UUID, on bool, at time.Time) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+// SetCardLabel applies (on) or removes a board label on one of its cards,
+// and returns the card as it now is. Both are idempotent; a label from
+// another board is ErrLabelNotFound. Each label on a card keeps its own
+// edit time (ADR-0007): the change applies (applied) only when at is no
+// older than that label's last change on the card.
+func (s *Store) SetCardLabel(ctx context.Context, owner, boardID, cardID, labelID uuid.UUID, on bool, at time.Time) (c Card, applied bool, err error) {
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := ownedBoard(ctx, q, owner, boardID); err != nil {
 			return err
@@ -197,22 +219,49 @@ func (s *Store) SetCardLabel(ctx context.Context, owner, boardID, cardID, labelI
 			return err
 		}
 		times, err := offline.ParseEditTimes(raw)
-		if err != nil || !times.Apply(fieldLabels, at) {
-			return err
-		}
-		if on {
-			err = q.ApplyLabel(ctx, dbgen.ApplyLabelParams{CardID: cardID, LabelID: labelID})
-		} else {
-			err = q.RemoveLabel(ctx, dbgen.RemoveLabelParams{CardID: cardID, LabelID: labelID})
-		}
-		// A label deleted since LabelOnBoard is caught by the foreign key.
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == foreignKeyViolation {
-			return ErrLabelNotFound
-		}
 		if err != nil {
 			return err
 		}
-		return q.SetCardEditTimes(ctx, dbgen.SetCardEditTimesParams{ID: cardID, FieldEditedAt: times.JSON()})
+		if applied = times.Apply(cardLabelField(times, labelID), at); applied {
+			if err := setCardLabel(ctx, q, cardID, labelID, on, times); err != nil {
+				return err
+			}
+		}
+		c, err = readCard(ctx, q, owner, boardID, cardID)
+		return err
 	})
+	return c, applied && err == nil, err
+}
+
+// cardLabelField is the edit-time key of one label on a card. A card
+// whose labels last changed while they were one field (fieldLabels) gives
+// that time to each label that has no time of its own yet.
+func cardLabelField(times offline.EditTimes, labelID uuid.UUID) string {
+	key := fieldLabel + labelID.String()
+	if _, own := times[key]; !own {
+		if whole, ok := times[fieldLabels]; ok {
+			times[key] = whole
+		}
+	}
+	return key
+}
+
+// setCardLabel applies or removes the label and records the card's edit
+// times.
+func setCardLabel(ctx context.Context, q *dbgen.Queries, cardID, labelID uuid.UUID, on bool, times offline.EditTimes) error {
+	var err error
+	if on {
+		err = q.ApplyLabel(ctx, dbgen.ApplyLabelParams{CardID: cardID, LabelID: labelID})
+	} else {
+		err = q.RemoveLabel(ctx, dbgen.RemoveLabelParams{CardID: cardID, LabelID: labelID})
+	}
+	// A label deleted since LabelOnBoard is caught by the foreign key.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == foreignKeyViolation {
+		return ErrLabelNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return q.SetCardEditTimes(ctx, dbgen.SetCardEditTimesParams{ID: cardID, FieldEditedAt: times.JSON()})
 }

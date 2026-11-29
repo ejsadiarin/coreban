@@ -96,6 +96,8 @@ type Querier interface {
 	GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow, error)
 	GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error)
 	GetColumn(ctx context.Context, arg GetColumnParams) (GetColumnRow, error)
+	// The board's label with this name, ignoring case.
+	GetLabelByName(ctx context.Context, arg GetLabelByNameParams) (GetLabelByNameRow, error)
 	GetNote(ctx context.Context, arg GetNoteParams) (Note, error)
 	GetNoteForUpdate(ctx context.Context, arg GetNoteForUpdateParams) (Note, error)
 	// A card on one of the owner's boards, with its due.

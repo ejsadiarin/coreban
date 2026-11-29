@@ -68,6 +68,28 @@ func (q *Queries) DeleteLabel(ctx context.Context, arg DeleteLabelParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const getLabelByName = `-- name: GetLabelByName :one
+SELECT id, name FROM labels WHERE board_id = $1 AND lower(name) = lower($2::text)
+`
+
+type GetLabelByNameParams struct {
+	BoardID uuid.UUID `json:"board_id"`
+	Name    string    `json:"name"`
+}
+
+type GetLabelByNameRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+// The board's label with this name, ignoring case.
+func (q *Queries) GetLabelByName(ctx context.Context, arg GetLabelByNameParams) (GetLabelByNameRow, error) {
+	row := q.db.QueryRow(ctx, getLabelByName, arg.BoardID, arg.Name)
+	var i GetLabelByNameRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
 const getOwnedLabel = `-- name: GetOwnedLabel :one
 SELECT l.id, l.name
 FROM labels l

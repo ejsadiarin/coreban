@@ -16,6 +16,10 @@ FROM labels l
 JOIN boards b ON b.id = l.board_id
 WHERE l.id = $1 AND b.owner_id = $2;
 
+-- name: GetLabelByName :one
+-- The board's label with this name, ignoring case.
+SELECT id, name FROM labels WHERE board_id = sqlc.arg(board_id) AND lower(name) = lower(sqlc.arg(name)::text);
+
 -- name: LockLabel :one
 -- The label as an edit merges into it, held for the transaction.
 SELECT name, field_edited_at FROM labels WHERE id = $1 AND board_id = $2 FOR UPDATE;

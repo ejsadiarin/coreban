@@ -3,6 +3,7 @@ package board
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -50,10 +51,18 @@ func (h *Handler) createLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	l, created, err := h.Store.CreateLabel(r.Context(), owner, boardID, n, req.Name)
+	l, created, matched, err := h.Store.CreateLabel(r.Context(), owner, boardID, n, req.Name)
 	if !respondLabelError(w, err, "failed to create label") {
-		helper.RespondJSON(w, createdStatus(created), l)
+		helper.RespondJSON(w, createdStatus(created), labelCreated{Label: l, Matched: matched})
 	}
+}
+
+// labelCreated answers a label create: the label, and whether a label
+// with that name was already on the board (coreban#42), which the web uses
+// to point queued writes at it.
+type labelCreated struct {
+	Label
+	Matched bool `json:"matched,omitempty"`
 }
 
 func (h *Handler) renameLabel(w http.ResponseWriter, r *http.Request) {
@@ -94,8 +103,9 @@ func (h *Handler) deleteLabel(w http.ResponseWriter, r *http.Request) {
 }
 
 // setCardLabel returns the handler that applies (on) or removes the
-// {labelID} label on the {cardID} card. Its body is optional:
-// {"edited_at": …} says when the device made the change (ADR-0007).
+// {labelID} label on the {cardID} card, answering 200 with the card and
+// whether the change applied. Its body is optional: {"edited_at": …} says
+// when the device made the change (ADR-0007).
 func (h *Handler) setCardLabel(on bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		owner, ok := helper.GetUserID(w, r)
@@ -118,11 +128,24 @@ func (h *Handler) setCardLabel(on bool) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		err := h.Store.SetCardLabel(r.Context(), owner, boardID, cardID, labelID, on, at)
+		c, applied, err := h.Store.SetCardLabel(r.Context(), owner, boardID, cardID, labelID, on, at)
 		if !respondLabelError(w, err, "failed to change the card's labels") {
-			w.WriteHeader(http.StatusNoContent)
+			respondZoned(h, w, r, owner, http.StatusOK, cardLabelChange{Card: c, Applied: applied})
 		}
 	}
+}
+
+// cardLabelChange answers a label applied to or removed from a card: the
+// card as coreban now has it, and whether the change applied (false when
+// a newer change to that label on the card was already there).
+type cardLabelChange struct {
+	Card
+	Applied bool `json:"applied"`
+}
+
+func (c cardLabelChange) inZone(loc *time.Location) cardLabelChange {
+	c.Card = c.Card.inZone(loc)
+	return c
 }
 
 // labelIDs parses the {id} and {labelID} URL params. A malformed label ID

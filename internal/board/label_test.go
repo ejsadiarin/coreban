@@ -110,7 +110,7 @@ func TestLabelsAreAppliedToAndRemovedFromCards(t *testing.T) {
 	k8s, urgent := o.addLabel(b, "k8s"), o.addLabel(b, "Urgent")
 
 	for _, l := range []label{urgent, k8s, k8s} { // applying twice is harmless
-		if rec := o.do(http.MethodPut, cardLabelPath(b, k, l), nil); rec.Code != http.StatusNoContent {
+		if rec := o.do(http.MethodPut, cardLabelPath(b, k, l), nil); rec.Code != http.StatusOK {
 			t.Fatalf("apply %s: status = %d, body %s", l.Name, rec.Code, rec.Body)
 		}
 	}
@@ -125,7 +125,7 @@ func TestLabelsAreAppliedToAndRemovedFromCards(t *testing.T) {
 		t.Errorf("board shows card labels %v, want [k8s Urgent]", onBoard)
 	}
 
-	if rec := o.do(http.MethodDelete, cardLabelPath(b, k, urgent), nil); rec.Code != http.StatusNoContent {
+	if rec := o.do(http.MethodDelete, cardLabelPath(b, k, urgent), nil); rec.Code != http.StatusOK {
 		t.Fatalf("remove: status = %d, body %s", rec.Code, rec.Body)
 	}
 	if got := o.cardLabels(b, k); !slices.Equal(got, []string{"k8s"}) {

@@ -113,8 +113,11 @@ const (
 	// fieldPlace is a card's column and position, which a move changes
 	// together.
 	fieldPlace = "place"
-	// fieldLabels is a card's set of labels, which applying or removing
-	// any one changes.
+	// fieldLabel, followed by a label's id, is that label on a card:
+	// applying or removing it changes only it.
+	fieldLabel = "label:"
+	// fieldLabels is when a card's labels last changed while they were one
+	// field (#39), read as the time of each label without its own.
 	fieldLabels = "labels"
 )
 

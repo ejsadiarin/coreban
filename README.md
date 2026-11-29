@@ -198,11 +198,17 @@ migrates at start.
   later move (then nothing changes); a column on another of the owner's
   boards stays 400.
 - Labels take `id` and `edited_at` the same way, and keep an edit time
-  for their name. A card's labels are one field of the card: applying or
-  removing a label takes an optional `{"edited_at": …}` body and applies
-  only when it is no older than the card's last change to its labels, so
-  a label added on one device and a title changed on another both stay.
-  A change to a label or card that is gone is 404.
+  for their name. A label created with an `id` whose name the board
+  already has answers 200 with that label and `"matched": true`, so a
+  label made offline on two devices under the same name becomes one (the
+  web re-points its queued card-label writes from the id it picked to the
+  one returned); without an `id` a taken name is 409 as before. Each label on a card
+  keeps its own edit time (`label:<id>` in the card's `field_edited_at`):
+  applying or removing one takes an optional `{"edited_at": …}` body and
+  answers 200 with the card and whether it applied, so a label added on
+  one device and a title changed on another both stay. A card's
+  old whole-set `labels` time is the default for labels without their
+  own. A change to a label or card that is gone is 404.
 - Reminders take `id` and `edited_at` too; message, schedule and card
   each keep an edit time. A schedule must have been in the future when
   the reminder was made (`edited_at`). One made offline whose time passed
