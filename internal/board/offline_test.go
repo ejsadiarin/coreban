@@ -412,3 +412,43 @@ func TestACardsLabelsAreOneFieldOfTheCard(t *testing.T) {
 		t.Errorf("label change on a deleted card: status = %d, want 404", rec.Code)
 	}
 }
+
+func TestACardMovedToAColumnThatIsGoneLandsInTheFirstColumn(t *testing.T) {
+	o, _ := newOwner(t)
+	t0 := time.Now().Add(-time.Hour)
+	b := o.create("Home")
+	k := decode[card](t, o.must(http.MethodPost, cardsPath(b), map[string]any{"column_id": b.Columns[1].ID, "title": "Fix the NAS", "edited_at": stamp(t0)}, http.StatusCreated))
+	path := cardPath(b, k) + "/move"
+	gone := o.addColumn(b, "Soon gone", "todo")
+	o.must(http.MethodDelete, columnPath(b, gone), nil, http.StatusNoContent)
+
+	// A move older than the card's last one changes nothing, and doesn't fail.
+	o.must(http.MethodPost, path, map[string]any{"column_id": b.Columns[2].ID, "index": 0, "edited_at": stamp(t0.Add(2 * time.Minute))}, http.StatusOK)
+	rec := o.do(http.MethodPost, path, map[string]any{"column_id": gone.ID, "index": 0, "edited_at": stamp(t0.Add(time.Minute))})
+	if got := decode[offlineCard](t, rec); rec.Code != http.StatusOK || got.ColumnID != b.Columns[2].ID || got.ColumnGone {
+		t.Errorf("older move to a gone column: status = %d, body %s; want 200 with the card left in Done", rec.Code, rec.Body)
+	}
+
+	rec = o.do(http.MethodPost, path, map[string]any{"column_id": gone.ID, "index": 0, "edited_at": stamp(t0.Add(3 * time.Minute))})
+	if got := decode[offlineCard](t, rec); rec.Code != http.StatusOK || got.ColumnID != b.Columns[0].ID || got.Status != "todo" || !got.ColumnGone {
+		t.Errorf("move to a gone column: status = %d, body %s; want 200 in the first column, saying its column is gone", rec.Code, rec.Body)
+	}
+	if got := decode[offlineCard](t, o.do(http.MethodPost, path, map[string]any{"column_id": b.Columns[1].ID, "index": 0, "edited_at": stamp(t0.Add(4 * time.Minute))})); got.ColumnGone || got.ColumnID != b.Columns[1].ID {
+		t.Errorf("card = %+v, want column_gone only when it was", got)
+	}
+
+	// Without edited_at it is a wrong column, as before; so is a column on
+	// another of the owner's boards.
+	if rec := o.do(http.MethodPost, path, map[string]any{"column_id": gone.ID, "index": 0}); rec.Code != http.StatusBadRequest {
+		t.Errorf("move without edited_at to a gone column: status = %d, want 400", rec.Code)
+	}
+	elsewhere := o.create("Elsewhere")
+	if rec := o.do(http.MethodPost, path, map[string]any{"column_id": elsewhere.Columns[0].ID, "index": 0, "edited_at": stamp(time.Now())}); rec.Code != http.StatusBadRequest {
+		t.Errorf("move to another board's column: status = %d, want 400", rec.Code)
+	}
+
+	o.must(http.MethodDelete, "/api/coreban/boards/"+b.ID, nil, http.StatusNoContent)
+	if rec := o.do(http.MethodPost, path, map[string]any{"column_id": gone.ID, "index": 0, "edited_at": stamp(time.Now())}); rec.Code != http.StatusNotFound {
+		t.Errorf("move on a deleted board: status = %d, want 404", rec.Code)
+	}
+}

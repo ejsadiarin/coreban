@@ -261,7 +261,9 @@ func (h *Handler) moveCard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, err := h.Store.MoveCard(r.Context(), owner, boardID, cardID, req.ColumnID, req.Index, at)
+	// Only a move from the web's queue (with its edit time) can have
+	// waited while its column was deleted.
+	c, err := h.Store.MoveCard(r.Context(), owner, boardID, cardID, req.ColumnID, req.Index, at, req.EditedAt != nil)
 	if !respondCardError(w, err, "failed to move card") {
 		respondZoned(h, w, r, owner, http.StatusOK, c)
 	}

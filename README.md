@@ -193,7 +193,10 @@ migrates at start.
   A card moved before it was archived still moves when the move arrives
   later. A card created with an `id` for a column the owner no longer
   holds (deleted while the card waited) lands in the board's first column with
-  `"column_gone": true`; one for a board that is gone is 404.
+  `"column_gone": true`; one for a board that is gone is 404. A move with
+  `edited_at` to such a column lands the same way, unless it loses to a
+  later move (then nothing changes); a column on another of the owner's
+  boards stays 400.
 - Labels take `id` and `edited_at` the same way, and keep an edit time
   for their name. A card's labels are one field of the card: applying or
   removing a label takes an optional `{"edited_at": …}` body and applies

@@ -122,8 +122,8 @@ func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID
 	return c, err == nil, err
 }
 
-// firstColumnIfGone is where a new card goes whose column isn't on its
-// board: the board's first column when the owner holds the column on no
+// firstColumnIfGone is where a new or moved card goes whose column isn't
+// on its board: the board's first column when the owner holds the column on no
 // board (gone reports this), or ErrColumnNotFound when it is on another of
 // theirs.
 func firstColumnIfGone(ctx context.Context, q *dbgen.Queries, owner, boardID, column uuid.UUID) (uuid.UUID, bool, error) {
@@ -265,15 +265,26 @@ func text(s *string) pgtype.Text {
 // (ErrCardArchived), unless the move was made before it was archived. Only
 // the moved card is rewritten, unless repeated inserts have exhausted the
 // gap between its new neighbours, in which case that column is renumbered
-// first.
-func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UUID, index int, at time.Time) (Card, error) {
+// first. For a move that carried its edit time (queued), a column the
+// owner holds on no board, which may have been deleted while the move
+// waited to be sent, puts the card in the board's first column instead
+// (ColumnGone); otherwise, and for a column on another of the owner's
+// boards, a column not on the board is ErrColumnNotFound.
+func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UUID, index int, at time.Time, queued bool) (Card, error) {
 	var c Card
+	gone, moved := false, false
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		// Column before card, the same order CreateCard takes: a move that
 		// renumbers the column then never waits on a card row held by a
 		// move that is itself waiting for this column.
-		if err := lockColumn(ctx, q, owner, boardID, column); err != nil {
+		err := lockColumn(ctx, q, owner, boardID, column)
+		if errors.Is(err, ErrColumnNotFound) && column != uuid.Nil && queued {
+			if column, gone, err = firstColumnIfGone(ctx, q, owner, boardID, column); err == nil {
+				err = lockColumn(ctx, q, owner, boardID, column)
+			}
+		}
+		if err != nil {
 			return err
 		}
 		locked, err := q.LockOwnedCard(ctx, dbgen.LockOwnedCardParams{ID: id, BoardID: boardID, OwnerID: owner})
@@ -295,10 +306,13 @@ func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UU
 			if err := placeCard(ctx, q, id, column, index, times); err != nil {
 				return err
 			}
+			moved = true
 		}
 		c, err = readCard(ctx, q, owner, boardID, id)
 		return err
 	})
+	// A move that lost left the card where it was, wherever that is.
+	c.ColumnGone = gone && moved
 	return c, err
 }
 

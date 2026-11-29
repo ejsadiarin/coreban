@@ -81,8 +81,8 @@ type Card struct {
 	ArchivedAt *time.Time `json:"archived_at"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
-	// ColumnGone is set on a card just created for a column that is gone:
-	// it went to the board's first column instead (ADR-0007).
+	// ColumnGone is set on a card just created for, or moved to, a column
+	// that is gone: it went to the board's first column instead (ADR-0007).
 	ColumnGone bool `json:"column_gone,omitempty"`
 }
 
