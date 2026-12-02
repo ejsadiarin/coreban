@@ -13,8 +13,36 @@ _Avoid_: account, member, principal
 ### Kanban
 
 **Board**:
-An owner's named collection of columns, private to that owner.
+An owner's named, ongoing body of work with its own columns and labels, private to that owner. Run either continuously or week by week (its cadence).
 _Avoid_: project, workspace, list
+
+**Cadence**:
+How a board's work is time-boxed: *continuous*, one kanban of all its cards (the default), or *weekly*, cards planned into weeks with the rest in the backlog.
+_Avoid_: mode, methodology, template
+
+**Week**:
+On a weekly board, one Monday-to-Sunday span in the owner's timezone, named by its Monday. A card planned into it shows on that week's kanban, under the board's own columns.
+_Avoid_: sprint, iteration, cycle
+
+**Backlog**:
+A weekly board's cards that are not planned into any week.
+_Avoid_: inbox, icebox, unplanned list
+
+**Plan**:
+To put a card into a week: the current week or a future one, never a past one. A card remembers every week it was planned into.
+_Avoid_: schedule, assign, commit
+
+**Carry-over**:
+What happens to a card still not completed or archived when its week ends: it moves into the next week by itself and counts as slipped in the week it left.
+_Avoid_: rollover, spillover, move
+
+**Week goal**:
+An optional line of what a board's week is for, set at its start.
+_Avoid_: sprint goal, objective
+
+**Week review**:
+A finished week of one board as it stands: its goal, the cards completed, slipped or archived in it, and the owner's optional retro note.
+_Avoid_: retrospective, report, summary
 
 **Status**:
 Where a card stands in its lifecycle: one of a fixed set, Todo, In progress, or Done, shared by every board.
