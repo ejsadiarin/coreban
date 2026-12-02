@@ -153,7 +153,7 @@ func (q *Queries) FirstColumn(ctx context.Context, boardID uuid.UUID) (uuid.UUID
 }
 
 const getBoard = `-- name: GetBoard :one
-SELECT name, created_at, updated_at
+SELECT name, cadence, created_at, updated_at
 FROM boards
 WHERE id = $1 AND owner_id = $2
 `
@@ -165,6 +165,7 @@ type GetBoardParams struct {
 
 type GetBoardRow struct {
 	Name      string             `json:"name"`
+	Cadence   string             `json:"cadence"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
@@ -172,7 +173,12 @@ type GetBoardRow struct {
 func (q *Queries) GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow, error) {
 	row := q.db.QueryRow(ctx, getBoard, arg.ID, arg.OwnerID)
 	var i GetBoardRow
-	err := row.Scan(&i.Name, &i.CreatedAt, &i.UpdatedAt)
+	err := row.Scan(
+		&i.Name,
+		&i.Cadence,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -229,7 +235,7 @@ func (q *Queries) GetOwnedColumn(ctx context.Context, arg GetOwnedColumnParams) 
 }
 
 const listBoards = `-- name: ListBoards :many
-SELECT id, name, created_at, updated_at
+SELECT id, name, cadence, created_at, updated_at
 FROM boards
 WHERE owner_id = $1
 ORDER BY created_at, id
@@ -238,6 +244,7 @@ ORDER BY created_at, id
 type ListBoardsRow struct {
 	ID        uuid.UUID          `json:"id"`
 	Name      string             `json:"name"`
+	Cadence   string             `json:"cadence"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
@@ -254,6 +261,7 @@ func (q *Queries) ListBoards(ctx context.Context, ownerID uuid.UUID) ([]ListBoar
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
+			&i.Cadence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -308,7 +316,7 @@ func (q *Queries) ListColumns(ctx context.Context, boardID uuid.UUID) ([]ListCol
 }
 
 const lockBoardEdits = `-- name: LockBoardEdits :one
-SELECT name, field_edited_at, created_at, updated_at
+SELECT name, cadence, field_edited_at, created_at, updated_at
 FROM boards
 WHERE id = $1 AND owner_id = $2
 FOR UPDATE
@@ -321,6 +329,7 @@ type LockBoardEditsParams struct {
 
 type LockBoardEditsRow struct {
 	Name          string             `json:"name"`
+	Cadence       string             `json:"cadence"`
 	FieldEditedAt []byte             `json:"field_edited_at"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
@@ -332,6 +341,7 @@ func (q *Queries) LockBoardEdits(ctx context.Context, arg LockBoardEditsParams) 
 	var i LockBoardEditsRow
 	err := row.Scan(
 		&i.Name,
+		&i.Cadence,
 		&i.FieldEditedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -368,6 +378,33 @@ func (q *Queries) NextColumnPosition(ctx context.Context, boardID uuid.UUID) (fl
 	var column_1 float64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const planCardsNeverPlanned = `-- name: PlanCardsNeverPlanned :exec
+UPDATE cards k
+SET week = $1::date,
+    weeks = array_append(k.weeks, $1::date),
+    field_edited_at = k.field_edited_at || jsonb_build_object('week', $2::timestamptz),
+    updated_at = now()
+FROM columns c
+WHERE k.board_id = $3 AND c.id = k.column_id
+  AND k.archived_at IS NULL AND c.status <> 'done'
+  AND NOT k.field_edited_at ? 'week'
+`
+
+type PlanCardsNeverPlannedParams struct {
+	Week    pgtype.Date        `json:"week"`
+	At      pgtype.Timestamptz `json:"at"`
+	BoardID uuid.UUID          `json:"board_id"`
+}
+
+// Switching a board to weekly (ADR-0008): every card on it that isn't
+// archived or completed, and has never been planned or sent to the
+// Backlog (no "week" edit time), goes into the given week. Its "week" edit
+// time is the cadence edit's: that edit is what planned it.
+func (q *Queries) PlanCardsNeverPlanned(ctx context.Context, arg PlanCardsNeverPlannedParams) error {
+	_, err := q.db.Exec(ctx, planCardsNeverPlanned, arg.Week, arg.At, arg.BoardID)
+	return err
 }
 
 const renameBoard = `-- name: RenameBoard :one
@@ -424,6 +461,38 @@ type RenumberColumnsParams struct {
 func (q *Queries) RenumberColumns(ctx context.Context, arg RenumberColumnsParams) error {
 	_, err := q.db.Exec(ctx, renumberColumns, arg.BoardID, arg.ID)
 	return err
+}
+
+const setBoardCadence = `-- name: SetBoardCadence :one
+UPDATE boards
+SET cadence = $3, field_edited_at = $4, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING created_at, updated_at
+`
+
+type SetBoardCadenceParams struct {
+	ID            uuid.UUID `json:"id"`
+	OwnerID       uuid.UUID `json:"owner_id"`
+	Cadence       string    `json:"cadence"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
+}
+
+type SetBoardCadenceRow struct {
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// The caller has merged the edit by field_edited_at under LockBoardEdits.
+func (q *Queries) SetBoardCadence(ctx context.Context, arg SetBoardCadenceParams) (SetBoardCadenceRow, error) {
+	row := q.db.QueryRow(ctx, setBoardCadence,
+		arg.ID,
+		arg.OwnerID,
+		arg.Cadence,
+		arg.FieldEditedAt,
+	)
+	var i SetBoardCadenceRow
+	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
+	return i, err
 }
 
 const setColumnPosition = `-- name: SetColumnPosition :exec

@@ -39,12 +39,23 @@ func respondZoned[T zoned[T]](h *Handler, w http.ResponseWriter, r *http.Request
 	helper.RespondJSON(w, status, v.inZone(loc))
 }
 
+// currentWeek is the week holding now in the owner's timezone, and that
+// zone. It writes 500 when the zone can't be read.
+func (h *Handler) currentWeek(w http.ResponseWriter, r *http.Request, owner uuid.UUID) (time.Time, *time.Location, bool) {
+	loc, err := h.Settings.Zone(r.Context(), owner)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your timezone")
+		return time.Time{}, nil, false
+	}
+	return weekOf(time.Now(), loc), loc, true
+}
+
 // Mount registers the boards routes on r.
 func (h *Handler) Mount(r chi.Router) {
 	r.Get("/", h.list)
 	r.Post("/", h.create)
 	r.Get("/{id}", h.get)
-	r.Patch("/{id}", h.rename)
+	r.Patch("/{id}", h.edit)
 	r.Delete("/{id}", h.remove)
 	r.Route("/{id}/cards", h.mountCards)
 	r.Route("/{id}/columns", h.mountColumns)
@@ -194,7 +205,11 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	b, created, err := h.Store.Create(r.Context(), owner, n, req.Name, columnIDs)
+	week, _, ok := h.currentWeek(w, r, owner)
+	if !ok {
+		return
+	}
+	b, created, err := h.Store.Create(r.Context(), owner, n, req.Name, columnIDs, week)
 	if !respondStoreError(w, err, "failed to create board") {
 		respondZoned(h, w, r, owner, createdStatus(created), b)
 	}
@@ -209,13 +224,31 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	b, err := h.Store.Get(r.Context(), owner, id)
+	week, _, ok := h.currentWeek(w, r, owner)
+	if !ok {
+		return
+	}
+	if raw := r.URL.Query().Get("week"); raw != "" {
+		var err error
+		if week, err = parseWeek(raw); err != nil {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	b, err := h.Store.Get(r.Context(), owner, id, week)
 	if !respondStoreError(w, err, "failed to fetch board") {
 		respondZoned(h, w, r, owner, http.StatusOK, b)
 	}
 }
 
-func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
+// editBoardRequest is a partial edit: absent fields are left unchanged.
+type editBoardRequest struct {
+	offlineWrite
+	Name    *string  `json:"name"`
+	Cadence *Cadence `json:"cadence"`
+}
+
+func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	owner, ok := helper.GetUserID(w, r)
 	if !ok {
 		return
@@ -224,17 +257,37 @@ func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	req, ok := decodeName(w, r)
-	if !ok {
+	var req editBoardRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if req.Name == nil && req.Cadence == nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "name or cadence is required")
+		return
+	}
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if name == "" {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "name is required")
+			return
+		}
+		req.Name = &name
+	}
+	if req.Cadence != nil && !req.Cadence.Valid() {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "cadence must be continuous or weekly")
 		return
 	}
 	at, ok := req.editedAt(w)
 	if !ok {
 		return
 	}
-	b, err := h.Store.Rename(r.Context(), owner, id, req.Name, at)
-	if !respondStoreError(w, err, "failed to rename board") {
-		helper.RespondJSON(w, http.StatusOK, b)
+	week, _, ok := h.currentWeek(w, r, owner)
+	if !ok {
+		return
+	}
+	b, err := h.Store.Edit(r.Context(), owner, id, BoardEdit{Name: req.Name, Cadence: req.Cadence}, at, week)
+	if !respondStoreError(w, err, "failed to edit board") {
+		respondZoned(h, w, r, owner, http.StatusOK, b)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,6 +46,13 @@ func cardFromRow(r dbgen.GetCardRow) Card {
 		at := r.ArchivedAt.Time
 		c.ArchivedAt = &at
 	}
+	if Cadence(r.Cadence) == CadenceWeekly {
+		c.Week = Plan{set: true, Week: dateOrNil(r.Week)}
+		c.Weeks = make([]string, 0, len(r.Weeks))
+		for _, w := range weeksFromPG(r.Weeks) {
+			c.Weeks = append(c.Weeks, formatWeek(w))
+		}
+	}
 	return c
 }
 
@@ -70,8 +78,11 @@ func lockColumn(ctx context.Context, q *dbgen.Queries, owner, boardID, column uu
 // column instead (ColumnGone); otherwise, and for a column on another of the owner's
 // boards, a column not on the board is ErrColumnNotFound. A card the owner already holds
 // under a web-picked id comes back as it is (created false); one another
-// owner holds is offline.ErrIDTaken.
-func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target) (c Card, created bool, err error) {
+// owner holds is offline.ErrIDTaken. On a weekly board the card goes into
+// plan's week, or current (the current week) when plan isn't given; a
+// week on a continuous board is ErrNotWeekly, one already ended
+// ErrPastWeek.
+func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target, plan PlanChoice, current time.Time) (c Card, created bool, err error) {
 	if n.IDGiven {
 		if c, err = s.ownedCard(ctx, owner, n.ID); !errors.Is(err, ErrCardNotFound) {
 			return c, false, err
@@ -94,10 +105,18 @@ func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID
 		if err != nil {
 			return err
 		}
+		week, weekly, err := createPlan(ctx, q, owner, boardID, plan, current)
+		if err != nil {
+			return err
+		}
 		times := offline.EditTimes{}
 		times.Set(n.EditedAt, fieldTitle, fieldPlace)
+		if weekly {
+			times.Set(n.EditedAt, fieldWeek)
+		}
 		k, err := q.CreateCard(ctx, dbgen.CreateCardParams{
 			ID: n.ID, BoardID: boardID, ColumnID: column, Title: title, FieldEditedAt: times.JSON(),
+			Week: pgWeek(week), Weeks: pgWeeks(replan(nil, nil, week, current)),
 		})
 		switch {
 		case err != nil:
@@ -187,12 +206,16 @@ type CardEdit struct {
 	// Archived archives (true) or restores (false) the card. A restored
 	// card goes to the bottom of its column.
 	Archived *bool
+	// Plan, when given, plans the card into a week or the Backlog.
+	Plan PlanChoice
 }
 
-// EditCard changes a card's title, markdown description, due, or whether
-// it is archived. Each field changes only when at is no older than its
-// last edit (ADR-0007).
-func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e CardEdit, at time.Time) (Card, error) {
+// EditCard changes a card's title, markdown description, due, whether it
+// is archived, or its week. Each field changes only when at is no older
+// than its last edit (ADR-0007). current is the current week: a card is
+// planned into it or a later one (else ErrPastWeek), never out of a week
+// before it (ErrWeekEnded), and only on a weekly board (ErrNotWeekly).
+func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e CardEdit, at, current time.Time) (Card, error) {
 	var c Card
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
@@ -228,6 +251,10 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 				}
 			}
 		}
+		week, replanned, err := planEdit(locked, e.Plan, times, at, current)
+		if err != nil {
+			return err
+		}
 		archive := e.Archived != nil && times.Apply(fieldArchived, at)
 		if archive && *e.Archived && !locked.ArchivedAt.Valid {
 			times[offline.ArchivedSince] = at
@@ -235,6 +262,15 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 		p.FieldEditedAt = times.JSON()
 		if _, err := q.UpdateCard(ctx, p); err != nil {
 			return err
+		}
+		if replanned {
+			err := q.SetCardWeek(ctx, dbgen.SetCardWeekParams{
+				ID: id, Week: pgWeek(week), FieldEditedAt: p.FieldEditedAt,
+				Weeks: pgWeeks(replan(weeksFromPG(locked.Weeks), dateOrNil(locked.Week), week, current)),
+			})
+			if err != nil {
+				return fmt.Errorf("plan card: %w", err)
+			}
 		}
 		switch {
 		case !archive:
@@ -250,6 +286,68 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 		return err
 	})
 	return c, err
+}
+
+// createPlan is the week a new card on the board goes into (nil: the
+// Backlog, or none on a continuous board), and whether the board is weekly.
+func createPlan(ctx context.Context, q *dbgen.Queries, owner, boardID uuid.UUID, plan PlanChoice, current time.Time) (*time.Time, bool, error) {
+	board, err := q.GetBoard(ctx, dbgen.GetBoardParams{ID: boardID, OwnerID: owner})
+	if err != nil {
+		return nil, false, notFound(err)
+	}
+	weekly := Cadence(board.Cadence) == CadenceWeekly
+	if !plan.Given {
+		if weekly {
+			return &current, true, nil
+		}
+		return nil, false, nil
+	}
+	week, err := plan.resolve(Cadence(board.Cadence), current)
+	return week, err == nil, err
+}
+
+// planEdit checks a card edit's plan against the locked card and, when it
+// wins by edit time and changes the card's week, records the edit time and
+// reports the week it goes into (nil: the Backlog). A plan that loses by
+// edit time is left out quietly, as any other field is (ADR-0007).
+func planEdit(locked dbgen.LockOwnedCardRow, plan PlanChoice, times offline.EditTimes, at, current time.Time) (*time.Time, bool, error) {
+	if !plan.Given || !times.Wins(fieldWeek, at) {
+		return nil, false, nil
+	}
+	to, err := plan.resolve(Cadence(locked.Cadence), current)
+	if err != nil {
+		return nil, false, err
+	}
+	from := dateOrNil(locked.Week)
+	if sameWeek(from, to) {
+		return nil, false, nil
+	}
+	if from != nil && from.Before(current) {
+		return nil, false, ErrWeekEnded
+	}
+	if times.MadeWhileArchived(locked.ArchivedAt.Valid, at) {
+		return nil, false, ErrCardArchived
+	}
+	times.Apply(fieldWeek, at)
+	return to, true, nil
+}
+
+// dateOrNil is a nullable DATE column as a date, nil for NULL.
+func dateOrNil(d pgtype.Date) *time.Time {
+	if !d.Valid {
+		return nil
+	}
+	t := d.Time
+	return &t
+}
+
+// sameWeek reports whether two plans name the same week, or both the
+// Backlog.
+func sameWeek(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }
 
 func text(s *string) pgtype.Text {
@@ -350,11 +448,17 @@ func placeCard(ctx context.Context, q *dbgen.Queries, id, column uuid.UUID, inde
 }
 
 // ListCards returns the board's cards in priority order, or its archived
-// cards (most recently archived first) when archived is true.
-func (s *Store) ListCards(ctx context.Context, owner, boardID uuid.UUID, archived bool) ([]Card, error) {
+// cards (most recently archived first) when archived is true. backlog
+// keeps only a weekly board's cards in its Backlog (ErrNotWeekly on a
+// continuous board).
+func (s *Store) ListCards(ctx context.Context, owner, boardID uuid.UUID, archived, backlog bool) ([]Card, error) {
 	q := s.queries()
-	if err := ownedBoard(ctx, q, owner, boardID); err != nil {
-		return nil, err
+	board, err := q.GetBoard(ctx, dbgen.GetBoardParams{ID: boardID, OwnerID: owner})
+	if err != nil {
+		return nil, notFound(err)
+	}
+	if backlog && Cadence(board.Cadence) != CadenceWeekly {
+		return nil, ErrNotWeekly
 	}
 	var cards []Card
 	if archived {
@@ -369,6 +473,9 @@ func (s *Store) ListCards(ctx context.Context, owner, boardID uuid.UUID, archive
 			return nil, err
 		}
 		cards = boardCards(rows)
+	}
+	if backlog {
+		cards = slices.DeleteFunc(cards, func(k Card) bool { return k.Week.Week != nil })
 	}
 	return cards, attachLabels(ctx, q, boardID, cards)
 }

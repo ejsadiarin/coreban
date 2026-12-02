@@ -62,6 +62,15 @@ migrates at start.
   move takes the midpoint between its new neighbours, like a card's, and
   equal positions order by id (ADR-0007).
 
+**Weekly boards** (ADR-0008)
+- A board's **cadence** is continuous (one kanban, the default) or weekly.
+- On a weekly board each card is in the **Backlog** or planned into one
+  **week** (Monday to Sunday in the owner's timezone, named by its Monday),
+  this week or a later one. The board shows one week at a time, under its
+  own columns, and a card remembers every week it was planned into.
+- Switching to weekly plans every unfinished card never planned into this
+  week; switching back keeps the plans but hides them.
+
 **Cards**
 - A title and a markdown description, in a column; drag between and within
   columns (position is priority — no separate priority field).

@@ -11,19 +11,19 @@ ON CONFLICT (id) DO NOTHING
 RETURNING created_at, updated_at;
 
 -- name: ListBoards :many
-SELECT id, name, created_at, updated_at
+SELECT id, name, cadence, created_at, updated_at
 FROM boards
 WHERE owner_id = $1
 ORDER BY created_at, id;
 
 -- name: GetBoard :one
-SELECT name, created_at, updated_at
+SELECT name, cadence, created_at, updated_at
 FROM boards
 WHERE id = $1 AND owner_id = $2;
 
 -- name: LockBoardEdits :one
 -- The board as an edit merges into it, held for the transaction.
-SELECT name, field_edited_at, created_at, updated_at
+SELECT name, cadence, field_edited_at, created_at, updated_at
 FROM boards
 WHERE id = $1 AND owner_id = $2
 FOR UPDATE;
@@ -34,6 +34,28 @@ UPDATE boards
 SET name = $3, field_edited_at = $4, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING created_at, updated_at;
+
+-- name: SetBoardCadence :one
+-- The caller has merged the edit by field_edited_at under LockBoardEdits.
+UPDATE boards
+SET cadence = $3, field_edited_at = $4, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING created_at, updated_at;
+
+-- name: PlanCardsNeverPlanned :exec
+-- Switching a board to weekly (ADR-0008): every card on it that isn't
+-- archived or completed, and has never been planned or sent to the
+-- Backlog (no "week" edit time), goes into the given week. Its "week" edit
+-- time is the cadence edit's: that edit is what planned it.
+UPDATE cards k
+SET week = sqlc.arg(week)::date,
+    weeks = array_append(k.weeks, sqlc.arg(week)::date),
+    field_edited_at = k.field_edited_at || jsonb_build_object('week', sqlc.arg(at)::timestamptz),
+    updated_at = now()
+FROM columns c
+WHERE k.board_id = sqlc.arg(board_id) AND c.id = k.column_id
+  AND k.archived_at IS NULL AND c.status <> 'done'
+  AND NOT k.field_edited_at ? 'week';
 
 -- name: DeleteBoard :execrows
 DELETE FROM boards

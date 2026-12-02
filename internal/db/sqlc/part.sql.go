@@ -80,7 +80,7 @@ func (q *Queries) PartAttachments(ctx context.Context, ownerID uuid.UUID) ([]Att
 
 const partBoards = `-- name: PartBoards :many
 
-SELECT id, owner_id, name, created_at, updated_at, field_edited_at FROM boards WHERE owner_id = $1 ORDER BY created_at, id
+SELECT id, owner_id, name, created_at, updated_at, field_edited_at, cadence FROM boards WHERE owner_id = $1 ORDER BY created_at, id
 `
 
 // The kanban part of an export (coregateway ADR-0008). Import keeps each
@@ -103,6 +103,7 @@ func (q *Queries) PartBoards(ctx context.Context, ownerID uuid.UUID) ([]Board, e
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FieldEditedAt,
+			&i.Cadence,
 		); err != nil {
 			return nil, err
 		}
@@ -141,7 +142,7 @@ func (q *Queries) PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]Card
 }
 
 const partCards = `-- name: PartCards :many
-SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at FROM cards k JOIN boards b ON b.id = k.board_id
+SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at, k.week, k.weeks FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE b.owner_id = $1 ORDER BY k.board_id, k.column_id, k.position, k.id
 `
 
@@ -167,6 +168,8 @@ func (q *Queries) PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, err
 			&i.DueAt,
 			&i.ArchivedAt,
 			&i.FieldEditedAt,
+			&i.Week,
+			&i.Weeks,
 		); err != nil {
 			return nil, err
 		}

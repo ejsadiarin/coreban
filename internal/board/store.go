@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
@@ -28,15 +29,17 @@ func (s *Store) queries() *dbgen.Queries { return dbgen.New(s.Pool) }
 // (created false); one another owner holds is offline.ErrIDTaken. When
 // columnIDs is given (one per default column), the columns take those ids
 // so cards made offline can name them before the board syncs (coreban#43).
-func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string, columnIDs []uuid.UUID) (b Board, created bool, err error) {
+// week is the current week, which a resend of a board since made weekly
+// shows.
+func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string, columnIDs []uuid.UUID, week time.Time) (b Board, created bool, err error) {
 	if n.IDGiven {
-		if b, err = s.Get(ctx, owner, n.ID); !errors.Is(err, ErrNotFound) {
+		if b, err = s.Get(ctx, owner, n.ID, week); !errors.Is(err, ErrNotFound) {
 			return b, false, err
 		}
 	}
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		b = Board{ID: n.ID, Name: name}
+		b = Board{ID: n.ID, Name: name, Cadence: CadenceContinuous}
 		times := offline.EditTimes{}
 		times.Set(n.EditedAt, fieldName)
 		row, err := q.CreateBoard(ctx, dbgen.CreateBoardParams{ID: b.ID, OwnerID: owner, Name: name, FieldEditedAt: times.JSON()})
@@ -71,7 +74,7 @@ func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string,
 	})
 	if errors.Is(err, errIDTaken) {
 		// A resend that raced the first send, or another owner's id.
-		if b, err = s.Get(ctx, owner, n.ID); errors.Is(err, ErrNotFound) {
+		if b, err = s.Get(ctx, owner, n.ID, week); errors.Is(err, ErrNotFound) {
 			err = offline.ErrIDTaken
 		}
 		return b, false, err
@@ -87,15 +90,16 @@ func (s *Store) List(ctx context.Context, owner uuid.UUID) ([]Board, error) {
 	}
 	boards := make([]Board, 0, len(rows))
 	for _, r := range rows {
-		boards = append(boards, Board{ID: r.ID, Name: r.Name, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time})
+		boards = append(boards, Board{ID: r.ID, Name: r.Name, Cadence: Cadence(r.Cadence), CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time})
 	}
 	return boards, nil
 }
 
 // Get returns one of the owner's boards with its columns in board order and
 // each column's cards in priority order, read from one snapshot so a
-// concurrent change can't split them.
-func (s *Store) Get(ctx context.Context, owner, id uuid.UUID) (Board, error) {
+// concurrent change can't split them. A weekly board's columns hold only
+// the cards planned into week.
+func (s *Store) Get(ctx context.Context, owner, id uuid.UUID, week time.Time) (Board, error) {
 	var b Board
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
 		func(tx pgx.Tx) error {
@@ -104,7 +108,11 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID) (Board, error) {
 			if err != nil {
 				return notFound(err)
 			}
-			b = Board{ID: id, Name: row.Name, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time}
+			b = Board{ID: id, Name: row.Name, Cadence: Cadence(row.Cadence), CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time}
+			if b.Cadence == CadenceWeekly {
+				w := formatWeek(week)
+				b.Week = &w
+			}
 			cols, err := q.ListColumns(ctx, id)
 			if err != nil {
 				return err
@@ -119,6 +127,9 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID) (Board, error) {
 			}
 			byColumn := map[uuid.UUID][]Card{}
 			for _, k := range all {
+				if b.Week != nil && !k.Week.in(week) {
+					continue
+				}
 				byColumn[k.ColumnID] = append(byColumn[k.ColumnID], k)
 			}
 			b.Columns = make([]Column, 0, len(cols))
@@ -136,29 +147,52 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID) (Board, error) {
 	return b, err
 }
 
-// Rename changes the name of one of the owner's boards, unless the name
-// was last changed after at (ADR-0007): then the board comes back as it is.
-func (s *Store) Rename(ctx context.Context, owner, id uuid.UUID, name string, at time.Time) (Board, error) {
-	var b Board
+// BoardEdit is a partial edit of a board: nil fields are left as they are.
+type BoardEdit struct {
+	Name    *string
+	Cadence *Cadence
+}
+
+// Edit changes a board's name or cadence, each unless it was last changed
+// after at (ADR-0007). Switching a board to weekly plans into week (the
+// current one) every card on it that isn't archived or completed and has
+// never been planned, so the board looks the same (ADR-0008); switching
+// back keeps every plan. The board comes back showing week.
+func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e BoardEdit, at, week time.Time) (Board, error) {
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		cur, err := q.LockBoardEdits(ctx, dbgen.LockBoardEditsParams{ID: id, OwnerID: owner})
 		if err != nil {
 			return notFound(err)
 		}
-		b = Board{ID: id, Name: cur.Name, CreatedAt: cur.CreatedAt.Time, UpdatedAt: cur.UpdatedAt.Time}
 		times, err := offline.ParseEditTimes(cur.FieldEditedAt)
-		if err != nil || !times.Apply(fieldName, at) {
-			return err
-		}
-		row, err := q.RenameBoard(ctx, dbgen.RenameBoardParams{ID: id, OwnerID: owner, Name: name, FieldEditedAt: times.JSON()})
 		if err != nil {
 			return err
 		}
-		b.Name, b.UpdatedAt = name, row.UpdatedAt.Time
+		if e.Name != nil && times.Apply(fieldName, at) {
+			if _, err := q.RenameBoard(ctx, dbgen.RenameBoardParams{ID: id, OwnerID: owner, Name: *e.Name, FieldEditedAt: times.JSON()}); err != nil {
+				return err
+			}
+		}
+		if e.Cadence == nil || !times.Apply(fieldCadence, at) {
+			return nil
+		}
+		if _, err := q.SetBoardCadence(ctx, dbgen.SetBoardCadenceParams{
+			ID: id, OwnerID: owner, Cadence: string(*e.Cadence), FieldEditedAt: times.JSON(),
+		}); err != nil {
+			return err
+		}
+		if *e.Cadence == CadenceWeekly && Cadence(cur.Cadence) != CadenceWeekly {
+			return q.PlanCardsNeverPlanned(ctx, dbgen.PlanCardsNeverPlannedParams{
+				BoardID: id, Week: pgWeek(&week), At: pgtype.Timestamptz{Time: at, Valid: true},
+			})
+		}
 		return nil
 	})
-	return b, err
+	if err != nil {
+		return Board{}, err
+	}
+	return s.Get(ctx, owner, id, week)
 }
 
 // Delete removes one of the owner's boards and everything on it.

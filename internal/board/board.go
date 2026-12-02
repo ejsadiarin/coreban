@@ -53,10 +53,16 @@ type Label struct {
 	Name string    `json:"name"`
 }
 
-// Board is an owner's named collection of columns, private to that owner.
+// Board is an owner's named, ongoing body of work with its own columns,
+// private to that owner.
 type Board struct {
-	ID        uuid.UUID `json:"id"`
-	Name      string    `json:"name"`
+	ID      uuid.UUID `json:"id"`
+	Name    string    `json:"name"`
+	Cadence Cadence   `json:"cadence"`
+	// Week is the week a weekly board's columns show, by its Monday: only
+	// that week's cards are in them (ADR-0008). Unset on a continuous board
+	// and in list responses.
+	Week      *string   `json:"week,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	// Columns are in board order. Omitted from list responses.
@@ -81,6 +87,12 @@ type Card struct {
 	ArchivedAt *time.Time `json:"archived_at"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+	// Week is where the card stands on a weekly board: a week's Monday, or
+	// null in the Backlog. Left out on a continuous board (ADR-0008).
+	Week Plan `json:"week,omitzero"`
+	// Weeks is every week the card has been planned into, oldest first,
+	// on a weekly board.
+	Weeks []string `json:"weeks,omitzero"`
 	// ColumnGone is set on a card just created for, or moved to, a column
 	// that is gone: it went to the board's first column instead (ADR-0007).
 	ColumnGone bool `json:"column_gone,omitempty"`

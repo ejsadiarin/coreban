@@ -29,7 +29,7 @@ A weekly board's cards that are not planned into any week.
 _Avoid_: inbox, icebox, unplanned list
 
 **Plan**:
-To put a card into a week: the current week or a future one, never a past one. A card remembers every week it was planned into.
+To put a card into a week: the current week or a future one, never a past one. A card remembers every week it was planned into, except one it left before that week ended: a change of plan, not a slip. A plan sent late from the Outbox for a week that has since ended lands in the current week.
 _Avoid_: schedule, assign, commit
 
 **Carry-over**:

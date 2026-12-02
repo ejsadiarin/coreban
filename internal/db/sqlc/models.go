@@ -40,6 +40,7 @@ type Board struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 	FieldEditedAt []byte             `json:"field_edited_at"`
+	Cadence       string             `json:"cadence"`
 }
 
 type Card struct {
@@ -55,6 +56,8 @@ type Card struct {
 	DueAt         pgtype.Timestamptz `json:"due_at"`
 	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
 	FieldEditedAt []byte             `json:"field_edited_at"`
+	Week          pgtype.Date        `json:"week"`
+	Weeks         []pgtype.Date      `json:"weeks"`
 }
 
 type CardLabel struct {

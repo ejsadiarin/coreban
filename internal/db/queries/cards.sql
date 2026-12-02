@@ -13,13 +13,15 @@ FOR UPDATE OF c;
 
 -- name: CreateCard :execrows
 -- An id already taken inserts nothing (0 rows).
-INSERT INTO cards (id, board_id, column_id, title, position, field_edited_at)
+-- week is NULL (the Backlog, or a continuous board's card) or a Monday.
+INSERT INTO cards (id, board_id, column_id, title, position, field_edited_at, week, weeks)
 VALUES ($1, $2, $3, $4,
-        COALESCE((SELECT max(position) FROM cards WHERE column_id = $3), 0) + 1, $5)
+        COALESCE((SELECT max(position) FROM cards WHERE column_id = $3), 0) + 1, $5,
+        sqlc.narg(week)::date, sqlc.arg(weeks)::date[])
 ON CONFLICT (id) DO NOTHING;
 
 -- name: GetCard :one
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -27,17 +29,19 @@ WHERE k.id = $1 AND k.board_id = $2 AND b.owner_id = $3;
 
 -- name: ListBoardCards :many
 -- The board's cards in priority order; archived cards are left out.
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
 FROM cards k
 JOIN columns c ON c.id = k.column_id
+JOIN boards b ON b.id = k.board_id
 WHERE k.board_id = $1 AND k.archived_at IS NULL
 ORDER BY k.position, k.id;
 
 -- name: ListArchivedCards :many
 -- Most recently archived first.
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
 FROM cards k
 JOIN columns c ON c.id = k.column_id
+JOIN boards b ON b.id = k.board_id
 WHERE k.board_id = $1 AND k.archived_at IS NOT NULL
 ORDER BY k.archived_at DESC, k.id;
 
@@ -55,7 +59,7 @@ WHERE k.id = sqlc.arg(id) AND k.board_id = sqlc.arg(board_id)
   AND b.id = k.board_id AND b.owner_id = sqlc.arg(owner_id);
 
 -- name: LockOwnedCard :one
-SELECT k.id, k.archived_at, k.field_edited_at
+SELECT k.id, k.archived_at, k.field_edited_at, k.week, k.weeks, b.cadence
 FROM cards k
 JOIN boards b ON b.id = k.board_id
 WHERE k.id = $1 AND k.board_id = $2 AND b.owner_id = $3
@@ -86,6 +90,13 @@ WHERE k.id = r.id;
 UPDATE cards
 SET column_id = $2, position = $3, field_edited_at = $4, updated_at = now()
 WHERE id = $1;
+
+-- name: SetCardWeek :exec
+-- Plans the card into week (NULL: the Backlog), with its week history.
+UPDATE cards
+SET week = sqlc.narg(week)::date, weeks = sqlc.arg(weeks)::date[],
+    field_edited_at = sqlc.arg(field_edited_at), updated_at = now()
+WHERE id = sqlc.arg(id);
 
 -- name: ArchiveCard :exec
 UPDATE cards SET archived_at = COALESCE(archived_at, now()), updated_at = now() WHERE id = $1;

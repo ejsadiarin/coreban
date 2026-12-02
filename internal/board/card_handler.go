@@ -39,6 +39,9 @@ type createCardRequest struct {
 	// Note, when set, gives the card a note in the Feed: "new" adds one,
 	// a plain note's id converts that note (ADR-0003).
 	Note *string `json:"note"`
+	// Week, on a weekly board, is the week's Monday the card goes into or
+	// null for the Backlog; absent is the current week (ADR-0008).
+	Week json.RawMessage `json:"week"`
 }
 
 // decodeBody reads a bounded JSON body into v, writing 400 on failure.
@@ -84,11 +87,21 @@ func (h *Handler) createCard(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	plan, err := parsePlan(req.Week)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	n, ok := req.create(w)
 	if !ok {
 		return
 	}
-	c, created, err := h.Store.CreateCard(r.Context(), owner, boardID, req.ColumnID, n, title, link)
+	plan.Queued = n.IDGiven || req.EditedAt != nil
+	current, _, ok := h.currentWeek(w, r, owner)
+	if !ok {
+		return
+	}
+	c, created, err := h.Store.CreateCard(r.Context(), owner, boardID, req.ColumnID, n, title, link, plan, current)
 	if !respondCardError(w, err, "failed to create card") {
 		respondZoned(h, w, r, owner, createdStatus(created), c)
 	}
@@ -121,7 +134,8 @@ func (l cardList) inZone(loc *time.Location) cardList {
 }
 
 // listCards lists the board's cards in priority order, or with
-// ?archived=true its archived cards, most recently archived first.
+// ?archived=true its archived cards, most recently archived first. With
+// ?backlog=true only a weekly board's cards in its Backlog.
 func (h *Handler) listCards(w http.ResponseWriter, r *http.Request) {
 	owner, ok := helper.ResolveTargetUser(w, r)
 	if !ok {
@@ -131,7 +145,12 @@ func (h *Handler) listCards(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cards, err := h.Store.ListCards(r.Context(), owner, boardID, r.URL.Query().Get("archived") == "true")
+	archived, backlog := r.URL.Query().Get("archived") == "true", r.URL.Query().Get("backlog") == "true"
+	if archived && backlog {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "archived and backlog can't be listed together")
+		return
+	}
+	cards, err := h.Store.ListCards(r.Context(), owner, boardID, archived, backlog)
 	if !respondCardError(w, err, "failed to list cards") {
 		respondZoned(h, w, r, owner, http.StatusOK, cardList(cards))
 	}
@@ -160,6 +179,8 @@ type editCardRequest struct {
 	Description *string         `json:"description"`
 	Due         json.RawMessage `json:"due"`
 	Archived    *bool           `json:"archived"`
+	// Week plans the card into a week's Monday, or null for the Backlog.
+	Week json.RawMessage `json:"week"`
 }
 
 type dueRequest struct {
@@ -216,13 +237,18 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	e := CardEdit{Title: req.Title, Description: req.Description, Archived: req.Archived}
+	plan, err := parsePlan(req.Week)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	plan.Queued = req.EditedAt != nil
+	current, loc, ok := h.currentWeek(w, r, owner)
+	if !ok {
+		return
+	}
+	e := CardEdit{Title: req.Title, Description: req.Description, Archived: req.Archived, Plan: plan}
 	if len(req.Due) > 0 {
-		loc, err := h.Settings.Zone(r.Context(), owner)
-		if err != nil {
-			helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your timezone")
-			return
-		}
 		due, err := parseDue(req.Due, loc)
 		if err != nil {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
@@ -230,7 +256,7 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 		}
 		e.SetDue, e.Due = true, due
 	}
-	c, err := h.Store.EditCard(r.Context(), owner, boardID, cardID, e, at)
+	c, err := h.Store.EditCard(r.Context(), owner, boardID, cardID, e, at, current)
 	if !respondCardError(w, err, "failed to edit card") {
 		respondZoned(h, w, r, owner, http.StatusOK, c)
 	}
@@ -294,6 +320,10 @@ func respondCardError(w http.ResponseWriter, err error, msg string) bool {
 		helper.RespondErrorJSON(w, http.StatusConflict, "the card is archived; restore it first")
 	case errors.Is(err, ErrColumnNotFound):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "column_id is not a column on this board")
+	case errors.Is(err, ErrNotWeekly), errors.Is(err, ErrWeekEnded):
+		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrPastWeek):
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, feedlink.ErrNotLinkable):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 	default:

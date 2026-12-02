@@ -49,6 +49,24 @@ Content-Type: application/json
   "name": "Homelab ops"
 }
 
+### Run a board week by week (ADR-0008): unfinished cards never planned go into this week.
+### "continuous" switches back, keeping every plan but leaving them out of reads.
+
+PATCH {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE
+Content-Type: application/json
+
+{
+  "cadence": "weekly"
+}
+
+### A weekly board shows this week's cards in its columns, or another week's by its Monday
+
+GET {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE?week=2026-12-07
+
+### A weekly board's Backlog: its cards planned into no week
+
+GET {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/cards?backlog=true
+
 ### Delete a board and everything on it → 204
 
 DELETE {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE
@@ -152,6 +170,17 @@ Content-Type: application/json
 
 {
   "due": { "date": "2026-11-14" }
+}
+
+### Plan a card on a weekly board into this week or a later one by its Monday, or null for
+### the Backlog. A past week → 400; a card whose week has ended, or a continuous board → 409.
+### A create takes "week" too; absent, a weekly board's new card goes into this week.
+
+PATCH {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/cards/PASTE_CARD_UUID_HERE
+Content-Type: application/json
+
+{
+  "week": "2026-12-07"
 }
 
 ### Clear the due, or archive (true) / restore (false) the card

@@ -48,6 +48,7 @@ type Querier interface {
 	// scoped to the owner. field_edited_at is the create's edit times.
 	CreateBoard(ctx context.Context, arg CreateBoardParams) (CreateBoardRow, error)
 	// An id already taken inserts nothing (0 rows).
+	// week is NULL (the Backlog, or a continuous board's card) or a Monday.
 	CreateCard(ctx context.Context, arg CreateCardParams) (int64, error)
 	// An id already taken inserts nothing (0 rows).
 	CreateColumn(ctx context.Context, arg CreateColumnParams) (int64, error)
@@ -244,6 +245,11 @@ type Querier interface {
 	PartReminders(ctx context.Context, ownerID uuid.UUID) ([]Reminder, error)
 	PartSetReplyTo(ctx context.Context, arg PartSetReplyToParams) error
 	PlaceCard(ctx context.Context, arg PlaceCardParams) error
+	// Switching a board to weekly (ADR-0008): every card on it that isn't
+	// archived or completed, and has never been planned or sent to the
+	// Backlog (no "week" edit time), goes into the given week. Its "week" edit
+	// time is the cadence edit's: that edit is what planned it.
+	PlanCardsNeverPlanned(ctx context.Context, arg PlanCardsNeverPlannedParams) error
 	// timezone is the owner's zone at their first save; afterwards only
 	// RecordOwnerTimezone changes it.
 	PutOwnerSettings(ctx context.Context, arg PutOwnerSettingsParams) error
@@ -286,7 +292,11 @@ type Querier interface {
 	// amount, without commas. strpos, unlike LIKE, has no wildcards. A
 	// snapshot's notes lose the marker the web hides (cleanNotes).
 	SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Note, error)
+	// The caller has merged the edit by field_edited_at under LockBoardEdits.
+	SetBoardCadence(ctx context.Context, arg SetBoardCadenceParams) (SetBoardCadenceRow, error)
 	SetCardEditTimes(ctx context.Context, arg SetCardEditTimesParams) error
+	// Plans the card into week (NULL: the Backlog), with its week history.
+	SetCardWeek(ctx context.Context, arg SetCardWeekParams) error
 	SetColumnPosition(ctx context.Context, arg SetColumnPositionParams) error
 	// The cleaner works across owners: these are the only statements here not
 	// scoped by owner_id.

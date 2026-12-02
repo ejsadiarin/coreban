@@ -22,21 +22,25 @@ func (q *Queries) ArchiveCard(ctx context.Context, id uuid.UUID) error {
 }
 
 const createCard = `-- name: CreateCard :execrows
-INSERT INTO cards (id, board_id, column_id, title, position, field_edited_at)
+INSERT INTO cards (id, board_id, column_id, title, position, field_edited_at, week, weeks)
 VALUES ($1, $2, $3, $4,
-        COALESCE((SELECT max(position) FROM cards WHERE column_id = $3), 0) + 1, $5)
+        COALESCE((SELECT max(position) FROM cards WHERE column_id = $3), 0) + 1, $5,
+        $6::date, $7::date[])
 ON CONFLICT (id) DO NOTHING
 `
 
 type CreateCardParams struct {
-	ID            uuid.UUID `json:"id"`
-	BoardID       uuid.UUID `json:"board_id"`
-	ColumnID      uuid.UUID `json:"column_id"`
-	Title         string    `json:"title"`
-	FieldEditedAt []byte    `json:"field_edited_at"`
+	ID            uuid.UUID     `json:"id"`
+	BoardID       uuid.UUID     `json:"board_id"`
+	ColumnID      uuid.UUID     `json:"column_id"`
+	Title         string        `json:"title"`
+	FieldEditedAt []byte        `json:"field_edited_at"`
+	Week          pgtype.Date   `json:"week"`
+	Weeks         []pgtype.Date `json:"weeks"`
 }
 
 // An id already taken inserts nothing (0 rows).
+// week is NULL (the Backlog, or a continuous board's card) or a Monday.
 func (q *Queries) CreateCard(ctx context.Context, arg CreateCardParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createCard,
 		arg.ID,
@@ -44,6 +48,8 @@ func (q *Queries) CreateCard(ctx context.Context, arg CreateCardParams) (int64, 
 		arg.ColumnID,
 		arg.Title,
 		arg.FieldEditedAt,
+		arg.Week,
+		arg.Weeks,
 	)
 	if err != nil {
 		return 0, err
@@ -72,7 +78,7 @@ func (q *Queries) DeleteCard(ctx context.Context, arg DeleteCardParams) (int64, 
 }
 
 const getCard = `-- name: GetCard :one
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -97,6 +103,9 @@ type GetCardRow struct {
 	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	Cadence     string             `json:"cadence"`
+	Week        pgtype.Date        `json:"week"`
+	Weeks       []pgtype.Date      `json:"weeks"`
 }
 
 func (q *Queries) GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error) {
@@ -114,14 +123,18 @@ func (q *Queries) GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, e
 		&i.ArchivedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Cadence,
+		&i.Week,
+		&i.Weeks,
 	)
 	return i, err
 }
 
 const listArchivedCards = `-- name: ListArchivedCards :many
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
 FROM cards k
 JOIN columns c ON c.id = k.column_id
+JOIN boards b ON b.id = k.board_id
 WHERE k.board_id = $1 AND k.archived_at IS NOT NULL
 ORDER BY k.archived_at DESC, k.id
 `
@@ -138,6 +151,9 @@ type ListArchivedCardsRow struct {
 	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	Cadence     string             `json:"cadence"`
+	Week        pgtype.Date        `json:"week"`
+	Weeks       []pgtype.Date      `json:"weeks"`
 }
 
 // Most recently archived first.
@@ -162,6 +178,9 @@ func (q *Queries) ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]L
 			&i.ArchivedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Cadence,
+			&i.Week,
+			&i.Weeks,
 		); err != nil {
 			return nil, err
 		}
@@ -174,9 +193,10 @@ func (q *Queries) ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]L
 }
 
 const listBoardCards = `-- name: ListBoardCards :many
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
 FROM cards k
 JOIN columns c ON c.id = k.column_id
+JOIN boards b ON b.id = k.board_id
 WHERE k.board_id = $1 AND k.archived_at IS NULL
 ORDER BY k.position, k.id
 `
@@ -193,6 +213,9 @@ type ListBoardCardsRow struct {
 	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	Cadence     string             `json:"cadence"`
+	Week        pgtype.Date        `json:"week"`
+	Weeks       []pgtype.Date      `json:"weeks"`
 }
 
 // The board's cards in priority order; archived cards are left out.
@@ -217,6 +240,9 @@ func (q *Queries) ListBoardCards(ctx context.Context, boardID uuid.UUID) ([]List
 			&i.ArchivedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Cadence,
+			&i.Week,
+			&i.Weeks,
 		); err != nil {
 			return nil, err
 		}
@@ -268,7 +294,7 @@ func (q *Queries) ListColumnPositions(ctx context.Context, arg ListColumnPositio
 }
 
 const lockOwnedCard = `-- name: LockOwnedCard :one
-SELECT k.id, k.archived_at, k.field_edited_at
+SELECT k.id, k.archived_at, k.field_edited_at, k.week, k.weeks, b.cadence
 FROM cards k
 JOIN boards b ON b.id = k.board_id
 WHERE k.id = $1 AND k.board_id = $2 AND b.owner_id = $3
@@ -285,12 +311,22 @@ type LockOwnedCardRow struct {
 	ID            uuid.UUID          `json:"id"`
 	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
 	FieldEditedAt []byte             `json:"field_edited_at"`
+	Week          pgtype.Date        `json:"week"`
+	Weeks         []pgtype.Date      `json:"weeks"`
+	Cadence       string             `json:"cadence"`
 }
 
 func (q *Queries) LockOwnedCard(ctx context.Context, arg LockOwnedCardParams) (LockOwnedCardRow, error) {
 	row := q.db.QueryRow(ctx, lockOwnedCard, arg.ID, arg.BoardID, arg.OwnerID)
 	var i LockOwnedCardRow
-	err := row.Scan(&i.ID, &i.ArchivedAt, &i.FieldEditedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.ArchivedAt,
+		&i.FieldEditedAt,
+		&i.Week,
+		&i.Weeks,
+		&i.Cadence,
+	)
 	return i, err
 }
 
@@ -401,6 +437,31 @@ WHERE k.id = $1 AND k.archived_at IS NOT NULL
 // Back to the bottom of its column.
 func (q *Queries) RestoreCard(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, restoreCard, id)
+	return err
+}
+
+const setCardWeek = `-- name: SetCardWeek :exec
+UPDATE cards
+SET week = $1::date, weeks = $2::date[],
+    field_edited_at = $3, updated_at = now()
+WHERE id = $4
+`
+
+type SetCardWeekParams struct {
+	Week          pgtype.Date   `json:"week"`
+	Weeks         []pgtype.Date `json:"weeks"`
+	FieldEditedAt []byte        `json:"field_edited_at"`
+	ID            uuid.UUID     `json:"id"`
+}
+
+// Plans the card into week (NULL: the Backlog), with its week history.
+func (q *Queries) SetCardWeek(ctx context.Context, arg SetCardWeekParams) error {
+	_, err := q.db.Exec(ctx, setCardWeek,
+		arg.Week,
+		arg.Weeks,
+		arg.FieldEditedAt,
+		arg.ID,
+	)
 	return err
 }
 
