@@ -220,6 +220,11 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e BoardEdit, at t
 			return err
 		}
 		if *e.Cadence == CadenceWeekly && Cadence(cur.Cadence) != CadenceWeekly {
+			if err := q.SlipCardsLeftWhileContinuous(ctx, dbgen.SlipCardsLeftWhileContinuousParams{
+				BoardID: id, Week: pgWeek(&week),
+			}); err != nil {
+				return err
+			}
 			return q.PlanCardsNeverPlanned(ctx, dbgen.PlanCardsNeverPlannedParams{
 				BoardID: id, Week: pgWeek(&week), At: pgtype.Timestamptz{Time: at, Valid: true},
 			})

@@ -43,6 +43,16 @@ type Board struct {
 	Cadence       string             `json:"cadence"`
 }
 
+type BoardWeek struct {
+	BoardID       uuid.UUID          `json:"board_id"`
+	Week          pgtype.Date        `json:"week"`
+	Goal          pgtype.Text        `json:"goal"`
+	Retro         pgtype.Text        `json:"retro"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Card struct {
 	ID            uuid.UUID          `json:"id"`
 	BoardID       uuid.UUID          `json:"board_id"`

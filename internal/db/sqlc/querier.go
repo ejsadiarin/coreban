@@ -107,6 +107,9 @@ type Querier interface {
 	FirstColumn(ctx context.Context, boardID uuid.UUID) (uuid.UUID, error)
 	GetAttachment(ctx context.Context, arg GetAttachmentParams) (Attachment, error)
 	GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow, error)
+	// A board's weeks (ADR-0008). Statements take a board_id the caller has
+	// already resolved through an owner-scoped board query.
+	GetBoardWeek(ctx context.Context, arg GetBoardWeekParams) (GetBoardWeekRow, error)
 	GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error)
 	GetColumn(ctx context.Context, arg GetColumnParams) (GetColumnRow, error)
 	// The board's label with this name, ignoring case.
@@ -166,12 +169,18 @@ type Querier interface {
 	ListQuotedNotes(ctx context.Context, arg ListQuotedNotesParams) ([]Note, error)
 	// The owner's uploads among ids that no note has taken yet.
 	ListUploads(ctx context.Context, arg ListUploadsParams) ([]Attachment, error)
+	// Every card a week of the board holds or that slipped out of it,
+	// archived ones too, in priority order (a Week review).
+	ListWeekCards(ctx context.Context, arg ListWeekCardsParams) ([]ListWeekCardsRow, error)
 	// Every attachment statement is scoped by owner_id.
 	// Serialises one owner's reservations, so two at once can't both fit
 	// under the quota.
 	LockAttachmentOwner(ctx context.Context, ownerID uuid.UUID) error
 	// The board as an edit merges into it, held for the transaction.
 	LockBoardEdits(ctx context.Context, arg LockBoardEditsParams) (LockBoardEditsRow, error)
+	// The week as an edit merges into it, held for the transaction; a week
+	// never written gets its row first.
+	LockBoardWeek(ctx context.Context, arg LockBoardWeekParams) (LockBoardWeekRow, error)
 	// The card's edit times as a change to its labels merges into them, held
 	// for the transaction.
 	LockCardLabels(ctx context.Context, arg LockCardLabelsParams) ([]byte, error)
@@ -179,7 +188,7 @@ type Querier interface {
 	LockLabel(ctx context.Context, arg LockLabelParams) (LockLabelRow, error)
 	// Confirms the board is the owner's and serialises changes to its set of
 	// columns (the per-status invariant) for the rest of the transaction.
-	LockOwnedBoard(ctx context.Context, arg LockOwnedBoardParams) (uuid.UUID, error)
+	LockOwnedBoard(ctx context.Context, arg LockOwnedBoardParams) (LockOwnedBoardRow, error)
 	LockOwnedCard(ctx context.Context, arg LockOwnedCardParams) (LockOwnedCardRow, error)
 	// Card statements take a board_id the caller has already resolved through
 	// an owner-scoped query (LockOwnedColumn, GetBoard), or join boards to
@@ -310,6 +319,11 @@ type Querier interface {
 	// Plans the card into week (NULL: the Backlog), with its week history.
 	SetCardWeek(ctx context.Context, arg SetCardWeekParams) error
 	SetColumnPosition(ctx context.Context, arg SetColumnPositionParams) error
+	// Switching a board back to weekly: each card still neither completed nor
+	// archived in a week that ended while the board was continuous slips out
+	// of that week, only (the continuous weeks after it are never slips), and
+	// comes into the given current week (ADR-0008).
+	SlipCardsLeftWhileContinuous(ctx context.Context, arg SlipCardsLeftWhileContinuousParams) error
 	// The cleaner works across owners: these are the only statements here not
 	// scoped by owner_id.
 	// Deletes uploads no note took before cutoff; the trigger queues their
@@ -321,6 +335,8 @@ type Querier interface {
 	// its time of day until the record is re-dated. One row per note created
 	// or moved; inserted tells which. The records must be distinct.
 	SyncRecordNotes(ctx context.Context, arg SyncRecordNotesParams) ([]bool, error)
+	// The caller has merged the edit by field_edited_at under LockBoardWeek.
+	UpdateBoardWeek(ctx context.Context, arg UpdateBoardWeekParams) error
 	// set_due replaces the due (both fields; NULLs clear it), else it's kept.
 	UpdateCard(ctx context.Context, arg UpdateCardParams) (int64, error)
 	UpdateColumn(ctx context.Context, arg UpdateColumnParams) error

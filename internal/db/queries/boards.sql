@@ -57,6 +57,20 @@ WHERE k.board_id = sqlc.arg(board_id) AND c.id = k.column_id
   AND k.archived_at IS NULL AND c.status <> 'done'
   AND NOT k.field_edited_at ? 'week';
 
+-- name: SlipCardsLeftWhileContinuous :exec
+-- Switching a board back to weekly: each card still neither completed nor
+-- archived in a week that ended while the board was continuous slips out
+-- of that week, only (the continuous weeks after it are never slips), and
+-- comes into the given current week (ADR-0008).
+UPDATE cards k
+SET slipped = array_append(k.slipped, k.week),
+    weeks = array_append(k.weeks, sqlc.arg(week)::date),
+    week = sqlc.arg(week)::date
+FROM columns c
+WHERE k.board_id = sqlc.arg(board_id) AND c.id = k.column_id
+  AND k.week < sqlc.arg(week)::date
+  AND k.archived_at IS NULL AND c.status <> 'done';
+
 -- name: DeleteBoard :execrows
 DELETE FROM boards
 WHERE id = $1 AND owner_id = $2;
@@ -84,7 +98,7 @@ WHERE c.id = $1 AND b.owner_id = $2;
 -- name: LockOwnedBoard :one
 -- Confirms the board is the owner's and serialises changes to its set of
 -- columns (the per-status invariant) for the rest of the transaction.
-SELECT id FROM boards WHERE id = $1 AND owner_id = $2 FOR UPDATE;
+SELECT id, cadence FROM boards WHERE id = $1 AND owner_id = $2 FOR UPDATE;
 
 -- name: GetColumn :one
 SELECT id, name, status, position, field_edited_at

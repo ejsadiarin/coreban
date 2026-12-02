@@ -63,6 +63,21 @@ Content-Type: application/json
 
 GET {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE?week=2026-12-07
 
+### A week's goal and retro note (absent: unchanged; null or blank: cleared), by its Monday.
+### Only on a weekly board (→ 409 otherwise); "edited_at" applies them by edit time (ADR-0007).
+
+PATCH {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/weeks/2026-12-07
+Content-Type: application/json
+
+{
+  "goal": "Ship weekly boards v1",
+  "retro": "Carry-over took longer than planned."
+}
+
+### A week's Week review: goal, retro, and its cards completed, slipped, archived and remaining
+
+GET {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/weeks/2026-12-07/review
+
 ### A weekly board's Backlog: its cards planned into no week
 
 GET {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/cards?backlog=true

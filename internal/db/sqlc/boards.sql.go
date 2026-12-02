@@ -350,7 +350,7 @@ func (q *Queries) LockBoardEdits(ctx context.Context, arg LockBoardEditsParams) 
 }
 
 const lockOwnedBoard = `-- name: LockOwnedBoard :one
-SELECT id FROM boards WHERE id = $1 AND owner_id = $2 FOR UPDATE
+SELECT id, cadence FROM boards WHERE id = $1 AND owner_id = $2 FOR UPDATE
 `
 
 type LockOwnedBoardParams struct {
@@ -358,13 +358,18 @@ type LockOwnedBoardParams struct {
 	OwnerID uuid.UUID `json:"owner_id"`
 }
 
+type LockOwnedBoardRow struct {
+	ID      uuid.UUID `json:"id"`
+	Cadence string    `json:"cadence"`
+}
+
 // Confirms the board is the owner's and serialises changes to its set of
 // columns (the per-status invariant) for the rest of the transaction.
-func (q *Queries) LockOwnedBoard(ctx context.Context, arg LockOwnedBoardParams) (uuid.UUID, error) {
+func (q *Queries) LockOwnedBoard(ctx context.Context, arg LockOwnedBoardParams) (LockOwnedBoardRow, error) {
 	row := q.db.QueryRow(ctx, lockOwnedBoard, arg.ID, arg.OwnerID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i LockOwnedBoardRow
+	err := row.Scan(&i.ID, &i.Cadence)
+	return i, err
 }
 
 const nextColumnPosition = `-- name: NextColumnPosition :one
@@ -513,6 +518,31 @@ func (q *Queries) SetColumnPosition(ctx context.Context, arg SetColumnPositionPa
 		arg.Position,
 		arg.FieldEditedAt,
 	)
+	return err
+}
+
+const slipCardsLeftWhileContinuous = `-- name: SlipCardsLeftWhileContinuous :exec
+UPDATE cards k
+SET slipped = array_append(k.slipped, k.week),
+    weeks = array_append(k.weeks, $1::date),
+    week = $1::date
+FROM columns c
+WHERE k.board_id = $2 AND c.id = k.column_id
+  AND k.week < $1::date
+  AND k.archived_at IS NULL AND c.status <> 'done'
+`
+
+type SlipCardsLeftWhileContinuousParams struct {
+	Week    pgtype.Date `json:"week"`
+	BoardID uuid.UUID   `json:"board_id"`
+}
+
+// Switching a board back to weekly: each card still neither completed nor
+// archived in a week that ended while the board was continuous slips out
+// of that week, only (the continuous weeks after it are never slips), and
+// comes into the given current week (ADR-0008).
+func (q *Queries) SlipCardsLeftWhileContinuous(ctx context.Context, arg SlipCardsLeftWhileContinuousParams) error {
+	_, err := q.db.Exec(ctx, slipCardsLeftWhileContinuous, arg.Week, arg.BoardID)
 	return err
 }
 

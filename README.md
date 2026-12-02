@@ -70,6 +70,10 @@ migrates at start.
   own columns, and a card remembers every week it was planned into.
 - Switching to weekly plans every unfinished card never planned into this
   week; switching back keeps the plans but hides them.
+- Each week has an optional **week goal** and **retro note**, and a
+  **Week review**: the goal, the cards completed, slipped, archived, and
+  (in a week not yet ended) remaining, each listed once, and the retro.
+  Past weeks keep their review after a switch back to continuous.
 - **Carry-over**: when a week ends, a card in it that isn't completed or
   archived moves into the next week and slips out of the one it left
   (`slipped` lists those weeks). It runs whenever coreban next touches the

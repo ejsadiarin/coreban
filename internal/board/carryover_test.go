@@ -145,10 +145,12 @@ func TestWeeksABoardSpendsContinuousAreNotSlips(t *testing.T) {
 	o.advance(2)
 	o.setCadence(b, "weekly")
 
+	// It slips out of the week it was left in, not the continuous weeks.
 	got := o.card(b, "Ship v1")
-	if got.plannedWeek() != o.week(2) || !slices.Equal(got.Weeks, []string{o.week(0), o.week(2)}) || len(got.Slipped) != 0 {
-		t.Errorf("after two continuous weeks: week %s weeks %v slipped %v; want %s, [%s %s], none",
-			got.plannedWeek(), got.Weeks, got.Slipped, o.week(2), o.week(0), o.week(2))
+	if got.plannedWeek() != o.week(2) || !slices.Equal(got.Weeks, []string{o.week(0), o.week(2)}) ||
+		!slices.Equal(got.Slipped, []string{o.week(0)}) {
+		t.Errorf("after two continuous weeks: week %s weeks %v slipped %v; want %s, [%s %s], [%s]",
+			got.plannedWeek(), got.Weeks, got.Slipped, o.week(2), o.week(0), o.week(2), o.week(0))
 	}
 }
 
