@@ -78,6 +78,10 @@ Content-Type: application/json
 
 GET {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/weeks/2026-12-07/review
 
+### This week: every weekly board's current week, under its own columns, with its goal
+
+GET {{host}}/api/coreban/boards/this-week
+
 ### A weekly board's Backlog: its cards planned into no week
 
 GET {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE/cards?backlog=true

@@ -74,6 +74,8 @@ migrates at start.
   **Week review**: the goal, the cards completed, slipped, archived, and
   (in a week not yet ended) remaining, each listed once, and the retro.
   Past weeks keep their review after a switch back to continuous.
+- **This week** (`GET /boards/this-week`): the current week of every
+  weekly board, each under its own columns with its week goal, in one read.
 - **Carry-over**: when a week ends, a card in it that isn't completed or
   archived moves into the next week and slips out of the one it left
   (`slipped` lists those weeks). It runs whenever coreban next touches the

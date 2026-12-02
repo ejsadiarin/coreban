@@ -20,9 +20,12 @@ type clockedOwner struct {
 	start string
 }
 
-func newClockedOwner(t *testing.T) clockedOwner {
+func newClockedOwner(t *testing.T) clockedOwner { return newClockedOwnerIn(t, "") }
+
+// newClockedOwnerIn is a clocked owner whose timezone at the gateway is tz.
+func newClockedOwnerIn(t *testing.T, tz string) clockedOwner {
 	t.Helper()
-	id := testharness.Identity{Owner: uuid.New(), Scopes: []string{"coreban:read", "coreban:write"}}
+	id := testharness.Identity{Owner: uuid.New(), Scopes: []string{"coreban:read", "coreban:write"}, Timezone: tz}
 	s := testharness.Server(t, id)
 	start, _ := time.Parse(time.DateOnly, weekAfter(thisWeek(), -3))
 	now := start.Add(2*24*time.Hour + 12*time.Hour)

@@ -87,6 +87,11 @@ func getWeek(ctx context.Context, q *dbgen.Queries, owner, boardID uuid.UUID, we
 	if err := ownedBoard(ctx, q, owner, boardID); err != nil {
 		return BoardWeek{}, err
 	}
+	return readWeek(ctx, q, boardID, week)
+}
+
+// readWeek reads a week of a board known to be the owner's.
+func readWeek(ctx context.Context, q *dbgen.Queries, boardID uuid.UUID, week time.Time) (BoardWeek, error) {
 	row, err := q.GetBoardWeek(ctx, dbgen.GetBoardWeekParams{BoardID: boardID, Week: pgWeek(&week)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return BoardWeek{Week: formatWeek(week)}, nil
@@ -152,7 +157,7 @@ func (s *Store) Review(ctx context.Context, owner, boardID uuid.UUID, week time.
 		return Review{}, err
 	}
 	var r Review
-	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+	err = pgx.BeginTxFunc(ctx, s.Pool, snapshot,
 		func(tx pgx.Tx) error {
 			q := dbgen.New(tx)
 			w, err := getWeek(ctx, q, owner, boardID, week)

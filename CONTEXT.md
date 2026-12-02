@@ -40,6 +40,10 @@ _Avoid_: rollover, spillover, move
 An optional line of what a board's week is for, set at its start.
 _Avoid_: sprint goal, objective
 
+**This week**:
+The current week of every one of an owner's weekly boards, read together: each board's cards planned into it, under that board's own columns, with its week goal.
+_Avoid_: dashboard, sprint view, agenda
+
 **Week review**:
 A week of one board as it stands: its goal, the cards completed, slipped or archived in it, and the owner's optional retro note. A week not yet ended also has the cards it still holds unfinished (remaining), so its review reads as it stands so far.
 _Avoid_: retrospective, report, summary

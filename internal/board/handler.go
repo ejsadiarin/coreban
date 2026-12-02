@@ -43,6 +43,7 @@ func respondZoned[T zoned[T]](h *Handler, w http.ResponseWriter, r *http.Request
 func (h *Handler) Mount(r chi.Router) {
 	r.Get("/", h.list)
 	r.Post("/", h.create)
+	r.Get("/this-week", h.thisWeek)
 	r.Get("/{id}", h.get)
 	r.Patch("/{id}", h.edit)
 	r.Delete("/{id}", h.remove)

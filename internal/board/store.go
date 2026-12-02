@@ -119,7 +119,7 @@ func (s *Store) List(ctx context.Context, owner uuid.UUID) ([]Board, error) {
 	}
 	boards := make([]Board, 0, len(rows))
 	for _, r := range rows {
-		boards = append(boards, Board{ID: r.ID, Name: r.Name, Cadence: Cadence(r.Cadence), CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time})
+		boards = append(boards, boardFromRow(r.ID, r.Name, r.Cadence, r.CreatedAt, r.UpdatedAt))
 	}
 	return boards, nil
 }
@@ -137,50 +137,65 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID, week *time.Time) (
 		week = &current
 	}
 	var b Board
-	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
-		func(tx pgx.Tx) error {
-			q := dbgen.New(tx)
-			row, err := q.GetBoard(ctx, dbgen.GetBoardParams{ID: id, OwnerID: owner})
-			if err != nil {
-				return notFound(err)
-			}
-			b = Board{ID: id, Name: row.Name, Cadence: Cadence(row.Cadence), CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time}
-			if b.Cadence == CadenceWeekly {
-				w := formatWeek(*week)
-				b.Week = &w
-			}
-			cols, err := q.ListColumns(ctx, id)
-			if err != nil {
-				return err
-			}
-			cards, err := q.ListBoardCards(ctx, id)
-			if err != nil {
-				return err
-			}
-			all := boardCards(cards)
-			if err := attachLabels(ctx, q, id, all); err != nil {
-				return err
-			}
-			byColumn := map[uuid.UUID][]Card{}
-			for _, k := range all {
-				if b.Week != nil && !k.Week.in(*week) {
-					continue
-				}
-				byColumn[k.ColumnID] = append(byColumn[k.ColumnID], k)
-			}
-			b.Columns = make([]Column, 0, len(cols))
-			for _, c := range cols {
-				colCards := byColumn[c.ID]
-				if colCards == nil {
-					colCards = []Card{}
-				}
-				b.Columns = append(b.Columns, Column{
-					ID: c.ID, Name: c.Name, Status: Status(c.Status), Position: c.Position, Cards: colCards,
-				})
-			}
-			return nil
-		})
+	err = pgx.BeginTxFunc(ctx, s.Pool, snapshot, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		row, err := q.GetBoard(ctx, dbgen.GetBoardParams{ID: id, OwnerID: owner})
+		if err != nil {
+			return notFound(err)
+		}
+		b, err = readBoard(ctx, q, boardFromRow(id, row.Name, row.Cadence, row.CreatedAt, row.UpdatedAt), *week)
+		return err
+	})
 	return b, err
+}
+
+// snapshot is a read-only transaction that sees one moment, so a
+// concurrent change can't split what it reads.
+var snapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
+// boardFromRow is a board from the fields every board query reads, without
+// its columns. (sqlc gives each query its own row type.)
+func boardFromRow(id uuid.UUID, name, cadence string, created, updated pgtype.Timestamptz) Board {
+	return Board{ID: id, Name: name, Cadence: Cadence(cadence), CreatedAt: created.Time, UpdatedAt: updated.Time}
+}
+
+// readBoard fills b's columns with its cards in priority order; a weekly
+// board's columns hold only the cards planned into week.
+func readBoard(ctx context.Context, q *dbgen.Queries, b Board, week time.Time) (Board, error) {
+	if b.Cadence == CadenceWeekly {
+		w := formatWeek(week)
+		b.Week = &w
+	}
+	cols, err := q.ListColumns(ctx, b.ID)
+	if err != nil {
+		return Board{}, err
+	}
+	cards, err := q.ListBoardCards(ctx, b.ID)
+	if err != nil {
+		return Board{}, err
+	}
+	all := boardCards(cards)
+	if err := attachLabels(ctx, q, b.ID, all); err != nil {
+		return Board{}, err
+	}
+	byColumn := map[uuid.UUID][]Card{}
+	for _, k := range all {
+		if b.Week != nil && !k.Week.in(week) {
+			continue
+		}
+		byColumn[k.ColumnID] = append(byColumn[k.ColumnID], k)
+	}
+	b.Columns = make([]Column, 0, len(cols))
+	for _, c := range cols {
+		colCards := byColumn[c.ID]
+		if colCards == nil {
+			colCards = []Card{}
+		}
+		b.Columns = append(b.Columns, Column{
+			ID: c.ID, Name: c.Name, Status: Status(c.Status), Position: c.Position, Cards: colCards,
+		})
+	}
+	return b, nil
 }
 
 // BoardEdit is a partial edit of a board: nil fields are left as they are.
