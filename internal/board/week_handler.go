@@ -114,8 +114,8 @@ func (h *Handler) editWeek(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	goal, err := parseWeekText(req.Goal, "goal", maxGoal)
-	retro, err2 := parseWeekText(req.Retro, "retro", maxRetro)
+	goal, err := parseWeekText(req.Goal, "goal", MaxGoal)
+	retro, err2 := parseWeekText(req.Retro, "retro", MaxRetro)
 	if err = errors.Join(err, err2); err == nil && !goal.Set && !retro.Set {
 		err = errors.New("goal or retro is required")
 	}

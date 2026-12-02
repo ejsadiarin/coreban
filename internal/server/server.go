@@ -60,7 +60,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		Attachments: &attachment.Handler{Store: &attachment.Store{Pool: pool}, Quota: attachment.DefaultQuota},
 		// The kanban part of the official export (coregateway ADR-0008),
 		// held to the same reminder cap.
-		Export: &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }}},
+		Export: &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }, Weeks: clock}},
 	}
 }
 

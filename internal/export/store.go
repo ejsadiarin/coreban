@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,8 +19,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ejsadiarin/coreban/internal/attachment"
+	"github.com/ejsadiarin/coreban/internal/board"
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
+	"github.com/ejsadiarin/coreban/internal/offline"
 	"github.com/ejsadiarin/coreban/internal/reminder"
+	"github.com/ejsadiarin/coreban/internal/weeks"
 )
 
 const (
@@ -79,6 +83,9 @@ type Store struct {
 	// so it reads the configured cap set after wiring.
 	Cap func() int
 	Now func() time.Time
+	// Weeks says which week it is for an owner: cards carry over to it
+	// before an export reads them and after an import writes them.
+	Weeks *weeks.Clock
 }
 
 func (s *Store) now() time.Time {
@@ -91,6 +98,14 @@ func (s *Store) now() time.Time {
 // Export is the owner's kanban part.
 func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 	q := dbgen.New(s.Pool)
+	// Cards are read in the week they are in now (ADR-0008).
+	current, err := s.Weeks.Current(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	if err := weeks.CarryOver(ctx, q, owner, current); err != nil {
+		return nil, err
+	}
 	boards, err := q.PartBoards(ctx, owner)
 	if err != nil {
 		return nil, err
@@ -104,6 +119,10 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 		return nil, err
 	}
 	cards, err := q.PartCards(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	boardWeeks, err := q.PartBoardWeeks(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -127,8 +146,8 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 	data := Data{Boards: []Board{}, Reminders: []Reminder{}, Notes: []Note{}}
 	byBoard := map[uuid.UUID]*Board{}
 	for _, b := range boards {
-		data.Boards = append(data.Boards, Board{ID: b.ID, Name: b.Name, Columns: []Column{}, Labels: []Label{},
-			Cards: []Card{}, CreatedAt: stamp(b.CreatedAt), UpdatedAt: stamp(b.UpdatedAt)})
+		data.Boards = append(data.Boards, Board{ID: b.ID, Name: b.Name, Cadence: b.Cadence, Columns: []Column{},
+			Labels: []Label{}, Cards: []Card{}, Weeks: []Week{}, CreatedAt: stamp(b.CreatedAt), UpdatedAt: stamp(b.UpdatedAt)})
 	}
 	for i := range data.Boards {
 		byBoard[data.Boards[i].ID] = &data.Boards[i]
@@ -144,6 +163,10 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 		b := byBoard[l.BoardID]
 		b.Labels = append(b.Labels, Label{ID: l.ID, Name: l.Name, CreatedAt: stamp(l.CreatedAt)})
 	}
+	for _, w := range boardWeeks {
+		b := byBoard[w.BoardID]
+		b.Weeks = append(b.Weeks, Week{Week: dateOf(w.Week), Goal: text(w.Goal), Retro: text(w.Retro)})
+	}
 	labelsOf := map[uuid.UUID][]uuid.UUID{}
 	for _, cl := range cardLabels {
 		labelsOf[cl.CardID] = append(labelsOf[cl.CardID], cl.LabelID)
@@ -154,9 +177,21 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 			DueAt: stamp(k.DueAt), ArchivedAt: stamp(k.ArchivedAt), Labels: nonNil(labelsOf[k.ID]),
 			CreatedAt: stamp(k.CreatedAt), UpdatedAt: stamp(k.UpdatedAt)}
 		if k.DueDate.Valid {
-			d := k.DueDate.Time.Format(time.DateOnly)
+			d := dateOf(k.DueDate)
 			card.DueDate = &d
 		}
+		times, err := offline.ParseEditTimes(k.FieldEditedAt)
+		if err != nil {
+			return nil, fmt.Errorf("card %s: %w", k.ID, err)
+		}
+		if _, planned := times[fieldWeek]; planned {
+			card.Week.Set = true
+			if k.Week.Valid {
+				w := dateOf(k.Week)
+				card.Week.Week = &w
+			}
+		}
+		card.Weeks, card.Slipped = datesOf(k.Weeks), datesOf(k.Slipped)
 		b.Cards = append(b.Cards, card)
 	}
 	for _, r := range reminders {
@@ -201,7 +236,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 // failed result.
 func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version int, dryRun bool, opts ImportOptions) (*Result, error) {
 	res := &Result{Part: PartName, Format: PartFormat, Version: version, DryRun: dryRun, Status: StatusImported,
-		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "reminders": {}, "notes": {}, "attachments": {}},
+		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "weeks": {}, "reminders": {}, "notes": {}, "attachments": {}},
 		Errors: []Problem{}, Warnings: []Problem{}}
 
 	// The files stream to the bucket before the transaction opens, so a
@@ -560,14 +595,41 @@ func (in *importer) checkForeign(ctx context.Context) error {
 // added to a board the owner already has goes after its last column; a
 // label whose name the board already has is that label.
 func (in *importer) boards(ctx context.Context) error {
+	// The owner's cards carry over first, so a card from the file that
+	// joins a weekly board below is the only one left in a past week.
+	current, err := in.store.Weeks.Current(ctx, in.owner)
+	if err != nil {
+		return err
+	}
+	if err := weeks.CarryOver(ctx, in.q, in.owner, current); err != nil {
+		return err
+	}
 	for _, b := range in.data.Boards {
+		cadence := b.Cadence
+		switch cadence {
+		case "":
+			cadence = "continuous"
+		case "continuous", "weekly":
+		default:
+			return fail("board", b.ID, "cadence is not continuous or weekly")
+		}
 		n, err := in.q.PartImportBoard(ctx, dbgen.PartImportBoardParams{ID: b.ID, OwnerID: in.owner, Name: b.Name,
-			CreatedAt: ts(b.CreatedAt), UpdatedAt: ts(b.UpdatedAt)})
+			Cadence: cadence, CreatedAt: ts(b.CreatedAt), UpdatedAt: ts(b.UpdatedAt)})
 		if err != nil {
 			return rowFailure("board", b.ID, err)
 		}
 		in.count("boards", n)
 		existing := n == 0
+		// A continuous board's cards joining a weekly board the owner has
+		// are what switching their board to weekly would make them.
+		joinsWeekly := false
+		if existing && cadence != "weekly" {
+			there, err := in.q.GetBoard(ctx, dbgen.GetBoardParams{ID: b.ID, OwnerID: in.owner})
+			if err != nil {
+				return err
+			}
+			joinsWeekly = there.Cadence == "weekly"
+		}
 
 		columns := append([]Column(nil), b.Columns...)
 		sort.SliceStable(columns, func(i, j int) bool { return columns[i].Position < columns[j].Position })
@@ -624,6 +686,9 @@ func (in *importer) boards(ctx context.Context) error {
 				}
 				p.DueDate = pgtype.Date{Time: d, Valid: true}
 			}
+			if err := in.cardWeeks(&p, k); err != nil {
+				return err
+			}
 			n, err := in.q.PartImportCard(ctx, p)
 			if err != nil {
 				return rowFailure("card", k.ID, err)
@@ -642,8 +707,121 @@ func (in *importer) boards(ctx context.Context) error {
 				}
 			}
 		}
+
+		if joinsWeekly {
+			if err := in.q.SlipCardsLeftWhileContinuous(ctx, dbgen.SlipCardsLeftWhileContinuousParams{
+				BoardID: b.ID, Week: pgtype.Date{Time: current, Valid: true},
+			}); err != nil {
+				return err
+			}
+			if err := in.q.PlanCardsNeverPlanned(ctx, dbgen.PlanCardsNeverPlannedParams{
+				BoardID: b.ID, Week: pgtype.Date{Time: current, Valid: true}, At: pgtype.Timestamptz{Time: in.now, Valid: true},
+			}); err != nil {
+				return err
+			}
+		}
+
+		for _, w := range b.Weeks {
+			if w.Goal == nil && w.Retro == nil {
+				continue // nothing to keep
+			}
+			week, err := monday(w.Week)
+			if err != nil {
+				return fail("board", b.ID, "week "+err.Error())
+			}
+			if blank(w.Goal) || blank(w.Retro) {
+				return fail("board", b.ID, "a week's goal or retro note is blank")
+			}
+			if longer(w.Goal, board.MaxGoal) || longer(w.Retro, board.MaxRetro) {
+				return fail("board", b.ID, fmt.Sprintf("a week's goal is over %d characters or its retro note over %d", board.MaxGoal, board.MaxRetro))
+			}
+			n, err := in.q.PartImportBoardWeek(ctx, dbgen.PartImportBoardWeekParams{BoardID: b.ID, Week: week,
+				Goal: pgText(w.Goal), Retro: pgText(w.Retro)})
+			if err != nil {
+				return rowFailure("board", b.ID, err)
+			}
+			in.count("weeks", n)
+		}
 	}
+	// A card planned into a week that has since ended carries over, as it
+	// would have had it stayed (ADR-0008).
+	return weeks.CarryOver(ctx, in.q, in.owner, current)
+}
+
+// fieldWeek is a card's plan's edit time (ADR-0007, ADR-0008).
+const fieldWeek = "week"
+
+// cardWeeks sets a card's plan and week history from the file. A planned
+// card (or one sent to the Backlog) gets a "week" edit time, its own last
+// change, so switching its board to weekly leaves it where it is.
+func (in *importer) cardWeeks(p *dbgen.PartImportCardParams, k Card) error {
+	var err error
+	if p.Weeks, err = mondays(k.Weeks); err != nil {
+		return fail("card", k.ID, "weeks: "+err.Error())
+	}
+	if p.Slipped, err = mondays(k.Slipped); err != nil {
+		return fail("card", k.ID, "slipped: "+err.Error())
+	}
+	p.FieldEditedAt = offline.EditTimes{}.JSON()
+	if !k.Week.Set {
+		return nil
+	}
+	if k.Week.Week != nil {
+		d, err := monday(*k.Week.Week)
+		if err != nil {
+			return fail("card", k.ID, "week "+err.Error())
+		}
+		p.Week = d
+	}
+	at := in.now
+	if k.UpdatedAt != nil && k.UpdatedAt.Before(at) {
+		at = *k.UpdatedAt
+	}
+	times := offline.EditTimes{}
+	times.Set(at, fieldWeek)
+	p.FieldEditedAt = times.JSON()
 	return nil
+}
+
+// monday parses a week, the date of its Monday.
+func monday(s string) (pgtype.Date, error) {
+	d, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		return pgtype.Date{}, fmt.Errorf("%q is not a date", s)
+	}
+	if d.Weekday() != time.Monday {
+		return pgtype.Date{}, fmt.Errorf("%s is not a Monday", s)
+	}
+	return pgtype.Date{Time: d, Valid: true}, nil
+}
+
+// mondays parses a list of weeks; none is an empty list.
+func mondays(ss []string) ([]pgtype.Date, error) {
+	out := make([]pgtype.Date, 0, len(ss))
+	for _, s := range ss {
+		d, err := monday(s)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// blank is a text that is there but holds only whitespace.
+func blank(s *string) bool { return s != nil && strings.TrimSpace(*s) == "" }
+
+// longer is a text over limit characters.
+func longer(s *string, limit int) bool { return s != nil && utf8.RuneCountInString(*s) > limit }
+
+func dateOf(d pgtype.Date) string { return d.Time.Format(time.DateOnly) }
+
+func datesOf(ds []pgtype.Date) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = dateOf(d)
+	}
+	return out
 }
 
 // reminders imports each reminder so it carries on from its next

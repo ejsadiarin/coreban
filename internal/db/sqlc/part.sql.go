@@ -78,6 +78,44 @@ func (q *Queries) PartAttachments(ctx context.Context, ownerID uuid.UUID) ([]Att
 	return items, nil
 }
 
+const partBoardWeeks = `-- name: PartBoardWeeks :many
+SELECT w.board_id, w.week, w.goal, w.retro FROM board_weeks w JOIN boards b ON b.id = w.board_id
+WHERE b.owner_id = $1 AND (w.goal IS NOT NULL OR w.retro IS NOT NULL) ORDER BY w.board_id, w.week
+`
+
+type PartBoardWeeksRow struct {
+	BoardID uuid.UUID   `json:"board_id"`
+	Week    pgtype.Date `json:"week"`
+	Goal    pgtype.Text `json:"goal"`
+	Retro   pgtype.Text `json:"retro"`
+}
+
+// The weeks with a goal or retro note on the owner's boards.
+func (q *Queries) PartBoardWeeks(ctx context.Context, ownerID uuid.UUID) ([]PartBoardWeeksRow, error) {
+	rows, err := q.db.Query(ctx, partBoardWeeks, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PartBoardWeeksRow{}
+	for rows.Next() {
+		var i PartBoardWeeksRow
+		if err := rows.Scan(
+			&i.BoardID,
+			&i.Week,
+			&i.Goal,
+			&i.Retro,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const partBoards = `-- name: PartBoards :many
 
 SELECT id, owner_id, name, created_at, updated_at, field_edited_at, cadence FROM boards WHERE owner_id = $1 ORDER BY created_at, id
@@ -350,9 +388,9 @@ func (q *Queries) PartImportAttachment(ctx context.Context, arg PartImportAttach
 }
 
 const partImportBoard = `-- name: PartImportBoard :execrows
-INSERT INTO boards (id, owner_id, name, created_at, updated_at)
-VALUES ($1, $2, $3,
-        COALESCE($4::timestamptz, now()), COALESCE($5::timestamptz, now()))
+INSERT INTO boards (id, owner_id, name, cadence, created_at, updated_at)
+VALUES ($1, $2, $3, $4,
+        COALESCE($5::timestamptz, now()), COALESCE($6::timestamptz, now()))
 ON CONFLICT DO NOTHING
 `
 
@@ -360,6 +398,7 @@ type PartImportBoardParams struct {
 	ID        uuid.UUID          `json:"id"`
 	OwnerID   uuid.UUID          `json:"owner_id"`
 	Name      string             `json:"name"`
+	Cadence   string             `json:"cadence"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
@@ -369,6 +408,7 @@ func (q *Queries) PartImportBoard(ctx context.Context, arg PartImportBoardParams
 		arg.ID,
 		arg.OwnerID,
 		arg.Name,
+		arg.Cadence,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -378,29 +418,62 @@ func (q *Queries) PartImportBoard(ctx context.Context, arg PartImportBoardParams
 	return result.RowsAffected(), nil
 }
 
+const partImportBoardWeek = `-- name: PartImportBoardWeek :execrows
+INSERT INTO board_weeks (board_id, week, goal, retro)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
+`
+
+type PartImportBoardWeekParams struct {
+	BoardID uuid.UUID   `json:"board_id"`
+	Week    pgtype.Date `json:"week"`
+	Goal    pgtype.Text `json:"goal"`
+	Retro   pgtype.Text `json:"retro"`
+}
+
+func (q *Queries) PartImportBoardWeek(ctx context.Context, arg PartImportBoardWeekParams) (int64, error) {
+	result, err := q.db.Exec(ctx, partImportBoardWeek,
+		arg.BoardID,
+		arg.Week,
+		arg.Goal,
+		arg.Retro,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const partImportCard = `-- name: PartImportCard :execrows
 INSERT INTO cards (id, board_id, column_id, title, description, position, due_date, due_at, archived_at,
-                   created_at, updated_at)
+                   week, weeks, slipped, field_edited_at, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9,
-        COALESCE($10::timestamptz, now()), COALESCE($11::timestamptz, now()))
+        $10, $11::date[], $12::date[], $13,
+        COALESCE($14::timestamptz, now()), COALESCE($15::timestamptz, now()))
 ON CONFLICT DO NOTHING
 `
 
 type PartImportCardParams struct {
-	ID          uuid.UUID          `json:"id"`
-	BoardID     uuid.UUID          `json:"board_id"`
-	ColumnID    uuid.UUID          `json:"column_id"`
-	Title       string             `json:"title"`
-	Description string             `json:"description"`
-	Position    float64            `json:"position"`
-	DueDate     pgtype.Date        `json:"due_date"`
-	DueAt       pgtype.Timestamptz `json:"due_at"`
-	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	ID            uuid.UUID          `json:"id"`
+	BoardID       uuid.UUID          `json:"board_id"`
+	ColumnID      uuid.UUID          `json:"column_id"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description"`
+	Position      float64            `json:"position"`
+	DueDate       pgtype.Date        `json:"due_date"`
+	DueAt         pgtype.Timestamptz `json:"due_at"`
+	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
+	Week          pgtype.Date        `json:"week"`
+	Weeks         []pgtype.Date      `json:"weeks"`
+	Slipped       []pgtype.Date      `json:"slipped"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
+// A card that was planned (or sent to the Backlog) carries a "week" edit
+// time, so switching its board to weekly won't plan it again (ADR-0008).
 func (q *Queries) PartImportCard(ctx context.Context, arg PartImportCardParams) (int64, error) {
 	result, err := q.db.Exec(ctx, partImportCard,
 		arg.ID,
@@ -412,6 +485,10 @@ func (q *Queries) PartImportCard(ctx context.Context, arg PartImportCardParams) 
 		arg.DueDate,
 		arg.DueAt,
 		arg.ArchivedAt,
+		arg.Week,
+		arg.Weeks,
+		arg.Slipped,
+		arg.FieldEditedAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)

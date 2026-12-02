@@ -18,6 +18,11 @@ WHERE b.owner_id = $1 ORDER BY l.board_id, l.created_at, l.id;
 SELECT k.* FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE b.owner_id = $1 ORDER BY k.board_id, k.column_id, k.position, k.id;
 
+-- name: PartBoardWeeks :many
+-- The weeks with a goal or retro note on the owner's boards.
+SELECT w.board_id, w.week, w.goal, w.retro FROM board_weeks w JOIN boards b ON b.id = w.board_id
+WHERE b.owner_id = $1 AND (w.goal IS NOT NULL OR w.retro IS NOT NULL) ORDER BY w.board_id, w.week;
+
 -- name: PartCardLabels :many
 SELECT cl.card_id, cl.label_id FROM card_labels cl
 JOIN cards k ON k.id = cl.card_id JOIN boards b ON b.id = k.board_id
@@ -76,8 +81,8 @@ UNION ALL
 SELECT a.id FROM attachments a WHERE a.id = ANY(sqlc.arg(ids)::uuid[]) AND a.owner_id = sqlc.arg(owner_id)::uuid;
 
 -- name: PartImportBoard :execrows
-INSERT INTO boards (id, owner_id, name, created_at, updated_at)
-VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(name),
+INSERT INTO boards (id, owner_id, name, cadence, created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(name), sqlc.arg(cadence),
         COALESCE(sqlc.narg(created_at)::timestamptz, now()), COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
 ON CONFLICT DO NOTHING;
 
@@ -105,11 +110,19 @@ VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(name), COALESCE(sqlc.narg(cre
 ON CONFLICT DO NOTHING;
 
 -- name: PartImportCard :execrows
+-- A card that was planned (or sent to the Backlog) carries a "week" edit
+-- time, so switching its board to weekly won't plan it again (ADR-0008).
 INSERT INTO cards (id, board_id, column_id, title, description, position, due_date, due_at, archived_at,
-                   created_at, updated_at)
+                   week, weeks, slipped, field_edited_at, created_at, updated_at)
 VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(column_id), sqlc.arg(title), sqlc.arg(description),
         sqlc.arg(position), sqlc.narg(due_date), sqlc.narg(due_at), sqlc.narg(archived_at),
+        sqlc.narg(week), sqlc.arg(weeks)::date[], sqlc.arg(slipped)::date[], sqlc.arg(field_edited_at),
         COALESCE(sqlc.narg(created_at)::timestamptz, now()), COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartImportBoardWeek :execrows
+INSERT INTO board_weeks (board_id, week, goal, retro)
+VALUES (sqlc.arg(board_id), sqlc.arg(week), sqlc.narg(goal), sqlc.narg(retro))
 ON CONFLICT DO NOTHING;
 
 -- name: PartImportCardLabel :exec

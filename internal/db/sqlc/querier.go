@@ -221,6 +221,8 @@ type Querier interface {
 	PartAttachment(ctx context.Context, arg PartAttachmentParams) (Attachment, error)
 	// Only attachments posted on a note: an upload still in flight isn't data.
 	PartAttachments(ctx context.Context, ownerID uuid.UUID) ([]Attachment, error)
+	// The weeks with a goal or retro note on the owner's boards.
+	PartBoardWeeks(ctx context.Context, ownerID uuid.UUID) ([]PartBoardWeeksRow, error)
 	// The kanban part of an export (coregateway ADR-0008). Import keeps each
 	// row's id, or gives every row one derived from the owner when the file is
 	// another account's: a row the owner already has is skipped (ON CONFLICT
@@ -235,6 +237,9 @@ type Querier interface {
 	PartForeignIDs(ctx context.Context, arg PartForeignIDsParams) ([]PartForeignIDsRow, error)
 	PartImportAttachment(ctx context.Context, arg PartImportAttachmentParams) (int64, error)
 	PartImportBoard(ctx context.Context, arg PartImportBoardParams) (int64, error)
+	PartImportBoardWeek(ctx context.Context, arg PartImportBoardWeekParams) (int64, error)
+	// A card that was planned (or sent to the Backlog) carries a "week" edit
+	// time, so switching its board to weekly won't plan it again (ADR-0008).
 	PartImportCard(ctx context.Context, arg PartImportCardParams) (int64, error)
 	PartImportCardLabel(ctx context.Context, arg PartImportCardLabelParams) error
 	PartImportColumn(ctx context.Context, arg PartImportColumnParams) (int64, error)

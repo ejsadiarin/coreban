@@ -123,7 +123,25 @@ func TestKanbanPartValidatesAgainstItsSchema(t *testing.T) {
 	owner := uuid.New()
 	seed(t, pool, owner)
 	file := exportOf(t, router(t, owner, nil))
+	schema := partSchema(t)
+	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(inst); err != nil {
+		t.Fatalf("export does not validate: %v\n%s", err, file)
+	}
+	var loose map[string]any
+	_ = json.Unmarshal(file, &loose)
+	loose["data"].(map[string]any)["notes"].([]any)[0].(map[string]any)["owner_id"] = owner.String()
+	if schema.Validate(loose) == nil {
+		t.Error("a stray owner_id validates")
+	}
+}
 
+// partSchema is the kanban part's published JSON schema, compiled.
+func partSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
 	raw, err := os.ReadFile("../../schemas/kanban.v1.json")
 	if err != nil {
 		t.Fatal(err)
@@ -141,19 +159,7 @@ func TestKanbanPartValidatesAgainstItsSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(file))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Validate(inst); err != nil {
-		t.Fatalf("export does not validate: %v\n%s", err, file)
-	}
-	var loose map[string]any
-	_ = json.Unmarshal(file, &loose)
-	loose["data"].(map[string]any)["notes"].([]any)[0].(map[string]any)["owner_id"] = owner.String()
-	if schema.Validate(loose) == nil {
-		t.Error("a stray owner_id validates")
-	}
+	return schema
 }
 
 // Importing your own export changes nothing: every row is already yours.

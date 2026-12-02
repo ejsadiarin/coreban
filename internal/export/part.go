@@ -44,12 +44,17 @@ type Data struct {
 	Notes     []Note     `json:"notes"`
 }
 
+// Board is a board with its cadence (coreban ADR-0008): continuous when a
+// file made before weekly boards leaves it out.
 type Board struct {
-	ID        uuid.UUID  `json:"id"`
-	Name      string     `json:"name"`
-	Columns   []Column   `json:"columns"`
-	Labels    []Label    `json:"labels"`
-	Cards     []Card     `json:"cards"`
+	ID      uuid.UUID `json:"id"`
+	Name    string    `json:"name"`
+	Cadence string    `json:"cadence"`
+	Columns []Column  `json:"columns"`
+	Labels  []Label   `json:"labels"`
+	Cards   []Card    `json:"cards"`
+	// Weeks are the board's weeks with a goal or retro note.
+	Weeks     []Week     `json:"weeks"`
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
@@ -69,6 +74,35 @@ type Label struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 }
 
+// Week is one week of a board, by its Monday, with its goal and retro note.
+type Week struct {
+	Week  string  `json:"week"`
+	Goal  *string `json:"goal"`
+	Retro *string `json:"retro"`
+}
+
+// Plan is a card's week (its Monday), or null for the Backlog; left out
+// for a card never planned, which switching its board to weekly plans.
+type Plan struct {
+	Set  bool
+	Week *string
+}
+
+// IsZero is a card never planned, whose week the part leaves out.
+func (p Plan) IsZero() bool { return !p.Set }
+
+// MarshalJSON writes the week, or null for the Backlog.
+func (p Plan) MarshalJSON() ([]byte, error) { return json.Marshal(p.Week) }
+
+// UnmarshalJSON reads a week that is there, null meaning the Backlog.
+func (p *Plan) UnmarshalJSON(raw []byte) error {
+	p.Set = true
+	return json.Unmarshal(raw, &p.Week)
+}
+
+// Card is a card with where it stands in its board's weeks: Week its
+// plan, Weeks every week it was planned into and Slipped those it slipped
+// out of (coreban ADR-0008).
 type Card struct {
 	ID          uuid.UUID   `json:"id"`
 	ColumnID    uuid.UUID   `json:"column_id"`
@@ -79,6 +113,9 @@ type Card struct {
 	DueAt       *time.Time  `json:"due_at"`
 	ArchivedAt  *time.Time  `json:"archived_at"`
 	Labels      []uuid.UUID `json:"labels"`
+	Week        Plan        `json:"week,omitzero"`
+	Weeks       []string    `json:"weeks"`
+	Slipped     []string    `json:"slipped"`
 	CreatedAt   *time.Time  `json:"created_at,omitempty"`
 	UpdatedAt   *time.Time  `json:"updated_at,omitempty"`
 }

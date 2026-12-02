@@ -47,11 +47,11 @@ const (
 	fieldRetro = "retro"
 )
 
-// maxGoal bounds a week goal, a line of what the week is for, and maxRetro
+// MaxGoal bounds a week goal, a line of what the week is for, and MaxRetro
 // a retro note, in characters.
 const (
-	maxGoal  = 500
-	maxRetro = 20000
+	MaxGoal  = 500
+	MaxRetro = 20000
 )
 
 // TextEdit is an edit of an optional text field: Set false leaves it as it

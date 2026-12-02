@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/ejsadiarin/coreban/main/schemas/kanban.v1.json",
   "title": "coregateway kanban part, version 1",
-  "description": "One owner's coreban data: boards with columns, labels and cards, reminders, and Feed notes with their attachments' metadata (coregateway ADR-0008). Ids are kept on import; a row the importing owner already has is skipped. Attachment files are not included.",
+  "description": "One owner's coreban data: boards with their cadence, columns, labels and cards (with their week plans and history) and week goals and retro notes, reminders, and Feed notes with their attachments' metadata (coregateway ADR-0008). Ids are kept on import; a row the importing owner already has is skipped. Attachment files are not included.",
   "type": "object",
   "required": ["format", "version", "exported_at", "data"],
   "properties": {
@@ -35,9 +35,11 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "name": { "$ref": "#/$defs/name" },
+        "cadence": { "description": "How the board is time-boxed (coreban ADR-0008); continuous when absent.", "enum": ["continuous", "weekly"] },
         "columns": { "type": "array", "items": { "$ref": "#/$defs/column" } },
         "labels": { "type": "array", "items": { "$ref": "#/$defs/label" } },
         "cards": { "type": "array", "items": { "$ref": "#/$defs/card" } },
+        "weeks": { "description": "The board's weeks with a goal or retro note.", "type": "array", "items": { "$ref": "#/$defs/week" } },
         "created_at": { "$ref": "#/$defs/optionalTime" },
         "updated_at": { "$ref": "#/$defs/optionalTime" }
       }
@@ -65,6 +67,17 @@
         "created_at": { "$ref": "#/$defs/optionalTime" }
       }
     },
+    "monday": { "description": "A week, by the date of its Monday.", "type": "string", "format": "date" },
+    "week": {
+      "type": "object",
+      "required": ["week"],
+      "additionalProperties": false,
+      "properties": {
+        "week": { "$ref": "#/$defs/monday" },
+        "goal": { "type": ["string", "null"], "pattern": "\\S", "maxLength": 500 },
+        "retro": { "type": ["string", "null"], "pattern": "\\S", "maxLength": 20000 }
+      }
+    },
     "card": {
       "type": "object",
       "required": ["id", "column_id", "title", "description", "position", "labels"],
@@ -79,6 +92,9 @@
         "due_at": { "$ref": "#/$defs/optionalTime" },
         "archived_at": { "$ref": "#/$defs/optionalTime" },
         "labels": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "week": { "description": "The week the card is planned into, or null for the Backlog; absent for a card never planned.", "anyOf": [{ "$ref": "#/$defs/monday" }, { "type": "null" }] },
+        "weeks": { "description": "Every week the card was planned into, oldest first.", "type": "array", "items": { "$ref": "#/$defs/monday" } },
+        "slipped": { "description": "The weeks the card slipped out of unfinished.", "type": "array", "items": { "$ref": "#/$defs/monday" } },
         "created_at": { "$ref": "#/$defs/optionalTime" },
         "updated_at": { "$ref": "#/$defs/optionalTime" }
       }
