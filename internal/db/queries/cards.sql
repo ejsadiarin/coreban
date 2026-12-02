@@ -21,7 +21,7 @@ VALUES ($1, $2, $3, $4,
 ON CONFLICT (id) DO NOTHING;
 
 -- name: GetCard :one
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -29,7 +29,7 @@ WHERE k.id = $1 AND k.board_id = $2 AND b.owner_id = $3;
 
 -- name: ListBoardCards :many
 -- The board's cards in priority order; archived cards are left out.
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -38,7 +38,7 @@ ORDER BY k.position, k.id;
 
 -- name: ListArchivedCards :many
 -- Most recently archived first.
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -123,3 +123,36 @@ WHERE id = sqlc.arg(id)
 DELETE FROM cards k
 USING boards b
 WHERE k.id = $1 AND k.board_id = $2 AND b.id = k.board_id AND b.owner_id = $3;
+
+-- name: CarryOverCards :exec
+-- Before any read or write of the owner's cards (ADR-0008): every card on
+-- their weekly boards still neither completed nor archived in a week that
+-- has ended moves into current_week, slipping out of each week it passes
+-- through. Nothing changes a card between its week ending and the next
+-- time coreban touches the owner's cards, so this gives the same outcome
+-- however late it runs. It isn't an edit: the card's "week" edit time
+-- stays that of the owner's last plan.
+UPDATE cards k
+SET weeks = k.weeks || ARRAY(
+        SELECT g::date FROM generate_series((k.week + 7)::timestamp, sqlc.arg(current_week)::date::timestamp, interval '7 days') g),
+    slipped = k.slipped || ARRAY(
+        SELECT g::date FROM generate_series(k.week::timestamp, (sqlc.arg(current_week)::date - 7)::timestamp, interval '7 days') g),
+    week = sqlc.arg(current_week)::date
+FROM columns c, boards b
+WHERE b.owner_id = sqlc.arg(owner_id) AND b.cadence = 'weekly'
+  AND k.board_id = b.id AND c.id = k.column_id
+  AND k.week < sqlc.arg(current_week)::date
+  AND k.archived_at IS NULL AND c.status <> 'done';
+
+-- name: BringBackReopenedCards :exec
+-- After a write that CarryOverCards preceded: a card it left in an ended
+-- week, completed or archived, that the write reopened or restored (or a
+-- board switched back to weekly) comes into current_week without slipping.
+UPDATE cards k
+SET weeks = array_append(k.weeks, sqlc.arg(current_week)::date),
+    week = sqlc.arg(current_week)::date
+FROM columns c, boards b
+WHERE b.owner_id = sqlc.arg(owner_id) AND b.cadence = 'weekly'
+  AND k.board_id = b.id AND c.id = k.column_id
+  AND k.week < sqlc.arg(current_week)::date
+  AND k.archived_at IS NULL AND c.status <> 'done';

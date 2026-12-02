@@ -70,6 +70,12 @@ migrates at start.
   own columns, and a card remembers every week it was planned into.
 - Switching to weekly plans every unfinished card never planned into this
   week; switching back keeps the plans but hides them.
+- **Carry-over**: when a week ends, a card in it that isn't completed or
+  archived moves into the next week and slips out of the one it left
+  (`slipped` lists those weeks). It runs whenever coreban next touches the
+  owner's cards, so the outcome is the same however late that is. A card
+  reopened or restored after its week ended comes back into this week
+  without slipping.
 
 **Cards**
 - A title and a markdown description, in a column; drag between and within

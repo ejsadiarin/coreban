@@ -31,14 +31,7 @@ const (
 )
 
 // A week is named by its Monday: a date at midnight UTC, the way a DATE
-// column reads back.
-
-// weekOf is the week holding t in loc, the owner's timezone.
-func weekOf(t time.Time, loc *time.Location) time.Time {
-	y, m, d := t.In(loc).Date()
-	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	return day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
-}
+// column reads back (weeks.Of).
 
 // ErrNotWeekly is returned for planning a card on a board that isn't
 // weekly.
@@ -128,6 +121,15 @@ func pgWeeks(ws []time.Time) []pgtype.Date {
 	out := make([]pgtype.Date, len(ws))
 	for i, w := range ws {
 		out[i] = pgtype.Date{Time: w, Valid: true}
+	}
+	return out
+}
+
+// formatWeeks writes a DATE[] column of weeks as their Mondays.
+func formatWeeks(ds []pgtype.Date) []string {
+	out := make([]string, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, formatWeek(d.Time))
 	}
 	return out
 }

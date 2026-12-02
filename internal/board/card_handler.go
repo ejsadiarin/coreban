@@ -97,11 +97,7 @@ func (h *Handler) createCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan.Queued = n.IDGiven || req.EditedAt != nil
-	current, _, ok := h.currentWeek(w, r, owner)
-	if !ok {
-		return
-	}
-	c, created, err := h.Store.CreateCard(r.Context(), owner, boardID, req.ColumnID, n, title, link, plan, current)
+	c, created, err := h.Store.CreateCard(r.Context(), owner, boardID, req.ColumnID, n, title, link, plan)
 	if !respondCardError(w, err, "failed to create card") {
 		respondZoned(h, w, r, owner, createdStatus(created), c)
 	}
@@ -243,12 +239,13 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan.Queued = req.EditedAt != nil
-	current, loc, ok := h.currentWeek(w, r, owner)
-	if !ok {
-		return
-	}
 	e := CardEdit{Title: req.Title, Description: req.Description, Archived: req.Archived, Plan: plan}
 	if len(req.Due) > 0 {
+		loc, err := h.Settings.Zone(r.Context(), owner)
+		if err != nil {
+			helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your timezone")
+			return
+		}
 		due, err := parseDue(req.Due, loc)
 		if err != nil {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
@@ -256,7 +253,7 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 		}
 		e.SetDue, e.Due = true, due
 	}
-	c, err := h.Store.EditCard(r.Context(), owner, boardID, cardID, e, at, current)
+	c, err := h.Store.EditCard(r.Context(), owner, boardID, cardID, e, at)
 	if !respondCardError(w, err, "failed to edit card") {
 		respondZoned(h, w, r, owner, http.StatusOK, c)
 	}

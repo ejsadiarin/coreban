@@ -123,6 +123,9 @@ func (s *Store) AddColumn(ctx context.Context, owner, boardID uuid.UUID, n New, 
 // ownedColumn reads one of the owner's columns, with its cards, from
 // whichever board it is on.
 func (s *Store) ownedColumn(ctx context.Context, owner, id uuid.UUID) (Column, error) {
+	if _, err := s.catchUp(ctx, owner); err != nil {
+		return Column{}, err
+	}
 	q := s.queries()
 	boardID, err := q.GetOwnedColumn(ctx, dbgen.GetOwnedColumnParams{ID: id, OwnerID: owner})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -139,8 +142,7 @@ func (s *Store) ownedColumn(ctx context.Context, owner, id uuid.UUID) (Column, e
 // changes only when at is no older than its last edit (ADR-0007).
 func (s *Store) EditColumn(ctx context.Context, owner, boardID, id uuid.UUID, e ColumnEdit, at time.Time) (Column, error) {
 	var c Column
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
+	err := s.write(ctx, owner, func(q *dbgen.Queries, _ time.Time) error {
 		if err := lockBoard(ctx, q, owner, boardID); err != nil {
 			return err
 		}
@@ -170,6 +172,8 @@ func (s *Store) EditColumn(ctx context.Context, owner, boardID, id uuid.UUID, e 
 		if err := q.UpdateColumn(ctx, p); err != nil {
 			return fmt.Errorf("update column: %w", err)
 		}
+		return nil
+	}, func(q *dbgen.Queries) (err error) {
 		c, err = columnWithCards(ctx, q, boardID, id)
 		return err
 	})
@@ -182,6 +186,9 @@ func (s *Store) EditColumn(ctx context.Context, owner, boardID, id uuid.UUID, e 
 // rewritten, unless repeated moves have exhausted the gap between its
 // neighbours, in which case the board's columns are renumbered first.
 func (s *Store) MoveColumn(ctx context.Context, owner, boardID, id uuid.UUID, index int, at time.Time) (Column, error) {
+	if _, err := s.catchUp(ctx, owner); err != nil {
+		return Column{}, err
+	}
 	var c Column
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)

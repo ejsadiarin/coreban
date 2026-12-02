@@ -58,6 +58,7 @@ type Card struct {
 	FieldEditedAt []byte             `json:"field_edited_at"`
 	Week          pgtype.Date        `json:"week"`
 	Weeks         []pgtype.Date      `json:"weeks"`
+	Slipped       []pgtype.Date      `json:"slipped"`
 }
 
 type CardLabel struct {

@@ -12,6 +12,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/note"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 	"github.com/ejsadiarin/coreban/internal/settings"
+	"github.com/ejsadiarin/coreban/internal/weeks"
 )
 
 // Server holds the dependencies for the coreban API.
@@ -27,6 +28,9 @@ type Server struct {
 	Notes        *note.Handler
 	Attachments  *attachment.Handler
 	Export       *export.Handler
+	// Weeks is the clock weekly boards plan and carry over by (ADR-0008),
+	// shared by every part that touches cards. Tests may move it.
+	Weeks *weeks.Clock
 }
 
 // New wires a Server. It panics on a nil authenticate: serving the API
@@ -36,6 +40,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		panic("server: authenticate middleware is required")
 	}
 	settingsStore := &settings.Store{Pool: pool}
+	clock := &weeks.Clock{Now: time.Now, Zones: settingsStore}
 	reminders := &reminder.Handler{
 		Store:    &reminder.Store{Pool: pool},
 		Settings: settingsStore,
@@ -45,12 +50,13 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 	return &Server{
 		Pool:         pool,
 		authenticate: authenticate,
-		Boards:       &board.Handler{Store: &board.Store{Pool: pool}, Settings: settingsStore},
+		Weeks:        clock,
+		Boards:       &board.Handler{Store: &board.Store{Pool: pool, Weeks: clock}, Settings: settingsStore},
 		Settings:     &settings.Handler{Store: settingsStore},
 		Reminders:    reminders,
 		// Linked reminders render as the Reminders page shows them, with
 		// the same clock and cap the server is given.
-		Notes:       &note.Handler{Store: &note.Store{Pool: pool, Reminders: reminders.Render}, Zones: settingsStore},
+		Notes:       &note.Handler{Store: &note.Store{Pool: pool, Reminders: reminders.Render, Weeks: clock}, Zones: settingsStore},
 		Attachments: &attachment.Handler{Store: &attachment.Store{Pool: pool}, Quota: attachment.DefaultQuota},
 		// The kanban part of the official export (coregateway ADR-0008),
 		// held to the same reminder cap.

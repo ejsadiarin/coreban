@@ -48,10 +48,7 @@ func cardFromRow(r dbgen.GetCardRow) Card {
 	}
 	if Cadence(r.Cadence) == CadenceWeekly {
 		c.Week = Plan{set: true, Week: dateOrNil(r.Week)}
-		c.Weeks = make([]string, 0, len(r.Weeks))
-		for _, w := range weeksFromPG(r.Weeks) {
-			c.Weeks = append(c.Weeks, formatWeek(w))
-		}
+		c.Weeks, c.Slipped = formatWeeks(r.Weeks), formatWeeks(r.Slipped)
 	}
 	return c
 }
@@ -79,18 +76,17 @@ func lockColumn(ctx context.Context, q *dbgen.Queries, owner, boardID, column uu
 // boards, a column not on the board is ErrColumnNotFound. A card the owner already holds
 // under a web-picked id comes back as it is (created false); one another
 // owner holds is offline.ErrIDTaken. On a weekly board the card goes into
-// plan's week, or current (the current week) when plan isn't given; a
+// plan's week, or the current week when plan isn't given; a
 // week on a continuous board is ErrNotWeekly, one already ended
 // ErrPastWeek.
-func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target, plan PlanChoice, current time.Time) (c Card, created bool, err error) {
+func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target, plan PlanChoice) (c Card, created bool, err error) {
 	if n.IDGiven {
 		if c, err = s.ownedCard(ctx, owner, n.ID); !errors.Is(err, ErrCardNotFound) {
 			return c, false, err
 		}
 	}
 	gone := false
-	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
+	err = s.write(ctx, owner, func(q *dbgen.Queries, current time.Time) error {
 		err := ErrColumnNotFound
 		if column != uuid.Nil {
 			err = lockColumn(ctx, q, owner, boardID, column)
@@ -129,6 +125,8 @@ func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID
 				return err
 			}
 		}
+		return nil
+	}, func(q *dbgen.Queries) (err error) {
 		c, err = readCard(ctx, q, owner, boardID, n.ID)
 		return err
 	})
@@ -163,6 +161,9 @@ func firstColumnIfGone(ctx context.Context, q *dbgen.Queries, owner, boardID, co
 
 // ownedCard reads one of the owner's cards from whichever board it is on.
 func (s *Store) ownedCard(ctx context.Context, owner, id uuid.UUID) (Card, error) {
+	if _, err := s.catchUp(ctx, owner); err != nil {
+		return Card{}, err
+	}
 	q := s.queries()
 	row, err := q.GetOwnedCard(ctx, dbgen.GetOwnedCardParams{ID: id, OwnerID: owner})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -176,6 +177,9 @@ func (s *Store) ownedCard(ctx context.Context, owner, id uuid.UUID) (Card, error
 
 // GetCard returns one card on one of the owner's boards.
 func (s *Store) GetCard(ctx context.Context, owner, boardID, id uuid.UUID) (Card, error) {
+	if _, err := s.catchUp(ctx, owner); err != nil {
+		return Card{}, err
+	}
 	return readCard(ctx, s.queries(), owner, boardID, id)
 }
 
@@ -212,13 +216,12 @@ type CardEdit struct {
 
 // EditCard changes a card's title, markdown description, due, whether it
 // is archived, or its week. Each field changes only when at is no older
-// than its last edit (ADR-0007). current is the current week: a card is
-// planned into it or a later one (else ErrPastWeek), never out of a week
-// before it (ErrWeekEnded), and only on a weekly board (ErrNotWeekly).
-func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e CardEdit, at, current time.Time) (Card, error) {
+// than its last edit (ADR-0007). A card is planned into the current week
+// or a later one (else ErrPastWeek), never out of a week that has ended
+// (ErrWeekEnded), and only on a weekly board (ErrNotWeekly).
+func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e CardEdit, at time.Time) (Card, error) {
 	var c Card
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
+	err := s.write(ctx, owner, func(q *dbgen.Queries, current time.Time) error {
 		locked, err := q.LockOwnedCard(ctx, dbgen.LockOwnedCardParams{ID: id, BoardID: boardID, OwnerID: owner})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrCardNotFound
@@ -282,6 +285,8 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 		if err != nil {
 			return fmt.Errorf("archive or restore card: %w", err)
 		}
+		return nil
+	}, func(q *dbgen.Queries) (err error) {
 		c, err = readCard(ctx, q, owner, boardID, id)
 		return err
 	})
@@ -372,11 +377,12 @@ func text(s *string) pgtype.Text {
 func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UUID, index int, at time.Time, queued bool) (Card, error) {
 	var c Card
 	gone, moved := false, false
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
+	err := s.write(ctx, owner, func(q *dbgen.Queries, _ time.Time) error {
 		// Column before card, the same order CreateCard takes: a move that
 		// renumbers the column then never waits on a card row held by a
-		// move that is itself waiting for this column.
+		// move that is itself waiting for this column. (Carry-over, before
+		// this, only holds cards left in a week that has ended: see
+		// weeks.Write.)
 		err := lockColumn(ctx, q, owner, boardID, column)
 		if errors.Is(err, ErrColumnNotFound) && column != uuid.Nil && queued {
 			if column, gone, err = firstColumnIfGone(ctx, q, owner, boardID, column); err == nil {
@@ -412,6 +418,8 @@ func (s *Store) MoveCard(ctx context.Context, owner, boardID, id, column uuid.UU
 			}
 			moved = true
 		}
+		return nil
+	}, func(q *dbgen.Queries) (err error) {
 		c, err = readCard(ctx, q, owner, boardID, id)
 		return err
 	})
@@ -452,6 +460,9 @@ func placeCard(ctx context.Context, q *dbgen.Queries, id, column uuid.UUID, inde
 // keeps only a weekly board's cards in its Backlog (ErrNotWeekly on a
 // continuous board).
 func (s *Store) ListCards(ctx context.Context, owner, boardID uuid.UUID, archived, backlog bool) ([]Card, error) {
+	if _, err := s.catchUp(ctx, owner); err != nil {
+		return nil, err
+	}
 	q := s.queries()
 	board, err := q.GetBoard(ctx, dbgen.GetBoardParams{ID: boardID, OwnerID: owner})
 	if err != nil {

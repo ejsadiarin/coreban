@@ -142,7 +142,7 @@ func (q *Queries) PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]Card
 }
 
 const partCards = `-- name: PartCards :many
-SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at, k.week, k.weeks FROM cards k JOIN boards b ON b.id = k.board_id
+SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at, k.week, k.weeks, k.slipped FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE b.owner_id = $1 ORDER BY k.board_id, k.column_id, k.position, k.id
 `
 
@@ -170,6 +170,7 @@ func (q *Queries) PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, err
 			&i.FieldEditedAt,
 			&i.Week,
 			&i.Weeks,
+			&i.Slipped,
 		); err != nil {
 			return nil, err
 		}

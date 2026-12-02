@@ -39,17 +39,6 @@ func respondZoned[T zoned[T]](h *Handler, w http.ResponseWriter, r *http.Request
 	helper.RespondJSON(w, status, v.inZone(loc))
 }
 
-// currentWeek is the week holding now in the owner's timezone, and that
-// zone. It writes 500 when the zone can't be read.
-func (h *Handler) currentWeek(w http.ResponseWriter, r *http.Request, owner uuid.UUID) (time.Time, *time.Location, bool) {
-	loc, err := h.Settings.Zone(r.Context(), owner)
-	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your timezone")
-		return time.Time{}, nil, false
-	}
-	return weekOf(time.Now(), loc), loc, true
-}
-
 // Mount registers the boards routes on r.
 func (h *Handler) Mount(r chi.Router) {
 	r.Get("/", h.list)
@@ -205,11 +194,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	week, _, ok := h.currentWeek(w, r, owner)
-	if !ok {
-		return
-	}
-	b, created, err := h.Store.Create(r.Context(), owner, n, req.Name, columnIDs, week)
+	b, created, err := h.Store.Create(r.Context(), owner, n, req.Name, columnIDs)
 	if !respondStoreError(w, err, "failed to create board") {
 		respondZoned(h, w, r, owner, createdStatus(created), b)
 	}
@@ -224,16 +209,14 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	week, _, ok := h.currentWeek(w, r, owner)
-	if !ok {
-		return
-	}
+	var week *time.Time
 	if raw := r.URL.Query().Get("week"); raw != "" {
-		var err error
-		if week, err = parseWeek(raw); err != nil {
+		asked, err := parseWeek(raw)
+		if err != nil {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		week = &asked
 	}
 	b, err := h.Store.Get(r.Context(), owner, id, week)
 	if !respondStoreError(w, err, "failed to fetch board") {
@@ -281,11 +264,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	week, _, ok := h.currentWeek(w, r, owner)
-	if !ok {
-		return
-	}
-	b, err := h.Store.Edit(r.Context(), owner, id, BoardEdit{Name: req.Name, Cadence: req.Cadence}, at, week)
+	b, err := h.Store.Edit(r.Context(), owner, id, BoardEdit{Name: req.Name, Cadence: req.Cadence}, at)
 	if !respondStoreError(w, err, "failed to edit board") {
 		respondZoned(h, w, r, owner, http.StatusOK, b)
 	}

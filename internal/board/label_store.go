@@ -201,6 +201,9 @@ func (s *Store) DeleteLabel(ctx context.Context, owner, boardID, id uuid.UUID) e
 // edit time (ADR-0007): the change applies (applied) only when at is no
 // older than that label's last change on the card.
 func (s *Store) SetCardLabel(ctx context.Context, owner, boardID, cardID, labelID uuid.UUID, on bool, at time.Time) (c Card, applied bool, err error) {
+	if _, err := s.catchUp(ctx, owner); err != nil {
+		return Card{}, false, err
+	}
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := ownedBoard(ctx, q, owner, boardID); err != nil {

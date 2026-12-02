@@ -21,6 +21,61 @@ func (q *Queries) ArchiveCard(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const bringBackReopenedCards = `-- name: BringBackReopenedCards :exec
+UPDATE cards k
+SET weeks = array_append(k.weeks, $1::date),
+    week = $1::date
+FROM columns c, boards b
+WHERE b.owner_id = $2 AND b.cadence = 'weekly'
+  AND k.board_id = b.id AND c.id = k.column_id
+  AND k.week < $1::date
+  AND k.archived_at IS NULL AND c.status <> 'done'
+`
+
+type BringBackReopenedCardsParams struct {
+	CurrentWeek pgtype.Date `json:"current_week"`
+	OwnerID     uuid.UUID   `json:"owner_id"`
+}
+
+// After a write that CarryOverCards preceded: a card it left in an ended
+// week, completed or archived, that the write reopened or restored (or a
+// board switched back to weekly) comes into current_week without slipping.
+func (q *Queries) BringBackReopenedCards(ctx context.Context, arg BringBackReopenedCardsParams) error {
+	_, err := q.db.Exec(ctx, bringBackReopenedCards, arg.CurrentWeek, arg.OwnerID)
+	return err
+}
+
+const carryOverCards = `-- name: CarryOverCards :exec
+UPDATE cards k
+SET weeks = k.weeks || ARRAY(
+        SELECT g::date FROM generate_series((k.week + 7)::timestamp, $1::date::timestamp, interval '7 days') g),
+    slipped = k.slipped || ARRAY(
+        SELECT g::date FROM generate_series(k.week::timestamp, ($1::date - 7)::timestamp, interval '7 days') g),
+    week = $1::date
+FROM columns c, boards b
+WHERE b.owner_id = $2 AND b.cadence = 'weekly'
+  AND k.board_id = b.id AND c.id = k.column_id
+  AND k.week < $1::date
+  AND k.archived_at IS NULL AND c.status <> 'done'
+`
+
+type CarryOverCardsParams struct {
+	CurrentWeek pgtype.Date `json:"current_week"`
+	OwnerID     uuid.UUID   `json:"owner_id"`
+}
+
+// Before any read or write of the owner's cards (ADR-0008): every card on
+// their weekly boards still neither completed nor archived in a week that
+// has ended moves into current_week, slipping out of each week it passes
+// through. Nothing changes a card between its week ending and the next
+// time coreban touches the owner's cards, so this gives the same outcome
+// however late it runs. It isn't an edit: the card's "week" edit time
+// stays that of the owner's last plan.
+func (q *Queries) CarryOverCards(ctx context.Context, arg CarryOverCardsParams) error {
+	_, err := q.db.Exec(ctx, carryOverCards, arg.CurrentWeek, arg.OwnerID)
+	return err
+}
+
 const createCard = `-- name: CreateCard :execrows
 INSERT INTO cards (id, board_id, column_id, title, position, field_edited_at, week, weeks)
 VALUES ($1, $2, $3, $4,
@@ -78,7 +133,7 @@ func (q *Queries) DeleteCard(ctx context.Context, arg DeleteCardParams) (int64, 
 }
 
 const getCard = `-- name: GetCard :one
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -106,6 +161,7 @@ type GetCardRow struct {
 	Cadence     string             `json:"cadence"`
 	Week        pgtype.Date        `json:"week"`
 	Weeks       []pgtype.Date      `json:"weeks"`
+	Slipped     []pgtype.Date      `json:"slipped"`
 }
 
 func (q *Queries) GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error) {
@@ -126,12 +182,13 @@ func (q *Queries) GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, e
 		&i.Cadence,
 		&i.Week,
 		&i.Weeks,
+		&i.Slipped,
 	)
 	return i, err
 }
 
 const listArchivedCards = `-- name: ListArchivedCards :many
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -154,6 +211,7 @@ type ListArchivedCardsRow struct {
 	Cadence     string             `json:"cadence"`
 	Week        pgtype.Date        `json:"week"`
 	Weeks       []pgtype.Date      `json:"weeks"`
+	Slipped     []pgtype.Date      `json:"slipped"`
 }
 
 // Most recently archived first.
@@ -181,6 +239,7 @@ func (q *Queries) ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]L
 			&i.Cadence,
 			&i.Week,
 			&i.Weeks,
+			&i.Slipped,
 		); err != nil {
 			return nil, err
 		}
@@ -193,7 +252,7 @@ func (q *Queries) ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]L
 }
 
 const listBoardCards = `-- name: ListBoardCards :many
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -216,6 +275,7 @@ type ListBoardCardsRow struct {
 	Cadence     string             `json:"cadence"`
 	Week        pgtype.Date        `json:"week"`
 	Weeks       []pgtype.Date      `json:"weeks"`
+	Slipped     []pgtype.Date      `json:"slipped"`
 }
 
 // The board's cards in priority order; archived cards are left out.
@@ -243,6 +303,7 @@ func (q *Queries) ListBoardCards(ctx context.Context, boardID uuid.UUID) ([]List
 			&i.Cadence,
 			&i.Week,
 			&i.Weeks,
+			&i.Slipped,
 		); err != nil {
 			return nil, err
 		}

@@ -93,6 +93,9 @@ type Card struct {
 	// Weeks is every week the card has been planned into, oldest first,
 	// on a weekly board.
 	Weeks []string `json:"weeks,omitzero"`
+	// Slipped is every week the card slipped out of by carry-over, oldest
+	// first, on a weekly board: it has carried over len(Slipped) times.
+	Slipped []string `json:"slipped,omitzero"`
 	// ColumnGone is set on a card just created for, or moved to, a column
 	// that is gone: it went to the board's first column instead (ADR-0007).
 	ColumnGone bool `json:"column_gone,omitempty"`

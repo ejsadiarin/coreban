@@ -13,6 +13,7 @@ import (
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/offline"
+	"github.com/ejsadiarin/coreban/internal/weeks"
 )
 
 // Store persists boards through the sqlc queries in
@@ -20,6 +21,36 @@ import (
 // owner_id: an owner can never read or change another owner's board.
 type Store struct {
 	Pool *pgxpool.Pool
+	// Weeks says which week it is for an owner, which weekly boards plan
+	// and carry over by (ADR-0008).
+	Weeks *weeks.Clock
+}
+
+// write runs fn in a transaction as a card write (weeks.Write), with the
+// owner's current week, then read (when not nil) in the same transaction:
+// a response read there shows every card the write brought back.
+func (s *Store) write(ctx context.Context, owner uuid.UUID, fn func(q *dbgen.Queries, current time.Time) error, read func(q *dbgen.Queries) error) error {
+	current, err := s.Weeks.Current(ctx, owner)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := weeks.Write(ctx, q, owner, current, func() error { return fn(q, current) }); err != nil || read == nil {
+			return err
+		}
+		return read(q)
+	})
+}
+
+// catchUp carries over the owner's cards before a read, so it shows each
+// card in the week it is in now, and returns the owner's current week.
+func (s *Store) catchUp(ctx context.Context, owner uuid.UUID) (time.Time, error) {
+	current, err := s.Weeks.Current(ctx, owner)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return current, weeks.CarryOver(ctx, s.queries(), owner, current)
 }
 
 func (s *Store) queries() *dbgen.Queries { return dbgen.New(s.Pool) }
@@ -29,11 +60,9 @@ func (s *Store) queries() *dbgen.Queries { return dbgen.New(s.Pool) }
 // (created false); one another owner holds is offline.ErrIDTaken. When
 // columnIDs is given (one per default column), the columns take those ids
 // so cards made offline can name them before the board syncs (coreban#43).
-// week is the current week, which a resend of a board since made weekly
-// shows.
-func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string, columnIDs []uuid.UUID, week time.Time) (b Board, created bool, err error) {
+func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string, columnIDs []uuid.UUID) (b Board, created bool, err error) {
 	if n.IDGiven {
-		if b, err = s.Get(ctx, owner, n.ID, week); !errors.Is(err, ErrNotFound) {
+		if b, err = s.Get(ctx, owner, n.ID, nil); !errors.Is(err, ErrNotFound) {
 			return b, false, err
 		}
 	}
@@ -74,7 +103,7 @@ func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string,
 	})
 	if errors.Is(err, errIDTaken) {
 		// A resend that raced the first send, or another owner's id.
-		if b, err = s.Get(ctx, owner, n.ID, week); errors.Is(err, ErrNotFound) {
+		if b, err = s.Get(ctx, owner, n.ID, nil); errors.Is(err, ErrNotFound) {
 			err = offline.ErrIDTaken
 		}
 		return b, false, err
@@ -98,10 +127,17 @@ func (s *Store) List(ctx context.Context, owner uuid.UUID) ([]Board, error) {
 // Get returns one of the owner's boards with its columns in board order and
 // each column's cards in priority order, read from one snapshot so a
 // concurrent change can't split them. A weekly board's columns hold only
-// the cards planned into week.
-func (s *Store) Get(ctx context.Context, owner, id uuid.UUID, week time.Time) (Board, error) {
+// the cards planned into week, the current week when nil.
+func (s *Store) Get(ctx context.Context, owner, id uuid.UUID, week *time.Time) (Board, error) {
+	current, err := s.catchUp(ctx, owner)
+	if err != nil {
+		return Board{}, err
+	}
+	if week == nil {
+		week = &current
+	}
 	var b Board
-	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
 		func(tx pgx.Tx) error {
 			q := dbgen.New(tx)
 			row, err := q.GetBoard(ctx, dbgen.GetBoardParams{ID: id, OwnerID: owner})
@@ -110,7 +146,7 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID, week time.Time) (B
 			}
 			b = Board{ID: id, Name: row.Name, Cadence: Cadence(row.Cadence), CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time}
 			if b.Cadence == CadenceWeekly {
-				w := formatWeek(week)
+				w := formatWeek(*week)
 				b.Week = &w
 			}
 			cols, err := q.ListColumns(ctx, id)
@@ -127,7 +163,7 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID, week time.Time) (B
 			}
 			byColumn := map[uuid.UUID][]Card{}
 			for _, k := range all {
-				if b.Week != nil && !k.Week.in(week) {
+				if b.Week != nil && !k.Week.in(*week) {
 					continue
 				}
 				byColumn[k.ColumnID] = append(byColumn[k.ColumnID], k)
@@ -157,10 +193,11 @@ type BoardEdit struct {
 // after at (ADR-0007). Switching a board to weekly plans into week (the
 // current one) every card on it that isn't archived or completed and has
 // never been planned, so the board looks the same (ADR-0008); switching
-// back keeps every plan. The board comes back showing week.
-func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e BoardEdit, at, week time.Time) (Board, error) {
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
+// back keeps every plan; cards it left in weeks that have since ended come
+// back into the current week without slipping. The board comes back
+// showing the current week.
+func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e BoardEdit, at time.Time) (Board, error) {
+	err := s.write(ctx, owner, func(q *dbgen.Queries, week time.Time) error {
 		cur, err := q.LockBoardEdits(ctx, dbgen.LockBoardEditsParams{ID: id, OwnerID: owner})
 		if err != nil {
 			return notFound(err)
@@ -188,11 +225,11 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e BoardEdit, at, 
 			})
 		}
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		return Board{}, err
 	}
-	return s.Get(ctx, owner, id, week)
+	return s.Get(ctx, owner, id, nil)
 }
 
 // Delete removes one of the owner's boards and everything on it.

@@ -26,6 +26,18 @@ type Querier interface {
 	// notes included), unposted uploads, posters, and files queued for
 	// deletion that the bucket still holds.
 	AttachmentUsage(ctx context.Context, ownerID uuid.UUID) (int64, error)
+	// After a write that CarryOverCards preceded: a card it left in an ended
+	// week, completed or archived, that the write reopened or restored (or a
+	// board switched back to weekly) comes into current_week without slipping.
+	BringBackReopenedCards(ctx context.Context, arg BringBackReopenedCardsParams) error
+	// Before any read or write of the owner's cards (ADR-0008): every card on
+	// their weekly boards still neither completed nor archived in a week that
+	// has ended moves into current_week, slipping out of each week it passes
+	// through. Nothing changes a card between its week ending and the next
+	// time coreban touches the owner's cards, so this gives the same outcome
+	// however late it runs. It isn't an edit: the card's "week" edit time
+	// stays that of the owner's last plan.
+	CarryOverCards(ctx context.Context, arg CarryOverCardsParams) error
 	// Leases up to max_rows queued files due by now until lease_until, so no
 	// other cleaner takes them meanwhile; the bucket is called after this
 	// commits.

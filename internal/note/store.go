@@ -20,6 +20,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/feedlink"
 	"github.com/ejsadiarin/coreban/internal/offline"
 	"github.com/ejsadiarin/coreban/internal/reminder"
+	"github.com/ejsadiarin/coreban/internal/weeks"
 )
 
 // ReminderRenderer shows reminder rows the way the owner sees their
@@ -37,6 +38,10 @@ type Store struct {
 	// FilesQueued hears that a deleted note queued its attachments' files
 	// for deletion (the attachment cleaner's Wake); nil for none.
 	FilesQueued func()
+	// Weeks is the clock weekly boards carry over by: archiving or
+	// restoring a card through its note follows the weeks as any card
+	// write does (ADR-0008).
+	Weeks *weeks.Clock
 }
 
 func (s *Store) queries() *dbgen.Queries { return dbgen.New(s.Pool) }
@@ -414,76 +419,97 @@ const (
 // edit time (the first snapshot wins).
 func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, error) {
 	var row dbgen.Note
+	var current time.Time
+	if e.Archived != nil {
+		var err error
+		if current, err = s.Weeks.Current(ctx, owner); err != nil {
+			return Note{}, err
+		}
+	}
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		cur, err := q.GetNoteForUpdate(ctx, dbgen.GetNoteForUpdateParams{ID: id, OwnerID: owner})
-		if err != nil {
-			return notFound(err)
-		}
-		times, err := offline.ParseEditTimes(cur.FieldEditedAt)
-		if err != nil {
+		edit := func() error {
+			cur, err := q.GetNoteForUpdate(ctx, dbgen.GetNoteForUpdateParams{ID: id, OwnerID: owner})
+			if err != nil {
+				return notFound(err)
+			}
+			row, err = s.edit(ctx, q, owner, id, cur, e)
 			return err
 		}
-		archivedAt, archivedCard := cur.ArchivedAt, cur.ArchivedCard
-		if e.Archived != nil && times.Apply(fieldArchived, e.EditedAt) {
-			switch {
-			case *e.Archived && !archivedAt.Valid:
-				archivedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
-				times[offline.ArchivedSince] = e.EditedAt
-				if archivedCard, err = archiveRecord(ctx, q, owner, cur, e.EditedAt); err != nil {
-					return err
-				}
-			case !*e.Archived && archivedAt.Valid:
-				archivedAt = pgtype.Timestamptz{}
-				if cur.ArchivedCard && cur.CardID.Valid {
-					if err := q.RestoreCard(ctx, cur.CardID.Bytes); err != nil {
-						return fmt.Errorf("restore card: %w", err)
-					}
-					if err := cardArchiveTimes(ctx, q, cur.CardID.Bytes, e.EditedAt, false); err != nil {
-						return err
-					}
-				}
-				archivedCard = false
-			}
+		// Archiving or restoring may archive or restore a linked card: a
+		// card write (weeks.Write), whose carry-over takes its cards before
+		// the note is locked, the order a card delete takes them in.
+		if e.Archived != nil {
+			return weeks.Write(ctx, q, owner, current, edit)
 		}
-		if e.Snapshot != nil {
-			if !cur.RecordID.Valid {
-				return ErrTakesNoSnapshot
-			}
-			if err := q.SaveRecordSnapshot(ctx, dbgen.SaveRecordSnapshotParams{
-				ID: id, OwnerID: owner, Snapshot: e.Snapshot,
-			}); err != nil {
-				return fmt.Errorf("save snapshot: %w", err)
-			}
-		}
-		body := cur.Body
-		if e.Text != nil {
-			if cur.LinkKind.Valid {
-				return ErrLinked
-			}
-			if times.Wins(fieldText, e.EditedAt) {
-				// An edit made while the note was still live applies
-				// even if it arrives after the archive.
-				if times.MadeWhileArchived(archivedAt.Valid, e.EditedAt) {
-					return ErrArchived
-				}
-				if *e.Text == "" && cur.AttachmentCount == 0 {
-					return ErrTextRequired
-				}
-				times.Apply(fieldText, e.EditedAt)
-				body = pgtype.Text{String: *e.Text, Valid: *e.Text != ""}
-			}
-		}
-		row, err = q.UpdateNote(ctx, dbgen.UpdateNoteParams{
-			ID: id, OwnerID: owner, Body: body, ArchivedAt: archivedAt, ArchivedCard: archivedCard,
-			FieldEditedAt: times.JSON(),
-		})
-		return err
+		return edit()
 	})
 	if err != nil {
 		return Note{}, err
 	}
 	return s.one(ctx, owner, row)
+}
+
+// edit applies e to the locked note cur, in its transaction.
+func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID, cur dbgen.Note, e Edit) (dbgen.Note, error) {
+	times, err := offline.ParseEditTimes(cur.FieldEditedAt)
+	if err != nil {
+		return dbgen.Note{}, err
+	}
+	archivedAt, archivedCard := cur.ArchivedAt, cur.ArchivedCard
+	if e.Archived != nil && times.Apply(fieldArchived, e.EditedAt) {
+		switch {
+		case *e.Archived && !archivedAt.Valid:
+			archivedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+			times[offline.ArchivedSince] = e.EditedAt
+			if archivedCard, err = archiveRecord(ctx, q, owner, cur, e.EditedAt); err != nil {
+				return dbgen.Note{}, err
+			}
+		case !*e.Archived && archivedAt.Valid:
+			archivedAt = pgtype.Timestamptz{}
+			if cur.ArchivedCard && cur.CardID.Valid {
+				if err := q.RestoreCard(ctx, cur.CardID.Bytes); err != nil {
+					return dbgen.Note{}, fmt.Errorf("restore card: %w", err)
+				}
+				if err := cardArchiveTimes(ctx, q, cur.CardID.Bytes, e.EditedAt, false); err != nil {
+					return dbgen.Note{}, err
+				}
+			}
+			archivedCard = false
+		}
+	}
+	if e.Snapshot != nil {
+		if !cur.RecordID.Valid {
+			return dbgen.Note{}, ErrTakesNoSnapshot
+		}
+		if err := q.SaveRecordSnapshot(ctx, dbgen.SaveRecordSnapshotParams{
+			ID: id, OwnerID: owner, Snapshot: e.Snapshot,
+		}); err != nil {
+			return dbgen.Note{}, fmt.Errorf("save snapshot: %w", err)
+		}
+	}
+	body := cur.Body
+	if e.Text != nil {
+		if cur.LinkKind.Valid {
+			return dbgen.Note{}, ErrLinked
+		}
+		if times.Wins(fieldText, e.EditedAt) {
+			// An edit made while the note was still live applies
+			// even if it arrives after the archive.
+			if times.MadeWhileArchived(archivedAt.Valid, e.EditedAt) {
+				return dbgen.Note{}, ErrArchived
+			}
+			if *e.Text == "" && cur.AttachmentCount == 0 {
+				return dbgen.Note{}, ErrTextRequired
+			}
+			times.Apply(fieldText, e.EditedAt)
+			body = pgtype.Text{String: *e.Text, Valid: *e.Text != ""}
+		}
+	}
+	return q.UpdateNote(ctx, dbgen.UpdateNoteParams{
+		ID: id, OwnerID: owner, Body: body, ArchivedAt: archivedAt, ArchivedCard: archivedCard,
+		FieldEditedAt: times.JSON(),
+	})
 }
 
 // archiveRecord does to a note's record what archiving the note does: its

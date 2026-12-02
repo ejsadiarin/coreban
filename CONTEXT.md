@@ -33,7 +33,7 @@ To put a card into a week: the current week or a future one, never a past one. A
 _Avoid_: schedule, assign, commit
 
 **Carry-over**:
-What happens to a card still not completed or archived when its week ends: it moves into the next week by itself and counts as slipped in the week it left.
+What happens to a card still not completed or archived when its week ends: it moves into the next week by itself and counts as slipped in the week it left. A card completed or archived in its week stays there; reopened or restored after that week ended, it comes into the current week without slipping. Weeks a board spends continuous are never slips.
 _Avoid_: rollover, spillover, move
 
 **Week goal**:
