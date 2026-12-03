@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -542,6 +543,9 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 			times.Apply(fieldText, e.EditedAt)
 			body = pgtype.Text{String: *e.Text, Valid: *e.Text != ""}
 		}
+	}
+	if !pageMadeAt.Valid && utf8.RuneCountInString(body.String) > MaxTextLength {
+		return dbgen.Note{}, ErrTooLongForNote
 	}
 	return q.UpdateNote(ctx, dbgen.UpdateNoteParams{
 		ID: id, OwnerID: owner, Body: body, ArchivedAt: archivedAt, ArchivedCard: archivedCard,

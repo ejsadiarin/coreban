@@ -113,7 +113,7 @@ A note the owner marked to keep close at hand. It stays in its place in the Feed
 _Avoid_: starred, favourite, bookmarked, saved
 
 **Page**:
-A note the owner made into a page, to read and edit on its own screen; by default a note is not one. It stays in its place in the Feed, which shows its first line as a title with a way to open it. Only a note with text of its own can be a page: not one showing a linked record, nor a photo or video with no caption. The web lists every page on a page of its own. Making a note a page applies by edit time like any note edit.
+A note the owner made into a page, to read and edit on its own screen; by default a note is not one. It stays in its place in the Feed, which shows its first line as a title with a way to open it. Only a note with text of its own can be a page: not one showing a linked record, nor a photo or video with no caption. A page holds up to 100,000 characters, where a note holds 4,000, so a page too long for a note stays a page. The web lists every page on a page of its own. Making a note a page applies by edit time like any note edit.
 _Avoid_: document, article, doc, post
 
 **Linked record**:

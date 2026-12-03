@@ -165,7 +165,7 @@
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/id" },
-        "body": { "type": ["string", "null"], "maxLength": 4000 },
+        "body": { "description": "A note's text: up to 4000 characters, or 100000 for a page (coreban#53).", "type": ["string", "null"], "maxLength": 100000 },
         "link": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/link" }] },
         "snapshot": { "description": "What a link showed when its target was deleted." },
         "archived_card": { "type": "boolean" },

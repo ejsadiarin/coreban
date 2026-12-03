@@ -2,6 +2,7 @@ package note_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -127,5 +128,36 @@ func TestTheFeedNarrowsToPagesInFeedOrder(t *testing.T) {
 	}
 	if rec := o.do(http.MethodGet, "/api/coreban/notes?page=yes", nil); rec.Code != http.StatusBadRequest {
 		t.Errorf("page=yes: status = %d, want 400", rec.Code)
+	}
+}
+
+func TestAPageHoldsMoreTextThanANote(t *testing.T) {
+	o, _ := newOwner(t)
+	n := o.post("Long read")
+	long := "Long read\n" + strings.Repeat("a", 20000)
+
+	// As a plain note, the text is too long.
+	if rec := o.patch(n.ID, map[string]any{"text": long}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("long text on a note: status = %d, want 400", rec.Code)
+	}
+	// Made a page in the same edit, it fits.
+	rec := o.patch(n.ID, map[string]any{"page": true, "text": long})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("long text on a page: status = %d, body %s", rec.Code, rec.Body)
+	}
+	if got := o.one(n.ID); len(got.Text) != len(long) || got.PageMadeAt == nil {
+		t.Errorf("page = %d chars (page %v), want %d", len(got.Text), got.PageMadeAt, len(long))
+	}
+	// A long page can't become a plain note again.
+	if rec := o.patch(n.ID, map[string]any{"page": false}); rec.Code != http.StatusBadRequest {
+		t.Errorf("long page to a note: status = %d, want 400", rec.Code)
+	}
+	// Past the page cap, it is refused too.
+	if rec := o.patch(n.ID, map[string]any{"text": strings.Repeat("b", 100001)}); rec.Code != http.StatusBadRequest {
+		t.Errorf("text past the page cap: status = %d, want 400", rec.Code)
+	}
+	// Posting a new note keeps the note cap.
+	if rec := o.do(http.MethodPost, "/api/coreban/notes", map[string]string{"text": long}); rec.Code != http.StatusBadRequest {
+		t.Errorf("posting long text: status = %d, want 400", rec.Code)
 	}
 }

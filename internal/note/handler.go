@@ -23,7 +23,7 @@ import (
 
 // maxNoteBody bounds a note request: one note's text, with room for JSON
 // escaping.
-const maxNoteBody = 64 << 10
+const maxNoteBody = 1 << 20
 
 // Handler serves the owner's feed. Reads resolve the owner through a
 // targeted read (act_as); writes always bind to the caller.
@@ -506,7 +506,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	if req.Text != nil {
 		// Blank clears a caption; the store refuses it on a note with
 		// nothing else to show.
-		text, err := CleanText(*req.Text)
+		text, err := CleanPageText(*req.Text)
 		if err != nil && !errors.Is(err, errBlank) {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 			return
@@ -586,7 +586,7 @@ func respondStoreError(w http.ResponseWriter, err error, msg string) bool {
 		helper.RespondErrorJSON(w, http.StatusConflict, "the note shows a linked record; edit the record instead")
 	case errors.Is(err, ErrRecordTaken):
 		helper.RespondErrorJSON(w, http.StatusConflict, "that record already has a note")
-	case errors.Is(err, ErrTextRequired), errors.Is(err, ErrPageNeedsText), errors.Is(err, ErrNotYourUpload), errors.Is(err, ErrReplyTarget):
+	case errors.Is(err, ErrTextRequired), errors.Is(err, ErrPageNeedsText), errors.Is(err, ErrTooLongForNote), errors.Is(err, ErrNotYourUpload), errors.Is(err, ErrReplyTarget):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotUploaded):
 		helper.RespondErrorJSON(w, http.StatusConflict, "an attachment hasn't finished uploading; try again once it has")

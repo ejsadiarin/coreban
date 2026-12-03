@@ -25,6 +25,10 @@ var (
 	// ErrPageNeedsText is returned when making a note with no text a page:
 	// a page's first line is its title.
 	ErrPageNeedsText = errors.New("a page needs text; its first line is its title")
+	// ErrTooLongForNote is returned when an edit would leave a note that
+	// isn't a page with more than MaxTextLength characters.
+	ErrTooLongForNote = errors.New("a note holds at most " + strconv.Itoa(MaxTextLength) +
+		" characters; make it a page to write more")
 	// ErrArchived is returned when editing the text of an archived note.
 	ErrArchived = errors.New("note is archived")
 	// ErrLinked is returned when editing the text of a linked note, which
@@ -62,6 +66,10 @@ var errBlank = errors.New("text is required")
 
 // MaxTextLength is the most characters a note's text may hold.
 const MaxTextLength = 4000
+
+// MaxPageLength is the most characters a page's text may hold: a page is
+// read on its own, so it may run longer than a note (coreban#53).
+const MaxPageLength = 100_000
 
 // Feed paging: how many notes a page holds unless asked for fewer, and
 // the most it ever holds.
@@ -240,13 +248,20 @@ const MaxSyncRecords = 1000
 
 // CleanText trims a note's text and reports why it can't be posted, if
 // it can't: it is blank, or longer than MaxTextLength characters.
-func CleanText(s string) (string, error) {
+func CleanText(s string) (string, error) { return cleanText(s, MaxTextLength) }
+
+// CleanPageText is CleanText for an edit, which may leave the note a page:
+// up to MaxPageLength characters. The store holds a plain note to
+// MaxTextLength (ErrTooLongForNote).
+func CleanPageText(s string) (string, error) { return cleanText(s, MaxPageLength) }
+
+func cleanText(s string, limit int) (string, error) {
 	s = strings.TrimSpace(s)
 	switch {
 	case s == "":
 		return "", errBlank
-	case utf8.RuneCountInString(s) > MaxTextLength:
-		return "", errors.New("text is longer than " + strconv.Itoa(MaxTextLength) + " characters")
+	case utf8.RuneCountInString(s) > limit:
+		return "", errors.New("text is longer than " + strconv.Itoa(limit) + " characters")
 	}
 	return s, nil
 }
