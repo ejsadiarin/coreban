@@ -17,7 +17,7 @@ WHERE owner_id = $1
 ORDER BY created_at, id;
 
 -- name: ListBoardProgress :many
--- Each of the owner's boards' open (unarchived) cards by status: on a
+-- Each of the owner's boards' unarchived cards by status: on a
 -- weekly board, only those planned into week, the owner's current one.
 SELECT k.board_id, c.status, count(*)::int AS cards
 FROM cards k

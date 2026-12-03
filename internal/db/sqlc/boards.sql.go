@@ -255,7 +255,7 @@ type ListBoardProgressRow struct {
 	Cards   int32     `json:"cards"`
 }
 
-// Each of the owner's boards' open (unarchived) cards by status: on a
+// Each of the owner's boards' unarchived cards by status: on a
 // weekly board, only those planned into week, the owner's current one.
 func (q *Queries) ListBoardProgress(ctx context.Context, arg ListBoardProgressParams) ([]ListBoardProgressRow, error) {
 	rows, err := q.db.Query(ctx, listBoardProgress, arg.OwnerID, arg.Week)

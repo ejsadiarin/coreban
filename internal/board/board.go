@@ -67,7 +67,7 @@ type Board struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// Columns are in board order. Omitted from list responses.
 	Columns []Column `json:"columns,omitempty"`
-	// Progress counts the board's open cards by status, a weekly board's
+	// Progress counts the board's unarchived cards by status, a weekly board's
 	// in its current week. Only list responses carry it.
 	Progress map[Status]int `json:"progress,omitempty"`
 }

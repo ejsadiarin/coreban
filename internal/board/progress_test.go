@@ -21,7 +21,7 @@ func (o owner) listProgress() map[string]map[string]int {
 	return out
 }
 
-func TestTheBoardListCountsEachBoardsOpenCardsByStatus(t *testing.T) {
+func TestTheBoardListCountsEachBoardsUnarchivedCardsByStatus(t *testing.T) {
 	o := newClockedOwner(t)
 	home := o.create("Home")
 	o.createCard(home, home.Columns[0], "Mow the lawn")

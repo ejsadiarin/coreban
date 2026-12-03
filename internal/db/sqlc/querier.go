@@ -139,7 +139,7 @@ type Querier interface {
 	ListBoardCardLabels(ctx context.Context, boardID uuid.UUID) ([]ListBoardCardLabelsRow, error)
 	// The board's cards in priority order; archived cards are left out.
 	ListBoardCards(ctx context.Context, boardID uuid.UUID) ([]ListBoardCardsRow, error)
-	// Each of the owner's boards' open (unarchived) cards by status: on a
+	// Each of the owner's boards' unarchived cards by status: on a
 	// weekly board, only those planned into week, the owner's current one.
 	ListBoardProgress(ctx context.Context, arg ListBoardProgressParams) ([]ListBoardProgressRow, error)
 	ListBoards(ctx context.Context, ownerID uuid.UUID) ([]ListBoardsRow, error)
