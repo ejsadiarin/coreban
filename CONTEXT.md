@@ -16,6 +16,10 @@ _Avoid_: account, member, principal
 An owner's named, ongoing body of work with its own columns and labels, private to that owner. Run either continuously or week by week (its cadence).
 _Avoid_: project, workspace, list
 
+**Default board**:
+The one board an owner marks to be picked first when they add a card from outside any board, such as from the Feed. At most one; none until chosen.
+_Avoid_: main board, primary board, favourite
+
 **Cadence**:
 How a board's work is time-boxed: *continuous*, one kanban of all its cards (the default), or *weekly*, cards planned into weeks with the rest in the backlog.
 _Avoid_: mode, methodology, template

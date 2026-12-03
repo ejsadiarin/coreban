@@ -141,6 +141,7 @@ func (s *Store) List(ctx context.Context, owner uuid.UUID) ([]Board, error) {
 		boards = make([]Board, 0, len(rows))
 		for _, r := range rows {
 			b := boardFromRow(r.ID, r.Name, r.Cadence, r.CreatedAt, r.UpdatedAt)
+			b.Default = r.IsDefault
 			b.Progress = map[Status]int{StatusTodo: 0, StatusInProgress: 0, StatusDone: 0}
 			for st, n := range progress[r.ID] {
 				b.Progress[st] = n
@@ -171,7 +172,9 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID, week *time.Time) (
 		if err != nil {
 			return notFound(err)
 		}
-		b, err = readBoard(ctx, q, boardFromRow(id, row.Name, row.Cadence, row.CreatedAt, row.UpdatedAt), *week)
+		b = boardFromRow(id, row.Name, row.Cadence, row.CreatedAt, row.UpdatedAt)
+		b.Default = row.IsDefault
+		b, err = readBoard(ctx, q, b, *week)
 		return err
 	})
 	return b, err
@@ -230,10 +233,14 @@ func readBoard(ctx context.Context, q *dbgen.Queries, b Board, week time.Time) (
 type BoardEdit struct {
 	Name    *string
 	Cadence *Cadence
+	// Default sets (true) or clears (false) the board as the owner's
+	// default.
+	Default *bool
 }
 
-// Edit changes a board's name or cadence, each unless it was last changed
-// after at (ADR-0007). Switching a board to weekly plans into week (the
+// Edit changes a board's name, cadence or being the owner's default, each
+// unless it was last changed after at (ADR-0007); the default, unless any
+// of the owner's boards' was. Switching a board to weekly plans into week (the
 // current one) every card on it that isn't archived or completed and has
 // never been planned, so the board looks the same (ADR-0008); switching
 // back keeps every plan; cards it left in weeks that have since ended come
@@ -241,6 +248,24 @@ type BoardEdit struct {
 // showing the current week.
 func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e BoardEdit, at time.Time) (Board, error) {
 	err := s.write(ctx, owner, func(q *dbgen.Queries, week time.Time) error {
+		// The default spans the owner's boards, so they are all locked first
+		// (in id order) when it changes.
+		var latestDefault time.Time
+		if e.Default != nil {
+			all, err := q.LockOwnerBoardDefaults(ctx, owner)
+			if err != nil {
+				return err
+			}
+			for _, b := range all {
+				times, err := offline.ParseEditTimes(b.FieldEditedAt)
+				if err != nil {
+					return err
+				}
+				if t := times[fieldDefault]; t.After(latestDefault) {
+					latestDefault = t
+				}
+			}
+		}
 		cur, err := q.LockBoardEdits(ctx, dbgen.LockBoardEditsParams{ID: id, OwnerID: owner})
 		if err != nil {
 			return notFound(err)
@@ -251,6 +276,21 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e BoardEdit, at t
 		}
 		if e.Name != nil && times.Apply(fieldName, at) {
 			if _, err := q.RenameBoard(ctx, dbgen.RenameBoardParams{ID: id, OwnerID: owner, Name: *e.Name, FieldEditedAt: times.JSON()}); err != nil {
+				return err
+			}
+		}
+		// A default edit older than the latest to any of the owner's boards
+		// loses: the latest choice of default stands.
+		if e.Default != nil && !at.Before(latestDefault) {
+			times.Set(at, fieldDefault)
+			if *e.Default {
+				if err := q.ClearOtherDefaultBoards(ctx, dbgen.ClearOtherDefaultBoardsParams{OwnerID: owner, ID: id}); err != nil {
+					return err
+				}
+			}
+			if err := q.SetBoardDefault(ctx, dbgen.SetBoardDefaultParams{
+				ID: id, OwnerID: owner, IsDefault: *e.Default, FieldEditedAt: times.JSON(),
+			}); err != nil {
 				return err
 			}
 		}

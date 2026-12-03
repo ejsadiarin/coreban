@@ -70,6 +70,9 @@ type Board struct {
 	// Progress counts the board's unarchived cards by status, a weekly board's
 	// in its current week. Only list responses carry it.
 	Progress map[Status]int `json:"progress,omitempty"`
+	// Default marks the owner's default board, the one the Feed's New card
+	// picks first. An owner has at most one.
+	Default bool `json:"default"`
 }
 
 // Card is a single piece of work on a board, sitting in exactly one column.
@@ -186,3 +189,8 @@ var defaultColumns = []Column{
 	{Name: "Doing", Status: StatusInProgress},
 	{Name: "Done", Status: StatusDone},
 }
+
+// fieldDefault is a board's being the owner's default, as an edit time
+// field. Unlike the others it is weighed against every one of the owner's
+// boards' edit time for it, since setting one board clears the others.
+const fieldDefault = "default"

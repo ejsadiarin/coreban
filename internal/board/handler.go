@@ -231,6 +231,7 @@ type editBoardRequest struct {
 	offlineWrite
 	Name    *string  `json:"name"`
 	Cadence *Cadence `json:"cadence"`
+	Default *bool    `json:"default"`
 }
 
 func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
@@ -246,8 +247,8 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if req.Name == nil && req.Cadence == nil {
-		helper.RespondErrorJSON(w, http.StatusBadRequest, "name or cadence is required")
+	if req.Name == nil && req.Cadence == nil && req.Default == nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "name, cadence or default is required")
 		return
 	}
 	if req.Name != nil {
@@ -266,7 +267,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	b, err := h.Store.Edit(r.Context(), owner, id, BoardEdit{Name: req.Name, Cadence: req.Cadence}, at)
+	b, err := h.Store.Edit(r.Context(), owner, id, BoardEdit{Name: req.Name, Cadence: req.Cadence, Default: req.Default}, at)
 	if !respondStoreError(w, err, "failed to edit board") {
 		respondZoned(h, w, r, owner, http.StatusOK, b)
 	}

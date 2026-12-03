@@ -61,6 +61,16 @@ Content-Type: application/json
   "cadence": "weekly"
 }
 
+### Make a board the owner's default (the Feed's New card picks it first); false clears it.
+### Setting one takes the default off any other board.
+
+PATCH {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE
+Content-Type: application/json
+
+{
+  "default": true
+}
+
 ### A weekly board shows this week's cards in its columns, or another week's by its Monday
 
 GET {{host}}/api/coreban/boards/PASTE_BOARD_UUID_HERE?week=2026-12-07

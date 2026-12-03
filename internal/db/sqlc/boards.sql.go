@@ -12,6 +12,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearOtherDefaultBoards = `-- name: ClearOtherDefaultBoards :exec
+UPDATE boards
+SET is_default = false
+WHERE owner_id = $1 AND id <> $2 AND is_default
+`
+
+type ClearOtherDefaultBoardsParams struct {
+	OwnerID uuid.UUID `json:"owner_id"`
+	ID      uuid.UUID `json:"id"`
+}
+
+// Takes the default off the owner's other boards, before SetBoardDefault
+// makes id the default (one statement could trip the one-default index).
+func (q *Queries) ClearOtherDefaultBoards(ctx context.Context, arg ClearOtherDefaultBoardsParams) error {
+	_, err := q.db.Exec(ctx, clearOtherDefaultBoards, arg.OwnerID, arg.ID)
+	return err
+}
+
 const countColumnCards = `-- name: CountColumnCards :one
 SELECT count(*) FROM cards WHERE column_id = $1
 `
@@ -153,7 +171,7 @@ func (q *Queries) FirstColumn(ctx context.Context, boardID uuid.UUID) (uuid.UUID
 }
 
 const getBoard = `-- name: GetBoard :one
-SELECT name, cadence, created_at, updated_at
+SELECT name, cadence, is_default, created_at, updated_at
 FROM boards
 WHERE id = $1 AND owner_id = $2
 `
@@ -166,6 +184,7 @@ type GetBoardParams struct {
 type GetBoardRow struct {
 	Name      string             `json:"name"`
 	Cadence   string             `json:"cadence"`
+	IsDefault bool               `json:"is_default"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
@@ -176,6 +195,7 @@ func (q *Queries) GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow
 	err := row.Scan(
 		&i.Name,
 		&i.Cadence,
+		&i.IsDefault,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -278,7 +298,7 @@ func (q *Queries) ListBoardProgress(ctx context.Context, arg ListBoardProgressPa
 }
 
 const listBoards = `-- name: ListBoards :many
-SELECT id, name, cadence, created_at, updated_at
+SELECT id, name, cadence, is_default, created_at, updated_at
 FROM boards
 WHERE owner_id = $1
 ORDER BY created_at, id
@@ -288,6 +308,7 @@ type ListBoardsRow struct {
 	ID        uuid.UUID          `json:"id"`
 	Name      string             `json:"name"`
 	Cadence   string             `json:"cadence"`
+	IsDefault bool               `json:"is_default"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
@@ -305,6 +326,7 @@ func (q *Queries) ListBoards(ctx context.Context, ownerID uuid.UUID) ([]ListBoar
 			&i.ID,
 			&i.Name,
 			&i.Cadence,
+			&i.IsDefault,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -413,6 +435,41 @@ func (q *Queries) LockOwnedBoard(ctx context.Context, arg LockOwnedBoardParams) 
 	var i LockOwnedBoardRow
 	err := row.Scan(&i.ID, &i.Cadence)
 	return i, err
+}
+
+const lockOwnerBoardDefaults = `-- name: LockOwnerBoardDefaults :many
+SELECT id, field_edited_at
+FROM boards
+WHERE owner_id = $1
+ORDER BY id
+FOR UPDATE
+`
+
+type LockOwnerBoardDefaultsRow struct {
+	ID            uuid.UUID `json:"id"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
+}
+
+// Every one of the owner's boards' default edit time, held for the
+// transaction so two default edits don't race, in id order.
+func (q *Queries) LockOwnerBoardDefaults(ctx context.Context, ownerID uuid.UUID) ([]LockOwnerBoardDefaultsRow, error) {
+	rows, err := q.db.Query(ctx, lockOwnerBoardDefaults, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockOwnerBoardDefaultsRow{}
+	for rows.Next() {
+		var i LockOwnerBoardDefaultsRow
+		if err := rows.Scan(&i.ID, &i.FieldEditedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const nextColumnPosition = `-- name: NextColumnPosition :one
@@ -541,6 +598,31 @@ func (q *Queries) SetBoardCadence(ctx context.Context, arg SetBoardCadenceParams
 	var i SetBoardCadenceRow
 	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
 	return i, err
+}
+
+const setBoardDefault = `-- name: SetBoardDefault :exec
+UPDATE boards
+SET is_default = $3, field_edited_at = $4, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+`
+
+type SetBoardDefaultParams struct {
+	ID            uuid.UUID `json:"id"`
+	OwnerID       uuid.UUID `json:"owner_id"`
+	IsDefault     bool      `json:"is_default"`
+	FieldEditedAt []byte    `json:"field_edited_at"`
+}
+
+// The caller has merged the edit under LockOwnerBoardDefaults and
+// LockBoardEdits.
+func (q *Queries) SetBoardDefault(ctx context.Context, arg SetBoardDefaultParams) error {
+	_, err := q.db.Exec(ctx, setBoardDefault,
+		arg.ID,
+		arg.OwnerID,
+		arg.IsDefault,
+		arg.FieldEditedAt,
+	)
+	return err
 }
 
 const setColumnPosition = `-- name: SetColumnPosition :exec

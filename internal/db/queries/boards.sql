@@ -11,7 +11,7 @@ ON CONFLICT (id) DO NOTHING
 RETURNING created_at, updated_at;
 
 -- name: ListBoards :many
-SELECT id, name, cadence, created_at, updated_at
+SELECT id, name, cadence, is_default, created_at, updated_at
 FROM boards
 WHERE owner_id = $1
 ORDER BY created_at, id;
@@ -28,7 +28,7 @@ WHERE b.owner_id = $1 AND k.archived_at IS NULL
 GROUP BY k.board_id, c.status;
 
 -- name: GetBoard :one
-SELECT name, cadence, created_at, updated_at
+SELECT name, cadence, is_default, created_at, updated_at
 FROM boards
 WHERE id = $1 AND owner_id = $2;
 
@@ -157,3 +157,26 @@ WHERE c.id = r.id;
 -- name: FirstColumn :one
 -- The board's first column, where a card goes whose column is gone.
 SELECT id FROM columns WHERE board_id = $1 ORDER BY position, id LIMIT 1;
+
+-- name: LockOwnerBoardDefaults :many
+-- Every one of the owner's boards' default edit time, held for the
+-- transaction so two default edits don't race, in id order.
+SELECT id, field_edited_at
+FROM boards
+WHERE owner_id = $1
+ORDER BY id
+FOR UPDATE;
+
+-- name: ClearOtherDefaultBoards :exec
+-- Takes the default off the owner's other boards, before SetBoardDefault
+-- makes id the default (one statement could trip the one-default index).
+UPDATE boards
+SET is_default = false
+WHERE owner_id = $1 AND id <> $2 AND is_default;
+
+-- name: SetBoardDefault :exec
+-- The caller has merged the edit under LockOwnerBoardDefaults and
+-- LockBoardEdits.
+UPDATE boards
+SET is_default = $3, field_edited_at = $4, updated_at = now()
+WHERE id = $1 AND owner_id = $2;

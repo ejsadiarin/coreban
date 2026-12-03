@@ -118,7 +118,7 @@ func (q *Queries) PartBoardWeeks(ctx context.Context, ownerID uuid.UUID) ([]Part
 
 const partBoards = `-- name: PartBoards :many
 
-SELECT id, owner_id, name, created_at, updated_at, field_edited_at, cadence FROM boards WHERE owner_id = $1 ORDER BY created_at, id
+SELECT id, owner_id, name, created_at, updated_at, field_edited_at, cadence, is_default FROM boards WHERE owner_id = $1 ORDER BY created_at, id
 `
 
 // The kanban part of an export (coregateway ADR-0008). Import keeps each
@@ -142,6 +142,7 @@ func (q *Queries) PartBoards(ctx context.Context, ownerID uuid.UUID) ([]Board, e
 			&i.UpdatedAt,
 			&i.FieldEditedAt,
 			&i.Cadence,
+			&i.IsDefault,
 		); err != nil {
 			return nil, err
 		}

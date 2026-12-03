@@ -49,6 +49,9 @@ type Querier interface {
 	// paused: its card is completed (Done) or archived, so this occurrence is
 	// skipped, not sent.
 	ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (ClaimOccurrenceRow, error)
+	// Takes the default off the owner's other boards, before SetBoardDefault
+	// makes id the default (one statement could trip the one-default index).
+	ClearOtherDefaultBoards(ctx context.Context, arg ClearOtherDefaultBoardsParams) error
 	// Every card counts, archived or not.
 	CountColumnCards(ctx context.Context, columnID uuid.UUID) (int64, error)
 	CountOwnerReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
@@ -199,6 +202,9 @@ type Querier interface {
 	// Confirms the column is on the owner's board and serialises card
 	// placement within it for the rest of the transaction.
 	LockOwnedColumn(ctx context.Context, arg LockOwnedColumnParams) (uuid.UUID, error)
+	// Every one of the owner's boards' default edit time, held for the
+	// transaction so two default edits don't race, in id order.
+	LockOwnerBoardDefaults(ctx context.Context, ownerID uuid.UUID) ([]LockOwnerBoardDefaultsRow, error)
 	// Owner-facing queries are scoped by owner_id. The dispatcher's queries
 	// (ClaimOccurrence onwards) work across owners.
 	// Serialises an owner's reminder creates for the transaction, so the cap
@@ -323,6 +329,9 @@ type Querier interface {
 	SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Note, error)
 	// The caller has merged the edit by field_edited_at under LockBoardEdits.
 	SetBoardCadence(ctx context.Context, arg SetBoardCadenceParams) (SetBoardCadenceRow, error)
+	// The caller has merged the edit under LockOwnerBoardDefaults and
+	// LockBoardEdits.
+	SetBoardDefault(ctx context.Context, arg SetBoardDefaultParams) error
 	SetCardEditTimes(ctx context.Context, arg SetCardEditTimesParams) error
 	// Plans the card into week (NULL: the Backlog), with its week history.
 	SetCardWeek(ctx context.Context, arg SetCardWeekParams) error

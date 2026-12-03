@@ -41,6 +41,7 @@ type Board struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 	FieldEditedAt []byte             `json:"field_edited_at"`
 	Cadence       string             `json:"cadence"`
+	IsDefault     bool               `json:"is_default"`
 }
 
 type BoardWeek struct {
