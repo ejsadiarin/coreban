@@ -16,6 +16,17 @@ FROM boards
 WHERE owner_id = $1
 ORDER BY created_at, id;
 
+-- name: ListBoardProgress :many
+-- Each of the owner's boards' open (unarchived) cards by status: on a
+-- weekly board, only those planned into week, the owner's current one.
+SELECT k.board_id, c.status, count(*)::int AS cards
+FROM cards k
+JOIN columns c ON c.id = k.column_id
+JOIN boards b ON b.id = k.board_id
+WHERE b.owner_id = $1 AND k.archived_at IS NULL
+  AND (b.cadence <> 'weekly' OR k.week = sqlc.arg(week)::date)
+GROUP BY k.board_id, c.status;
+
 -- name: GetBoard :one
 SELECT name, cadence, created_at, updated_at
 FROM boards

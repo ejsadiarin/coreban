@@ -234,6 +234,49 @@ func (q *Queries) GetOwnedColumn(ctx context.Context, arg GetOwnedColumnParams) 
 	return board_id, err
 }
 
+const listBoardProgress = `-- name: ListBoardProgress :many
+SELECT k.board_id, c.status, count(*)::int AS cards
+FROM cards k
+JOIN columns c ON c.id = k.column_id
+JOIN boards b ON b.id = k.board_id
+WHERE b.owner_id = $1 AND k.archived_at IS NULL
+  AND (b.cadence <> 'weekly' OR k.week = $2::date)
+GROUP BY k.board_id, c.status
+`
+
+type ListBoardProgressParams struct {
+	OwnerID uuid.UUID   `json:"owner_id"`
+	Week    pgtype.Date `json:"week"`
+}
+
+type ListBoardProgressRow struct {
+	BoardID uuid.UUID `json:"board_id"`
+	Status  string    `json:"status"`
+	Cards   int32     `json:"cards"`
+}
+
+// Each of the owner's boards' open (unarchived) cards by status: on a
+// weekly board, only those planned into week, the owner's current one.
+func (q *Queries) ListBoardProgress(ctx context.Context, arg ListBoardProgressParams) ([]ListBoardProgressRow, error) {
+	rows, err := q.db.Query(ctx, listBoardProgress, arg.OwnerID, arg.Week)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBoardProgressRow{}
+	for rows.Next() {
+		var i ListBoardProgressRow
+		if err := rows.Scan(&i.BoardID, &i.Status, &i.Cards); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBoards = `-- name: ListBoards :many
 SELECT id, name, cadence, created_at, updated_at
 FROM boards

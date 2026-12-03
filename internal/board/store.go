@@ -113,15 +113,43 @@ func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New, name string,
 
 // List returns the owner's boards, oldest first, without columns.
 func (s *Store) List(ctx context.Context, owner uuid.UUID) ([]Board, error) {
-	rows, err := s.queries().ListBoards(ctx, owner)
+	current, err := s.catchUp(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
-	boards := make([]Board, 0, len(rows))
-	for _, r := range rows {
-		boards = append(boards, boardFromRow(r.ID, r.Name, r.Cadence, r.CreatedAt, r.UpdatedAt))
-	}
-	return boards, nil
+	var boards []Board
+	err = pgx.BeginTxFunc(ctx, s.Pool, snapshot, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		rows, err := q.ListBoards(ctx, owner)
+		if err != nil {
+			return err
+		}
+		counts, err := q.ListBoardProgress(ctx, dbgen.ListBoardProgressParams{
+			OwnerID: owner,
+			Week:    pgtype.Date{Time: current, Valid: true},
+		})
+		if err != nil {
+			return err
+		}
+		progress := map[uuid.UUID]map[Status]int{}
+		for _, c := range counts {
+			if progress[c.BoardID] == nil {
+				progress[c.BoardID] = map[Status]int{}
+			}
+			progress[c.BoardID][Status(c.Status)] = int(c.Cards)
+		}
+		boards = make([]Board, 0, len(rows))
+		for _, r := range rows {
+			b := boardFromRow(r.ID, r.Name, r.Cadence, r.CreatedAt, r.UpdatedAt)
+			b.Progress = map[Status]int{StatusTodo: 0, StatusInProgress: 0, StatusDone: 0}
+			for st, n := range progress[r.ID] {
+				b.Progress[st] = n
+			}
+			boards = append(boards, b)
+		}
+		return nil
+	})
+	return boards, err
 }
 
 // Get returns one of the owner's boards with its columns in board order and

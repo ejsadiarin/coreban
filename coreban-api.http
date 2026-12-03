@@ -23,7 +23,9 @@ GET http://localhost:6972/api/coreban/health
 # Reads honour an admin's targeted read (?user_id= at the gateway); writes
 # always bind to the caller. Another owner's board answers 404.
 
-### List my boards (oldest first, no columns)
+### List my boards (oldest first, no columns), each with "progress": its open
+### cards by status ({ "todo", "in_progress", "done" }), a weekly board's in
+### its current week
 
 GET {{host}}/api/coreban/boards
 
