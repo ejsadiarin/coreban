@@ -44,14 +44,16 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Post("/sync", h.sync)
 	r.Post("/search", h.search)
 	r.Delete("/records/{kind}/{recordID}", h.removeRecord)
+	r.Get("/{id}", h.get)
 	r.Patch("/{id}", h.edit)
 	r.Delete("/{id}", h.remove)
 }
 
 // feed answers one page of the feed: ?limit= notes (default
 // DefaultPageSize, at most MaxPageSize) before the ?before= cursor, within
-// ?only= (budget or notes; all when absent), and only pinned notes with
-// ?pinned=only. Archived notes come only with ?archived=include (ADR-0006).
+// ?only= (budget or notes; all when absent), only pinned notes with
+// ?pinned=only, and only pages with ?page=only. Archived notes come only
+// with ?archived=include (ADR-0006).
 func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 	owner, ok := helper.ResolveTargetUser(w, r)
 	if !ok {
@@ -62,11 +64,14 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			n = -1 // refused by parseSpan
+			n = -1 // refused by spanQuery.parse
 		}
 		size = n
 	}
-	span, err := parseSpan(q.Get("before"), q.Get("only"), q.Get("archived"), q.Get("pinned"), size)
+	span, err := spanQuery{
+		Before: q.Get("before"), Only: q.Get("only"), Archived: q.Get("archived"), Pinned: q.Get("pinned"),
+		Page: q.Get("page"),
+	}.parse(size)
 	if err != nil {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
@@ -80,10 +85,24 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 	helper.RespondJSON(w, http.StatusOK, p)
 }
 
-// parseSpan reads which notes a page is asked for (see feed), reporting
-// what is wrong with it.
-func parseSpan(before, only, archived, pinned string, size int) (Span, error) {
-	sp := Span{Scope: only, WithArchived: archived == "include", OnlyPinned: pinned == "only", Size: min(size, MaxPageSize)}
+// spanQuery is which notes a page of the feed or a search is asked for,
+// as sent (see feed).
+type spanQuery struct {
+	Before   string `json:"before"`
+	Only     string `json:"only"`
+	Archived string `json:"archived"`
+	Pinned   string `json:"pinned"`
+	Page     string `json:"page"`
+}
+
+// parse reads the span of at most size notes, reporting what is wrong with
+// it.
+func (q spanQuery) parse(size int) (Span, error) {
+	before, only := q.Before, q.Only
+	sp := Span{
+		Scope: only, WithArchived: q.Archived == "include", OnlyPinned: q.Pinned == "only", OnlyPages: q.Page == "only",
+		Size: min(size, MaxPageSize),
+	}
 	if size < 1 {
 		return Span{}, errors.New("limit must be a positive number")
 	}
@@ -97,11 +116,14 @@ func parseSpan(before, only, archived, pinned string, size int) (Span, error) {
 	if only != ScopeAll && only != ScopeBudget && only != ScopeNotes {
 		return Span{}, errors.New(`only must be "budget" or "notes"`)
 	}
-	if archived != "" && !sp.WithArchived {
+	if q.Archived != "" && !sp.WithArchived {
 		return Span{}, errors.New(`archived must be "include"`)
 	}
-	if pinned != "" && !sp.OnlyPinned {
+	if q.Pinned != "" && !sp.OnlyPinned {
 		return Span{}, errors.New(`pinned must be "only"`)
+	}
+	if q.Page != "" && !sp.OnlyPages {
+		return Span{}, errors.New(`page must be "only"`)
 	}
 	return sp, nil
 }
@@ -369,11 +391,8 @@ type searchRequest struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"records"`
-	Before   string `json:"before"`
-	Only     string `json:"only"`
-	Archived string `json:"archived"`
-	Pinned   string `json:"pinned"`
-	Limit    *int   `json:"limit"`
+	spanQuery
+	Limit *int `json:"limit"`
 }
 
 // search answers one page of the caller's notes matching q, in the same
@@ -400,7 +419,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	if req.Limit != nil {
 		size = *req.Limit
 	}
-	span, err := parseSpan(req.Before, req.Only, req.Archived, req.Pinned, size)
+	span, err := req.spanQuery.parse(size)
 	if err != nil {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
@@ -453,6 +472,7 @@ type editRequest struct {
 	Text     *string         `json:"text"`
 	Archived *bool           `json:"archived"`
 	Pinned   *bool           `json:"pinned"`
+	Page     *bool           `json:"page"`
 	Snapshot json.RawMessage `json:"snapshot"`
 	EditedAt *string         `json:"edited_at"`
 }
@@ -475,7 +495,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	e := Edit{Archived: req.Archived, Pinned: req.Pinned, EditedAt: editedAt}
+	e := Edit{Archived: req.Archived, Pinned: req.Pinned, Page: req.Page, EditedAt: editedAt}
 	if req.Snapshot != nil {
 		if s := bytes.TrimSpace(req.Snapshot); len(s) == 0 || s[0] != '{' {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, "snapshot must be the record as a JSON object")
@@ -495,6 +515,23 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := h.Store.Edit(r.Context(), owner, id, e)
 	if !respondStoreError(w, err, "failed to edit note") {
+		helper.RespondJSON(w, http.StatusOK, n)
+	}
+}
+
+// get answers one note as the Feed shows it, archived or not: what the web
+// reads to open a note's page.
+func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
+	owner, ok := helper.GetUserID(w, r)
+	if !ok {
+		return
+	}
+	id, ok := noteID(w, r)
+	if !ok {
+		return
+	}
+	n, err := h.Store.Get(r.Context(), owner, id)
+	if !respondStoreError(w, err, "failed to read note") {
 		helper.RespondJSON(w, http.StatusOK, n)
 	}
 }
@@ -549,7 +586,7 @@ func respondStoreError(w http.ResponseWriter, err error, msg string) bool {
 		helper.RespondErrorJSON(w, http.StatusConflict, "the note shows a linked record; edit the record instead")
 	case errors.Is(err, ErrRecordTaken):
 		helper.RespondErrorJSON(w, http.StatusConflict, "that record already has a note")
-	case errors.Is(err, ErrTextRequired), errors.Is(err, ErrNotYourUpload), errors.Is(err, ErrReplyTarget):
+	case errors.Is(err, ErrTextRequired), errors.Is(err, ErrPageNeedsText), errors.Is(err, ErrNotYourUpload), errors.Is(err, ErrReplyTarget):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotUploaded):
 		helper.RespondErrorJSON(w, http.StatusConflict, "an attachment hasn't finished uploading; try again once it has")

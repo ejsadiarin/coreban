@@ -456,6 +456,21 @@ Content-Type: application/json
 
 GET {{host}}/api/coreban/notes?pinned=only
 
+### Make a note a page (true) or a plain note again (false); 409 on a linked note
+
+PATCH {{host}}/api/coreban/notes/PASTE_NOTE_UUID_HERE
+Content-Type: application/json
+
+{ "page": true }
+
+### Only pages, in Feed order (combines with only= and archived=)
+
+GET {{host}}/api/coreban/notes?page=only
+
+### One note, as the Feed shows it (archived too): what a page reads
+
+GET {{host}}/api/coreban/notes/PASTE_NOTE_UUID_HERE
+
 ### Permanently delete a note → 204
 
 DELETE {{host}}/api/coreban/notes/PASTE_NOTE_UUID_HERE

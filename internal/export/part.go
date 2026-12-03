@@ -145,6 +145,7 @@ type Note struct {
 	ArchivedCard bool            `json:"archived_card"`
 	ArchivedAt   *time.Time      `json:"archived_at"`
 	PinnedAt     *time.Time      `json:"pinned_at,omitempty"`
+	PageMadeAt   *time.Time      `json:"page_made_at,omitempty"`
 	PostedAt     time.Time       `json:"posted_at"`
 	Origin       string          `json:"origin"`
 	IsReply      bool            `json:"is_reply"`

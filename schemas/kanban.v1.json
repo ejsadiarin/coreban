@@ -171,6 +171,7 @@
         "archived_card": { "type": "boolean" },
         "archived_at": { "$ref": "#/$defs/optionalTime" },
         "pinned_at": { "description": "When the note was pinned (coreban#50); unpinned when absent.", "$ref": "#/$defs/optionalTime" },
+        "page_made_at": { "description": "When the note was made a page (coreban#51); a plain note when absent.", "$ref": "#/$defs/optionalTime" },
         "posted_at": { "$ref": "#/$defs/time" },
         "origin": { "enum": ["feed", "budget"] },
         "is_reply": { "type": "boolean" },

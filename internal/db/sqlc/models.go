@@ -116,6 +116,7 @@ type Note struct {
 	IsReply         bool               `json:"is_reply"`
 	FieldEditedAt   []byte             `json:"field_edited_at"`
 	PinnedAt        pgtype.Timestamptz `json:"pinned_at"`
+	PageMadeAt      pgtype.Timestamptz `json:"page_made_at"`
 }
 
 type NoteCard struct {

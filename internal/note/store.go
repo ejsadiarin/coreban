@@ -224,12 +224,14 @@ const uniqueViolation = "23505"
 // Span is the part of the feed one page is read from: the notes placed
 // before the cursor (the newest of all, with none) within Scope (ScopeAll,
 // ScopeBudget or ScopeNotes), at most Size of them. Archived notes are left
-// out unless WithArchived (ADR-0006); OnlyPinned keeps only pinned notes.
+// out unless WithArchived (ADR-0006); OnlyPinned keeps only pinned notes,
+// and OnlyPages only pages.
 type Span struct {
 	Before       *Cursor
 	Scope        string
 	WithArchived bool
 	OnlyPinned   bool
+	OnlyPages    bool
 	Size         int
 }
 
@@ -253,7 +255,7 @@ func (s *Store) Feed(ctx context.Context, owner uuid.UUID, sp Span, links bool) 
 	at, seq := sp.cursor()
 	rows, err := s.queries().ListNotes(ctx, dbgen.ListNotesParams{
 		OwnerID: owner, BeforePostedAt: at, BeforeSeq: seq, Scope: sp.scope(),
-		WithArchived: sp.WithArchived, OnlyPinned: sp.OnlyPinned, RowLimit: int32(sp.Size + 1),
+		WithArchived: sp.WithArchived, OnlyPinned: sp.OnlyPinned, OnlyPages: sp.OnlyPages, RowLimit: int32(sp.Size + 1),
 	})
 	if err != nil {
 		return Page{}, err
@@ -269,7 +271,7 @@ func (s *Store) Search(ctx context.Context, owner uuid.UUID, words []string, rec
 	at, seq := sp.cursor()
 	p := dbgen.SearchNotesParams{
 		OwnerID: owner, BeforePostedAt: at, BeforeSeq: seq, Scope: sp.scope(),
-		WithArchived: sp.WithArchived, OnlyPinned: sp.OnlyPinned, RowLimit: int32(sp.Size + 1),
+		WithArchived: sp.WithArchived, OnlyPinned: sp.OnlyPinned, OnlyPages: sp.OnlyPages, RowLimit: int32(sp.Size + 1),
 		Words: words, RecordKinds: []string{}, RecordIds: []uuid.UUID{},
 	}
 	for _, w := range words {
@@ -390,11 +392,14 @@ type Edit struct {
 	Archived *bool
 	// Pinned pins or unpins the note.
 	Pinned *bool
+	// Page makes the note a page, or a plain note again; a linked note
+	// can't be one (ErrLinked), nor one with no text (ErrPageNeedsText).
+	Page *bool
 	// Snapshot is what the web last showed of an expense or income it
 	// found gone: a JSON object, kept only if the note has none yet.
 	Snapshot json.RawMessage
 	// EditedAt is when the device made the edit, already capped at now
-	// (offline.Time): text, archived and pinned change only where it is no
+	// (offline.Time): text, archived, pinned and page change only where it is no
 	// older than their last edit (ADR-0007).
 	EditedAt time.Time
 }
@@ -404,10 +409,11 @@ const (
 	fieldText     = "text"
 	fieldArchived = "archived"
 	fieldPinned   = "pinned"
+	fieldPage     = "page"
 )
 
 // Edit applies e to one of the owner's notes, field by field: Text,
-// Archived and Pinned each change only when e.EditedAt is no older than
+// Archived, Pinned and Page each change only when e.EditedAt is no older than
 // that field's last edit, so the latest edit of each wins whatever order
 // they arrive in.
 // Archiving or restoring happens before a text change, so a note can be
@@ -502,6 +508,23 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 			pinnedAt = pgtype.Timestamptz{}
 		}
 	}
+	pageMadeAt := cur.PageMadeAt
+	if e.Page != nil {
+		if cur.LinkKind.Valid {
+			return dbgen.Note{}, ErrLinked
+		}
+		if *e.Page && !cur.Body.Valid {
+			return dbgen.Note{}, ErrPageNeedsText
+		}
+		if times.Apply(fieldPage, e.EditedAt) {
+			switch {
+			case *e.Page && !pageMadeAt.Valid:
+				pageMadeAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+			case !*e.Page:
+				pageMadeAt = pgtype.Timestamptz{}
+			}
+		}
+	}
 	body := cur.Body
 	if e.Text != nil {
 		if cur.LinkKind.Valid {
@@ -522,7 +545,7 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 	}
 	return q.UpdateNote(ctx, dbgen.UpdateNoteParams{
 		ID: id, OwnerID: owner, Body: body, ArchivedAt: archivedAt, ArchivedCard: archivedCard,
-		FieldEditedAt: times.JSON(), PinnedAt: pinnedAt,
+		FieldEditedAt: times.JSON(), PinnedAt: pinnedAt, PageMadeAt: pageMadeAt,
 	})
 }
 
@@ -583,6 +606,16 @@ func (s *Store) Delete(ctx context.Context, owner, id uuid.UUID) error {
 		s.FilesQueued()
 	}
 	return nil
+}
+
+// Get reads one of the owner's notes, archived or not, as the Feed shows
+// it (ErrNotFound when it isn't theirs).
+func (s *Store) Get(ctx context.Context, owner, id uuid.UUID) (Note, error) {
+	row, err := s.queries().GetNote(ctx, dbgen.GetNoteParams{ID: id, OwnerID: owner})
+	if err != nil {
+		return Note{}, notFound(err)
+	}
+	return s.one(ctx, owner, row)
 }
 
 func (s *Store) one(ctx context.Context, owner uuid.UUID, row dbgen.Note) (Note, error) {
@@ -743,6 +776,10 @@ func (s *Store) renderNotes(ctx context.Context, owner uuid.UUID, rows []dbgen.N
 		if r.PinnedAt.Valid {
 			at := r.PinnedAt.Time
 			n.PinnedAt = &at
+		}
+		if r.PageMadeAt.Valid {
+			at := r.PageMadeAt.Time
+			n.PageMadeAt = &at
 		}
 		if r.LinkKind.Valid {
 			l := &Link{Kind: r.LinkKind.String}

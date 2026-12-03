@@ -112,6 +112,10 @@ _Avoid_: thread, comment, quote
 A note the owner marked to keep close at hand. It stays in its place in the Feed. The web lists pinned notes beside the Feed and can narrow the Feed to them. Any kind of note can be pinned. An archived note stays pinned, but leaves the pinned view with the rest of the Feed (ADR-0006). Pinning applies by edit time like any note edit.
 _Avoid_: starred, favourite, bookmarked, saved
 
+**Page**:
+A note the owner made into a page, to read and edit on its own screen; by default a note is not one. It stays in its place in the Feed, which shows its first line as a title with a way to open it. Only a note with text of its own can be a page: not one showing a linked record, nor a photo or video with no caption. The web lists every page on a page of its own. Making a note a page applies by edit time like any note edit.
+_Avoid_: document, article, doc, post
+
 **Linked record**:
 The one reminder, card, expense, or income a note shows. The note keeps no content of its own: it shows the record as it is now, and editing the note edits the record.
 _Avoid_: reference, embed

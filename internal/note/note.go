@@ -22,6 +22,9 @@ var (
 	// ErrNotFound is returned when a note does not exist for the owner.
 	// Callers must not distinguish "missing" from "belongs to someone else".
 	ErrNotFound = errors.New("note not found")
+	// ErrPageNeedsText is returned when making a note with no text a page:
+	// a page's first line is its title.
+	ErrPageNeedsText = errors.New("a page needs text; its first line is its title")
 	// ErrArchived is returned when editing the text of an archived note.
 	ErrArchived = errors.New("note is archived")
 	// ErrLinked is returned when editing the text of a linked note, which
@@ -82,6 +85,10 @@ type Note struct {
 	// PinnedAt is when the note was pinned, nil when it isn't. A pinned
 	// note keeps its place in the feed (coreban#50).
 	PinnedAt *time.Time `json:"pinned_at"`
+	// PageMadeAt is when the note was made a page, nil when it isn't. The
+	// web opens a page on its own screen; it keeps its place in the feed
+	// (coreban#51).
+	PageMadeAt *time.Time `json:"page_made_at"`
 	// PostedAt is where the note sits in the feed: when it was posted, or
 	// for a budget record's note the record's date (ADR-0005).
 	PostedAt time.Time `json:"posted_at"`
