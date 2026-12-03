@@ -50,8 +50,8 @@ func (h *Handler) Mount(r chi.Router) {
 
 // feed answers one page of the feed: ?limit= notes (default
 // DefaultPageSize, at most MaxPageSize) before the ?before= cursor, within
-// ?only= (budget or notes; all when absent). Archived notes come only with
-// ?archived=include (ADR-0006).
+// ?only= (budget or notes; all when absent), and only pinned notes with
+// ?pinned=only. Archived notes come only with ?archived=include (ADR-0006).
 func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 	owner, ok := helper.ResolveTargetUser(w, r)
 	if !ok {
@@ -66,7 +66,7 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 		}
 		size = n
 	}
-	span, err := parseSpan(q.Get("before"), q.Get("only"), q.Get("archived"), size)
+	span, err := parseSpan(q.Get("before"), q.Get("only"), q.Get("archived"), q.Get("pinned"), size)
 	if err != nil {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
@@ -82,8 +82,8 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 
 // parseSpan reads which notes a page is asked for (see feed), reporting
 // what is wrong with it.
-func parseSpan(before, only, archived string, size int) (Span, error) {
-	sp := Span{Scope: only, WithArchived: archived == "include", Size: min(size, MaxPageSize)}
+func parseSpan(before, only, archived, pinned string, size int) (Span, error) {
+	sp := Span{Scope: only, WithArchived: archived == "include", OnlyPinned: pinned == "only", Size: min(size, MaxPageSize)}
 	if size < 1 {
 		return Span{}, errors.New("limit must be a positive number")
 	}
@@ -99,6 +99,9 @@ func parseSpan(before, only, archived string, size int) (Span, error) {
 	}
 	if archived != "" && !sp.WithArchived {
 		return Span{}, errors.New(`archived must be "include"`)
+	}
+	if pinned != "" && !sp.OnlyPinned {
+		return Span{}, errors.New(`pinned must be "only"`)
 	}
 	return sp, nil
 }
@@ -369,6 +372,7 @@ type searchRequest struct {
 	Before   string `json:"before"`
 	Only     string `json:"only"`
 	Archived string `json:"archived"`
+	Pinned   string `json:"pinned"`
 	Limit    *int   `json:"limit"`
 }
 
@@ -396,7 +400,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	if req.Limit != nil {
 		size = *req.Limit
 	}
-	span, err := parseSpan(req.Before, req.Only, req.Archived, size)
+	span, err := parseSpan(req.Before, req.Only, req.Archived, req.Pinned, size)
 	if err != nil {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
@@ -448,6 +452,7 @@ func (h *Handler) removeRecord(w http.ResponseWriter, r *http.Request) {
 type editRequest struct {
 	Text     *string         `json:"text"`
 	Archived *bool           `json:"archived"`
+	Pinned   *bool           `json:"pinned"`
 	Snapshot json.RawMessage `json:"snapshot"`
 	EditedAt *string         `json:"edited_at"`
 }
@@ -470,7 +475,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	e := Edit{Archived: req.Archived, EditedAt: editedAt}
+	e := Edit{Archived: req.Archived, Pinned: req.Pinned, EditedAt: editedAt}
 	if req.Snapshot != nil {
 		if s := bytes.TrimSpace(req.Snapshot); len(s) == 0 || s[0] != '{' {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, "snapshot must be the record as a JSON object")

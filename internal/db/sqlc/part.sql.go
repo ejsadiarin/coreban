@@ -571,13 +571,13 @@ func (q *Queries) PartImportLabel(ctx context.Context, arg PartImportLabelParams
 }
 
 const partImportNote = `-- name: PartImportNote :execrows
-INSERT INTO notes (id, owner_id, body, archived_at, link_kind, reminder_id, card_id, snapshot, archived_card,
+INSERT INTO notes (id, owner_id, body, archived_at, pinned_at, link_kind, reminder_id, card_id, snapshot, archived_card,
                    record_id, attachment_count, posted_at, origin, is_reply, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9,
-        $10, $11, COALESCE($12::timestamptz, now()),
-        $13, $14,
-        COALESCE($15::timestamptz, now()), COALESCE($16::timestamptz, now()))
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10,
+        $11, $12, COALESCE($13::timestamptz, now()),
+        $14, $15,
+        COALESCE($16::timestamptz, now()), COALESCE($17::timestamptz, now()))
 ON CONFLICT DO NOTHING
 `
 
@@ -586,6 +586,7 @@ type PartImportNoteParams struct {
 	OwnerID         uuid.UUID          `json:"owner_id"`
 	Body            pgtype.Text        `json:"body"`
 	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
+	PinnedAt        pgtype.Timestamptz `json:"pinned_at"`
 	LinkKind        pgtype.Text        `json:"link_kind"`
 	ReminderID      pgtype.UUID        `json:"reminder_id"`
 	CardID          pgtype.UUID        `json:"card_id"`
@@ -606,6 +607,7 @@ func (q *Queries) PartImportNote(ctx context.Context, arg PartImportNoteParams) 
 		arg.OwnerID,
 		arg.Body,
 		arg.ArchivedAt,
+		arg.PinnedAt,
 		arg.LinkKind,
 		arg.ReminderID,
 		arg.CardID,
@@ -741,7 +743,7 @@ func (q *Queries) PartNextColumnPosition(ctx context.Context, boardID uuid.UUID)
 }
 
 const partNotes = `-- name: PartNotes :many
-SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at FROM notes WHERE owner_id = $1 ORDER BY seq
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at FROM notes WHERE owner_id = $1 ORDER BY seq
 `
 
 func (q *Queries) PartNotes(ctx context.Context, ownerID uuid.UUID) ([]Note, error) {
@@ -773,6 +775,7 @@ func (q *Queries) PartNotes(ctx context.Context, ownerID uuid.UUID) ([]Note, err
 			&i.ReplyToID,
 			&i.IsReply,
 			&i.FieldEditedAt,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}

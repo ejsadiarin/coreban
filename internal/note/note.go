@@ -79,6 +79,9 @@ type Note struct {
 	// ArchivedAt is set while the note is archived: collapsed in the feed,
 	// kept, and still in its place.
 	ArchivedAt *time.Time `json:"archived_at"`
+	// PinnedAt is when the note was pinned, nil when it isn't. A pinned
+	// note keeps its place in the feed (coreban#50).
+	PinnedAt *time.Time `json:"pinned_at"`
 	// PostedAt is where the note sits in the feed: when it was posted, or
 	// for a budget record's note the record's date (ADR-0005).
 	PostedAt time.Time `json:"posted_at"`

@@ -65,7 +65,7 @@ VALUES ($1, $2, $3, $4,
         $5::uuid, $5::uuid IS NOT NULL,
         LEAST($6::timestamptz, now()))
 ON CONFLICT (id) DO NOTHING
-RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at
+RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at
 `
 
 type CreateNoteParams struct {
@@ -115,6 +115,7 @@ func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, e
 		&i.ReplyToID,
 		&i.IsReply,
 		&i.FieldEditedAt,
+		&i.PinnedAt,
 	)
 	return i, err
 }
@@ -124,7 +125,7 @@ INSERT INTO notes (id, owner_id, link_kind, record_id, posted_at)
 VALUES ($1, $2, $3, $4,
         LEAST($5::timestamptz, now()))
 ON CONFLICT (id) DO NOTHING
-RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at
+RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at
 `
 
 type CreateRecordNoteParams struct {
@@ -168,6 +169,7 @@ func (q *Queries) CreateRecordNote(ctx context.Context, arg CreateRecordNotePara
 		&i.ReplyToID,
 		&i.IsReply,
 		&i.FieldEditedAt,
+		&i.PinnedAt,
 	)
 	return i, err
 }
@@ -236,7 +238,7 @@ func (q *Queries) DeleteRecordNote(ctx context.Context, arg DeleteRecordNotePara
 }
 
 const getNote = `-- name: GetNote :one
-SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at
 FROM notes
 WHERE id = $1 AND owner_id = $2
 `
@@ -269,12 +271,13 @@ func (q *Queries) GetNote(ctx context.Context, arg GetNoteParams) (Note, error) 
 		&i.ReplyToID,
 		&i.IsReply,
 		&i.FieldEditedAt,
+		&i.PinnedAt,
 	)
 	return i, err
 }
 
 const getNoteForUpdate = `-- name: GetNoteForUpdate :one
-SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at
 FROM notes
 WHERE id = $1 AND owner_id = $2
 FOR UPDATE
@@ -308,6 +311,7 @@ func (q *Queries) GetNoteForUpdate(ctx context.Context, arg GetNoteForUpdatePara
 		&i.ReplyToID,
 		&i.IsReply,
 		&i.FieldEditedAt,
+		&i.PinnedAt,
 	)
 	return i, err
 }
@@ -515,7 +519,7 @@ func (q *Queries) ListNoteReminders(ctx context.Context, arg ListNoteRemindersPa
 }
 
 const listNotes = `-- name: ListNotes :many
-SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at
 FROM notes
 WHERE owner_id = $1
   AND ($2::timestamptz IS NULL
@@ -523,8 +527,9 @@ WHERE owner_id = $1
   AND ($4::text IS NULL
        OR ($4::text = 'budget') = COALESCE(link_kind IN ('expense', 'income'), false))
   AND ($5::boolean OR archived_at IS NULL)
+  AND (NOT $6::boolean OR pinned_at IS NOT NULL)
 ORDER BY posted_at DESC, seq DESC
-LIMIT $6
+LIMIT $7
 `
 
 type ListNotesParams struct {
@@ -533,12 +538,14 @@ type ListNotesParams struct {
 	BeforeSeq      pgtype.Int8        `json:"before_seq"`
 	Scope          pgtype.Text        `json:"scope"`
 	WithArchived   bool               `json:"with_archived"`
+	OnlyPinned     bool               `json:"only_pinned"`
 	RowLimit       int32              `json:"row_limit"`
 }
 
 // One page of the feed going back in time: the newest notes placed before
 // the cursor (posted_at, then seq), newest first. scope narrows it to
-// 'budget' (expense and income notes) or 'notes' (everything else).
+// 'budget' (expense and income notes) or 'notes' (everything else), and
+// only_pinned to pinned notes (coreban#50).
 // Archived notes are left out unless with_archived. The
 // caller asks for one more than it shows to learn whether an older page
 // exists.
@@ -549,6 +556,7 @@ func (q *Queries) ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, e
 		arg.BeforeSeq,
 		arg.Scope,
 		arg.WithArchived,
+		arg.OnlyPinned,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -578,6 +586,7 @@ func (q *Queries) ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, e
 			&i.ReplyToID,
 			&i.IsReply,
 			&i.FieldEditedAt,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -590,7 +599,7 @@ func (q *Queries) ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, e
 }
 
 const listQuotedNotes = `-- name: ListQuotedNotes :many
-SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at
+SELECT id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at
 FROM notes
 WHERE owner_id = $1 AND id = ANY($2::uuid[])
 `
@@ -630,6 +639,7 @@ func (q *Queries) ListQuotedNotes(ctx context.Context, arg ListQuotedNotesParams
 			&i.ReplyToID,
 			&i.IsReply,
 			&i.FieldEditedAt,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -718,7 +728,7 @@ func (q *Queries) SaveRecordSnapshot(ctx context.Context, arg SaveRecordSnapshot
 }
 
 const searchNotes = `-- name: SearchNotes :many
-SELECT n.id, n.owner_id, n.seq, n.body, n.archived_at, n.created_at, n.updated_at, n.link_kind, n.reminder_id, n.card_id, n.snapshot, n.archived_card, n.record_id, n.attachment_count, n.posted_at, n.origin, n.reply_to_id, n.is_reply, n.field_edited_at
+SELECT n.id, n.owner_id, n.seq, n.body, n.archived_at, n.created_at, n.updated_at, n.link_kind, n.reminder_id, n.card_id, n.snapshot, n.archived_card, n.record_id, n.attachment_count, n.posted_at, n.origin, n.reply_to_id, n.is_reply, n.field_edited_at, n.pinned_at
 FROM notes n
 LEFT JOIN note_reminders r ON r.id = n.reminder_id AND r.owner_id = n.owner_id
 LEFT JOIN note_cards c ON c.id = n.card_id AND c.owner_id = n.owner_id
@@ -740,15 +750,16 @@ WHERE n.owner_id = $1
   AND ($4::text IS NULL
        OR ($4::text = 'budget') = COALESCE(n.link_kind IN ('expense', 'income'), false))
   AND ($5::boolean OR n.archived_at IS NULL)
+  AND (NOT $6::boolean OR n.pinned_at IS NOT NULL)
   AND ((n.link_kind, n.record_id) IN (
-           SELECT unnest($6::text[]), unnest($7::uuid[]))
+           SELECT unnest($7::text[]), unnest($8::uuid[]))
        OR NOT EXISTS (
            SELECT 1
-           FROM (SELECT unnest($8::text[]) AS word, unnest($9::text[]) AS amount) w
+           FROM (SELECT unnest($9::text[]) AS word, unnest($10::text[]) AS amount) w
            WHERE strpos(m.shown, lower(w.word)) = 0
              AND (w.amount = '' OR strpos(m.amount, w.amount) = 0)))
 ORDER BY n.posted_at DESC, n.seq DESC
-LIMIT $10
+LIMIT $11
 `
 
 type SearchNotesParams struct {
@@ -757,6 +768,7 @@ type SearchNotesParams struct {
 	BeforeSeq      pgtype.Int8        `json:"before_seq"`
 	Scope          pgtype.Text        `json:"scope"`
 	WithArchived   bool               `json:"with_archived"`
+	OnlyPinned     bool               `json:"only_pinned"`
 	RecordKinds    []string           `json:"record_kinds"`
 	RecordIds      []uuid.UUID        `json:"record_ids"`
 	Words          []string           `json:"words"`
@@ -765,7 +777,7 @@ type SearchNotesParams struct {
 }
 
 // One page of the notes matching a search, going back in time like
-// ListNotes (same cursor, scope and with_archived). A note matches when
+// ListNotes (same cursor, scope, with_archived and only_pinned). A note matches when
 // every one of words is in what it shows here, whatever its case, or when
 // it links one of the budget records named (equal-length record_kinds and
 // record_ids): the web matches those live, in corefinance. What a note
@@ -781,6 +793,7 @@ func (q *Queries) SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Not
 		arg.BeforeSeq,
 		arg.Scope,
 		arg.WithArchived,
+		arg.OnlyPinned,
 		arg.RecordKinds,
 		arg.RecordIds,
 		arg.Words,
@@ -814,6 +827,7 @@ func (q *Queries) SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Not
 			&i.ReplyToID,
 			&i.IsReply,
 			&i.FieldEditedAt,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -884,9 +898,9 @@ func (q *Queries) SyncRecordNotes(ctx context.Context, arg SyncRecordNotesParams
 
 const updateNote = `-- name: UpdateNote :one
 UPDATE notes
-SET body = $3, archived_at = $4, archived_card = $5, field_edited_at = $6, updated_at = now()
+SET body = $3, archived_at = $4, archived_card = $5, field_edited_at = $6, pinned_at = $7, updated_at = now()
 WHERE id = $1 AND owner_id = $2
-RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at
+RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at
 `
 
 type UpdateNoteParams struct {
@@ -896,6 +910,7 @@ type UpdateNoteParams struct {
 	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
 	ArchivedCard  bool               `json:"archived_card"`
 	FieldEditedAt []byte             `json:"field_edited_at"`
+	PinnedAt      pgtype.Timestamptz `json:"pinned_at"`
 }
 
 // The caller has merged the edit by field_edited_at under GetNoteForUpdate.
@@ -907,6 +922,7 @@ func (q *Queries) UpdateNote(ctx context.Context, arg UpdateNoteParams) (Note, e
 		arg.ArchivedAt,
 		arg.ArchivedCard,
 		arg.FieldEditedAt,
+		arg.PinnedAt,
 	)
 	var i Note
 	err := row.Scan(
@@ -929,6 +945,7 @@ func (q *Queries) UpdateNote(ctx context.Context, arg UpdateNoteParams) (Note, e
 		&i.ReplyToID,
 		&i.IsReply,
 		&i.FieldEditedAt,
+		&i.PinnedAt,
 	)
 	return i, err
 }

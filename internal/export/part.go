@@ -144,6 +144,7 @@ type Note struct {
 	Snapshot     json.RawMessage `json:"snapshot,omitempty"`
 	ArchivedCard bool            `json:"archived_card"`
 	ArchivedAt   *time.Time      `json:"archived_at"`
+	PinnedAt     *time.Time      `json:"pinned_at,omitempty"`
 	PostedAt     time.Time       `json:"posted_at"`
 	Origin       string          `json:"origin"`
 	IsReply      bool            `json:"is_reply"`

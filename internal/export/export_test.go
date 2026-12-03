@@ -50,7 +50,7 @@ func seed(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID) seeded {
 		s.daily, owner)
 	exec(t, pool, `INSERT INTO reminders (id, owner_id, message, starts_at, last_delivery_at) VALUES ($1, $2, 'sent already', now() - interval '3 days', now() - interval '3 days')`,
 		s.past, owner)
-	exec(t, pool, `INSERT INTO notes (id, owner_id, body, posted_at) VALUES ($1, $2, 'hello', now() - interval '3 hours')`, s.text, owner)
+	exec(t, pool, `INSERT INTO notes (id, owner_id, body, posted_at, pinned_at) VALUES ($1, $2, 'hello', now() - interval '3 hours', '2026-11-20T08:00:00Z')`, s.text, owner)
 	exec(t, pool, `INSERT INTO notes (id, owner_id, body, is_reply, reply_to_id, posted_at) VALUES ($1, $2, 'and again', true, $3, now() - interval '2 hours')`,
 		s.reply, owner, s.text)
 	exec(t, pool, `INSERT INTO notes (id, owner_id, link_kind, card_id, posted_at) VALUES ($1, $2, 'card', $3, now() - interval '90 minutes')`,
@@ -254,6 +254,15 @@ func TestKanbanImportIntoAnEmptyOwner(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, `SELECT card_id FROM notes WHERE id = $1`, s.cardNote).Scan(&cardID); err != nil || cardID != s.card {
 		t.Errorf("card link = %s (%v), want %s", cardID, err, s.card)
+	}
+	// A pin travels with its note; a note without one stays unpinned.
+	var pinnedAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT pinned_at FROM notes WHERE id = $1`, s.text).Scan(&pinnedAt); err != nil ||
+		pinnedAt == nil || !pinnedAt.Equal(time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)) {
+		t.Errorf("pinned_at = %v (%v), want 2026-11-20T08:00:00Z", pinnedAt, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT pinned_at FROM notes WHERE id = $1`, s.reply).Scan(&pinnedAt); err != nil || pinnedAt != nil {
+		t.Errorf("unpinned reply's pinned_at = %v (%v), want null", pinnedAt, err)
 	}
 	var photoNotes int
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM notes WHERE id = $1`, s.photoNt).Scan(&photoNotes)

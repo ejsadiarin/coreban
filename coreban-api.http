@@ -445,6 +445,17 @@ Content-Type: application/json
 
 { "archived": true }
 
+### Pin (true) or unpin (false): the note keeps its place in the Feed
+
+PATCH {{host}}/api/coreban/notes/PASTE_NOTE_UUID_HERE
+Content-Type: application/json
+
+{ "pinned": true }
+
+### Only pinned notes, in Feed order (combines with only= and archived=)
+
+GET {{host}}/api/coreban/notes?pinned=only
+
 ### Permanently delete a note → 204
 
 DELETE {{host}}/api/coreban/notes/PASTE_NOTE_UUID_HERE

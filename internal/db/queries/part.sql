@@ -152,9 +152,9 @@ WHERE b.owner_id = sqlc.arg(owner_id) AND k.id = ANY(sqlc.arg(ids)::uuid[]);
 SELECT id FROM notes WHERE owner_id = sqlc.arg(owner_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: PartImportNote :execrows
-INSERT INTO notes (id, owner_id, body, archived_at, link_kind, reminder_id, card_id, snapshot, archived_card,
+INSERT INTO notes (id, owner_id, body, archived_at, pinned_at, link_kind, reminder_id, card_id, snapshot, archived_card,
                    record_id, attachment_count, posted_at, origin, is_reply, created_at, updated_at)
-VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.narg(body), sqlc.narg(archived_at), sqlc.narg(link_kind),
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.narg(body), sqlc.narg(archived_at), sqlc.narg(pinned_at), sqlc.narg(link_kind),
         sqlc.narg(reminder_id), sqlc.narg(card_id), sqlc.narg(snapshot), sqlc.arg(archived_card),
         sqlc.narg(record_id), sqlc.arg(attachment_count), COALESCE(sqlc.narg(posted_at)::timestamptz, now()),
         sqlc.arg(origin), sqlc.arg(is_reply),

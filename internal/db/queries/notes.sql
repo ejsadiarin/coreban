@@ -37,7 +37,8 @@ WHERE owner_id = $1 AND id = ANY(@ids::uuid[]);
 -- name: ListNotes :many
 -- One page of the feed going back in time: the newest notes placed before
 -- the cursor (posted_at, then seq), newest first. scope narrows it to
--- 'budget' (expense and income notes) or 'notes' (everything else).
+-- 'budget' (expense and income notes) or 'notes' (everything else), and
+-- only_pinned to pinned notes (coreban#50).
 -- Archived notes are left out unless with_archived. The
 -- caller asks for one more than it shows to learn whether an older page
 -- exists.
@@ -49,12 +50,13 @@ WHERE owner_id = sqlc.arg(owner_id)
   AND (sqlc.narg(scope)::text IS NULL
        OR (sqlc.narg(scope)::text = 'budget') = COALESCE(link_kind IN ('expense', 'income'), false))
   AND (sqlc.arg(with_archived)::boolean OR archived_at IS NULL)
+  AND (NOT sqlc.arg(only_pinned)::boolean OR pinned_at IS NOT NULL)
 ORDER BY posted_at DESC, seq DESC
 LIMIT sqlc.arg(row_limit);
 
 -- name: SearchNotes :many
 -- One page of the notes matching a search, going back in time like
--- ListNotes (same cursor, scope and with_archived). A note matches when
+-- ListNotes (same cursor, scope, with_archived and only_pinned). A note matches when
 -- every one of words is in what it shows here, whatever its case, or when
 -- it links one of the budget records named (equal-length record_kinds and
 -- record_ids): the web matches those live, in corefinance. What a note
@@ -85,6 +87,7 @@ WHERE n.owner_id = sqlc.arg(owner_id)
   AND (sqlc.narg(scope)::text IS NULL
        OR (sqlc.narg(scope)::text = 'budget') = COALESCE(n.link_kind IN ('expense', 'income'), false))
   AND (sqlc.arg(with_archived)::boolean OR n.archived_at IS NULL)
+  AND (NOT sqlc.arg(only_pinned)::boolean OR n.pinned_at IS NOT NULL)
   AND ((n.link_kind, n.record_id) IN (
            SELECT unnest(sqlc.arg(record_kinds)::text[]), unnest(sqlc.arg(record_ids)::uuid[]))
        OR NOT EXISTS (
@@ -104,7 +107,7 @@ FOR UPDATE;
 -- name: UpdateNote :one
 -- The caller has merged the edit by field_edited_at under GetNoteForUpdate.
 UPDATE notes
-SET body = $3, archived_at = $4, archived_card = $5, field_edited_at = $6, updated_at = now()
+SET body = $3, archived_at = $4, archived_card = $5, field_edited_at = $6, pinned_at = $7, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 

@@ -211,7 +211,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 	}
 	for _, n := range notes {
 		note := Note{ID: n.ID, Body: text(n.Body), ArchivedCard: n.ArchivedCard, ArchivedAt: stamp(n.ArchivedAt),
-			PostedAt: n.PostedAt.Time.UTC(), Origin: n.Origin, IsReply: n.IsReply, ReplyTo: optUUID(n.ReplyToID),
+			PinnedAt: stamp(n.PinnedAt), PostedAt: n.PostedAt.Time.UTC(), Origin: n.Origin, IsReply: n.IsReply, ReplyTo: optUUID(n.ReplyToID),
 			Attachments: nonNilFiles(filesOf[n.ID]), CreatedAt: stamp(n.CreatedAt), UpdatedAt: stamp(n.UpdatedAt)}
 		if n.LinkKind.Valid {
 			note.Link = &Link{Kind: n.LinkKind.String, ReminderID: optUUID(n.ReminderID), CardID: optUUID(n.CardID),
@@ -907,6 +907,7 @@ func (in *importer) notes(ctx context.Context) error {
 			continue
 		}
 		p := dbgen.PartImportNoteParams{ID: n.ID, OwnerID: in.owner, Body: pgText(n.Body), ArchivedAt: ts(n.ArchivedAt),
+			PinnedAt: ts(n.PinnedAt),
 			Snapshot: []byte(n.Snapshot), ArchivedCard: n.ArchivedCard, AttachmentCount: int16(len(files)),
 			PostedAt: ts(&n.PostedAt), Origin: n.Origin, IsReply: n.IsReply,
 			CreatedAt: ts(n.CreatedAt), UpdatedAt: ts(n.UpdatedAt)}

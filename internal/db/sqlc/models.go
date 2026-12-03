@@ -115,6 +115,7 @@ type Note struct {
 	ReplyToID       pgtype.UUID        `json:"reply_to_id"`
 	IsReply         bool               `json:"is_reply"`
 	FieldEditedAt   []byte             `json:"field_edited_at"`
+	PinnedAt        pgtype.Timestamptz `json:"pinned_at"`
 }
 
 type NoteCard struct {

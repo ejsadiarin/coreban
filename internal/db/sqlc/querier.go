@@ -165,7 +165,8 @@ type Querier interface {
 	ListNoteReminders(ctx context.Context, arg ListNoteRemindersParams) ([]ListNoteRemindersRow, error)
 	// One page of the feed going back in time: the newest notes placed before
 	// the cursor (posted_at, then seq), newest first. scope narrows it to
-	// 'budget' (expense and income notes) or 'notes' (everything else).
+	// 'budget' (expense and income notes) or 'notes' (everything else), and
+	// only_pinned to pinned notes (coreban#50).
 	// Archived notes are left out unless with_archived. The
 	// caller asks for one more than it shows to learn whether an older page
 	// exists.
@@ -317,7 +318,7 @@ type Querier interface {
 	// The first snapshot wins.
 	SaveRecordSnapshot(ctx context.Context, arg SaveRecordSnapshotParams) error
 	// One page of the notes matching a search, going back in time like
-	// ListNotes (same cursor, scope and with_archived). A note matches when
+	// ListNotes (same cursor, scope, with_archived and only_pinned). A note matches when
 	// every one of words is in what it shows here, whatever its case, or when
 	// it links one of the budget records named (equal-length record_kinds and
 	// record_ids): the web matches those live, in corefinance. What a note

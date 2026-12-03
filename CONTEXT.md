@@ -108,6 +108,10 @@ _Avoid_: message, post, entry, chat item
 A note that answers one earlier note of the owner's, the way a chat message answers another, and shows that note as a quote. The quote shows the earlier note as it is now: edited text, or its linked record's current state. An archived note is still quoted; a permanently deleted one leaves the reply quoting nothing. A reply is a note in its own right, in its own place in the Feed, and every kind of note can be replied to.
 _Avoid_: thread, comment, quote
 
+**Pinned**:
+A note the owner marked to keep close at hand. It stays in its place in the Feed. The web lists pinned notes beside the Feed and can narrow the Feed to them. Any kind of note can be pinned. An archived note stays pinned, but leaves the pinned view with the rest of the Feed (ADR-0006). Pinning applies by edit time like any note edit.
+_Avoid_: starred, favourite, bookmarked, saved
+
 **Linked record**:
 The one reminder, card, expense, or income a note shows. The note keeps no content of its own: it shows the record as it is now, and editing the note edits the record.
 _Avoid_: reference, embed

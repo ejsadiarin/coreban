@@ -170,6 +170,7 @@
         "snapshot": { "description": "What a link showed when its target was deleted." },
         "archived_card": { "type": "boolean" },
         "archived_at": { "$ref": "#/$defs/optionalTime" },
+        "pinned_at": { "description": "When the note was pinned (coreban#50); unpinned when absent.", "$ref": "#/$defs/optionalTime" },
         "posted_at": { "$ref": "#/$defs/time" },
         "origin": { "enum": ["feed", "budget"] },
         "is_reply": { "type": "boolean" },
