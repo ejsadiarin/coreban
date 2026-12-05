@@ -44,7 +44,7 @@ func (h *Handler) Mount(r chi.Router) {
 // in the Feed.
 func (h *Handler) media(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("user_id") {
-		helper.RespondErrorJSON(w, http.StatusForbidden, "an export of another user leaves out their photos and videos")
+		helper.RespondErrorJSON(w, http.StatusForbidden, "an export of another user leaves out their attachments")
 		return
 	}
 	owner, ok := helper.GetUserID(w, r)

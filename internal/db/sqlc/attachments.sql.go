@@ -137,7 +137,7 @@ func (q *Queries) DeletionsDone(ctx context.Context, keys []string) error {
 }
 
 const getAttachment = `-- name: GetAttachment :one
-SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at
+SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at, name
 FROM attachments
 WHERE id = $1 AND owner_id = $2
 `
@@ -162,12 +162,13 @@ func (q *Queries) GetAttachment(ctx context.Context, arg GetAttachmentParams) (A
 		&i.Height,
 		&i.PosterBytes,
 		&i.CreatedAt,
+		&i.Name,
 	)
 	return i, err
 }
 
 const listNoteAttachments = `-- name: ListNoteAttachments :many
-SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at
+SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at, name
 FROM attachments
 WHERE owner_id = $1 AND note_id = ANY($2::uuid[])
 ORDER BY note_id, position
@@ -200,6 +201,7 @@ func (q *Queries) ListNoteAttachments(ctx context.Context, arg ListNoteAttachmen
 			&i.Height,
 			&i.PosterBytes,
 			&i.CreatedAt,
+			&i.Name,
 		); err != nil {
 			return nil, err
 		}
@@ -212,7 +214,7 @@ func (q *Queries) ListNoteAttachments(ctx context.Context, arg ListNoteAttachmen
 }
 
 const listUploads = `-- name: ListUploads :many
-SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at
+SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at, name
 FROM attachments
 WHERE owner_id = $1 AND id = ANY($2::uuid[]) AND note_id IS NULL
 `
@@ -244,6 +246,7 @@ func (q *Queries) ListUploads(ctx context.Context, arg ListUploadsParams) ([]Att
 			&i.Height,
 			&i.PosterBytes,
 			&i.CreatedAt,
+			&i.Name,
 		); err != nil {
 			return nil, err
 		}
@@ -281,10 +284,10 @@ func (q *Queries) NextDeletion(ctx context.Context) (pgtype.Timestamptz, error) 
 }
 
 const reserveAttachment = `-- name: ReserveAttachment :one
-INSERT INTO attachments (id, owner_id, kind, content_type, size_bytes, width, height, poster_bytes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO attachments (id, owner_id, kind, content_type, size_bytes, width, height, poster_bytes, name)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (id) DO NOTHING
-RETURNING id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at
+RETURNING id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at, name
 `
 
 type ReserveAttachmentParams struct {
@@ -296,6 +299,7 @@ type ReserveAttachmentParams struct {
 	Width       pgtype.Int4 `json:"width"`
 	Height      pgtype.Int4 `json:"height"`
 	PosterBytes pgtype.Int8 `json:"poster_bytes"`
+	Name        pgtype.Text `json:"name"`
 }
 
 // An id already taken inserts nothing (no rows): the caller reads it back
@@ -310,6 +314,7 @@ func (q *Queries) ReserveAttachment(ctx context.Context, arg ReserveAttachmentPa
 		arg.Width,
 		arg.Height,
 		arg.PosterBytes,
+		arg.Name,
 	)
 	var i Attachment
 	err := row.Scan(
@@ -324,6 +329,7 @@ func (q *Queries) ReserveAttachment(ctx context.Context, arg ReserveAttachmentPa
 		&i.Height,
 		&i.PosterBytes,
 		&i.CreatedAt,
+		&i.Name,
 	)
 	return i, err
 }

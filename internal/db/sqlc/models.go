@@ -21,6 +21,7 @@ type Attachment struct {
 	Height      pgtype.Int4        `json:"height"`
 	PosterBytes pgtype.Int8        `json:"poster_bytes"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	Name        pgtype.Text        `json:"name"`
 }
 
 type AttachmentDeletion struct {

@@ -166,10 +166,10 @@ UPDATE notes SET reply_to_id = sqlc.arg(reply_to_id) WHERE id = sqlc.arg(id) AND
 
 -- name: PartImportAttachment :execrows
 INSERT INTO attachments (id, owner_id, note_id, position, kind, content_type, size_bytes, width, height,
-                         poster_bytes, created_at)
+                         poster_bytes, name, created_at)
 VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(note_id), sqlc.arg(position), sqlc.arg(kind),
         sqlc.arg(content_type), sqlc.arg(size_bytes), sqlc.narg(width), sqlc.narg(height), sqlc.narg(poster_bytes),
-        COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+        sqlc.narg(name), COALESCE(sqlc.narg(created_at)::timestamptz, now()))
 ON CONFLICT DO NOTHING;
 
 -- One of the owner's posted attachments, for its file in a full export.

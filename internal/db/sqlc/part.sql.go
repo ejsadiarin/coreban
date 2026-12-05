@@ -13,7 +13,7 @@ import (
 )
 
 const partAttachment = `-- name: PartAttachment :one
-SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at FROM attachments WHERE id = $1 AND owner_id = $2 AND note_id IS NOT NULL
+SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at, name FROM attachments WHERE id = $1 AND owner_id = $2 AND note_id IS NOT NULL
 `
 
 type PartAttachmentParams struct {
@@ -37,12 +37,13 @@ func (q *Queries) PartAttachment(ctx context.Context, arg PartAttachmentParams) 
 		&i.Height,
 		&i.PosterBytes,
 		&i.CreatedAt,
+		&i.Name,
 	)
 	return i, err
 }
 
 const partAttachments = `-- name: PartAttachments :many
-SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at FROM attachments WHERE owner_id = $1 AND note_id IS NOT NULL ORDER BY note_id, position
+SELECT id, owner_id, note_id, position, kind, content_type, size_bytes, width, height, poster_bytes, created_at, name FROM attachments WHERE owner_id = $1 AND note_id IS NOT NULL ORDER BY note_id, position
 `
 
 // Only attachments posted on a note: an upload still in flight isn't data.
@@ -67,6 +68,7 @@ func (q *Queries) PartAttachments(ctx context.Context, ownerID uuid.UUID) ([]Att
 			&i.Height,
 			&i.PosterBytes,
 			&i.CreatedAt,
+			&i.Name,
 		); err != nil {
 			return nil, err
 		}
@@ -347,10 +349,10 @@ func (q *Queries) PartForeignIDs(ctx context.Context, arg PartForeignIDsParams) 
 
 const partImportAttachment = `-- name: PartImportAttachment :execrows
 INSERT INTO attachments (id, owner_id, note_id, position, kind, content_type, size_bytes, width, height,
-                         poster_bytes, created_at)
+                         poster_bytes, name, created_at)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9, $10,
-        COALESCE($11::timestamptz, now()))
+        $11, COALESCE($12::timestamptz, now()))
 ON CONFLICT DO NOTHING
 `
 
@@ -365,6 +367,7 @@ type PartImportAttachmentParams struct {
 	Width       pgtype.Int4        `json:"width"`
 	Height      pgtype.Int4        `json:"height"`
 	PosterBytes pgtype.Int8        `json:"poster_bytes"`
+	Name        pgtype.Text        `json:"name"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
@@ -380,6 +383,7 @@ func (q *Queries) PartImportAttachment(ctx context.Context, arg PartImportAttach
 		arg.Width,
 		arg.Height,
 		arg.PosterBytes,
+		arg.Name,
 		arg.CreatedAt,
 	)
 	if err != nil {

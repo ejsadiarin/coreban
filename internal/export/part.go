@@ -164,8 +164,8 @@ type Link struct {
 	RecordID   *uuid.UUID `json:"record_id,omitempty"`
 }
 
-// Attachment is a photo or video's metadata; the file itself is not in an
-// export.
+// Attachment is a photo, video or file's metadata; the file itself is not
+// in an export. Name is what a file was picked as.
 type Attachment struct {
 	ID          uuid.UUID  `json:"id"`
 	Position    int16      `json:"position"`
@@ -175,6 +175,7 @@ type Attachment struct {
 	Width       *int32     `json:"width"`
 	Height      *int32     `json:"height"`
 	PosterBytes *int64     `json:"poster_bytes"`
+	Name        *string    `json:"name,omitempty"`
 	CreatedAt   *time.Time `json:"created_at,omitempty"`
 }
 

@@ -17,8 +17,8 @@ SELECT (
 -- name: ReserveAttachment :one
 -- An id already taken inserts nothing (no rows): the caller reads it back
 -- scoped to the owner.
-INSERT INTO attachments (id, owner_id, kind, content_type, size_bytes, width, height, poster_bytes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO attachments (id, owner_id, kind, content_type, size_bytes, width, height, poster_bytes, name)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 

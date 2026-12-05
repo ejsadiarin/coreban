@@ -76,6 +76,9 @@ func (s *Store) Reserve(ctx context.Context, owner, id uuid.UUID, r Request, quo
 		if r.Height != nil {
 			p.Height = pgtype.Int4{Int32: *r.Height, Valid: true}
 		}
+		if r.Name != nil {
+			p.Name = pgtype.Text{String: *r.Name, Valid: true}
+		}
 		if r.Poster != nil {
 			p.PosterBytes = pgtype.Int8{Int64: r.Poster.Size, Valid: true}
 		}

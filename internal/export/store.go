@@ -207,7 +207,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 	for _, a := range attachments {
 		filesOf[a.NoteID.Bytes] = append(filesOf[a.NoteID.Bytes], Attachment{ID: a.ID, Position: a.Position.Int16,
 			Kind: a.Kind, ContentType: a.ContentType, SizeBytes: a.SizeBytes, Width: int4(a.Width), Height: int4(a.Height),
-			PosterBytes: int8(a.PosterBytes), CreatedAt: stamp(a.CreatedAt)})
+			PosterBytes: int8(a.PosterBytes), Name: text(a.Name), CreatedAt: stamp(a.CreatedAt)})
 	}
 	for _, n := range notes {
 		note := Note{ID: n.ID, Body: text(n.Body), ArchivedCard: n.ArchivedCard, ArchivedAt: stamp(n.ArchivedAt),
@@ -295,7 +295,7 @@ type Files interface {
 
 // ErrTooLarge is an import whose files add up to more than the owner's
 // quota: it was refused while reading, and nothing it sent was kept.
-var ErrTooLarge = errors.New("the photos and videos in this import add up to more than your storage")
+var ErrTooLarge = errors.New("the attachments in this import add up to more than your storage")
 
 // StreamError is the request breaking off while its files were read.
 type StreamError struct{ Err error }
@@ -943,7 +943,7 @@ func (in *importer) notes(ctx context.Context) error {
 			rows, err := in.q.PartImportAttachment(ctx, dbgen.PartImportAttachmentParams{ID: a.ID, OwnerID: in.owner,
 				NoteID: pgtype.UUID{Bytes: n.ID, Valid: true}, Position: pgtype.Int2{Int16: a.Position, Valid: true},
 				Kind: a.Kind, ContentType: a.ContentType, SizeBytes: a.SizeBytes, Width: pgInt4(a.Width),
-				Height: pgInt4(a.Height), PosterBytes: pgInt8(a.PosterBytes), CreatedAt: ts(a.CreatedAt)})
+				Height: pgInt4(a.Height), PosterBytes: pgInt8(a.PosterBytes), Name: pgText(a.Name), CreatedAt: ts(a.CreatedAt)})
 			if err != nil {
 				return rowFailure("attachment", a.ID, err)
 			}
@@ -1104,7 +1104,7 @@ func (in *importer) stream(ctx context.Context) error {
 		}
 		if in.quota > 0 && used+uploaded+w.size > in.quota {
 			return &failure{problems: []Problem{{Entity: "attachment", Reason: fmt.Sprintf(
-				"these photos and videos would take you past your %d MB of storage", in.quota>>20)}}}
+				"these attachments would take you past your %d MB of storage", in.quota>>20)}}}
 		}
 		if err := over(w.size); err != nil {
 			return err
@@ -1125,7 +1125,7 @@ func (w want) check() error {
 		}
 		return nil
 	}
-	req := attachment.Request{Kind: w.att.Kind, ContentType: w.att.ContentType, Size: w.size, Width: w.att.Width, Height: w.att.Height}
+	req := attachment.Request{Kind: w.att.Kind, ContentType: w.att.ContentType, Size: w.size, Width: w.att.Width, Height: w.att.Height, Name: w.att.Name}
 	if refused := req.Check(); refused != nil {
 		return fail("attachment", w.att.ID, refused.Reason)
 	}
@@ -1250,7 +1250,7 @@ func (in *importer) keep(ctx context.Context) error {
 	}
 	if used > in.quota {
 		return &failure{problems: []Problem{{Entity: "attachment", Reason: fmt.Sprintf(
-			"these photos and videos would take you to %d MB of your %d MB of storage", used>>20, in.quota>>20)}}}
+			"these attachments would take you to %d MB of your %d MB of storage", used>>20, in.quota>>20)}}}
 	}
 	return nil
 }

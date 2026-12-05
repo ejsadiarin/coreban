@@ -150,6 +150,13 @@ func TestAnUploadLinkIsRefusedForAFileTheFeedDoesNotTake(t *testing.T) {
 		"an audio file":               {map[string]any{"kind": "audio", "content_type": "audio/mpeg", "size": 100}, http.StatusBadRequest},
 		"a video in an image's type":  {map[string]any{"kind": "video", "content_type": "image/webp", "size": 100}, http.StatusBadRequest},
 		"an empty file":               {map[string]any{"kind": "image", "content_type": "image/webp", "size": 0}, http.StatusBadRequest},
+		"a file over 25 MB":           {pdf(25*mb+1, "big.pdf"), http.StatusRequestEntityTooLarge},
+		"a web page as a file":        {map[string]any{"kind": "file", "content_type": "text/html", "size": 100, "name": "x.html"}, http.StatusBadRequest},
+		"a file without a name":       {map[string]any{"kind": "file", "content_type": "application/pdf", "size": 100}, http.StatusBadRequest},
+		"a file named as a path":      {pdf(100, "../etc/report.pdf"), http.StatusBadRequest},
+		"a blank file name":           {pdf(100, "  "), http.StatusBadRequest},
+		"a file name over 255":        {pdf(100, strings.Repeat("a", 252)+".pdf"), http.StatusBadRequest},
+		"a name on an image":          {map[string]any{"kind": "image", "content_type": "image/webp", "size": 100, "name": "x.webp"}, http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if rec := o.do(http.MethodPost, "/api/coreban/attachments", c.body); rec.Code != c.want {
@@ -161,6 +168,32 @@ func TestAnUploadLinkIsRefusedForAFileTheFeedDoesNotTake(t *testing.T) {
 	o.reserve(image(5 * mb))
 	o.reserve(map[string]any{"kind": "image", "content_type": "image/gif", "size": 5 * mb})
 	o.reserve(map[string]any{"kind": "video", "content_type": "video/quicktime", "size": 25 * mb, "poster": map[string]any{"size": mb}})
+	o.reserve(pdf(25*mb, strings.Repeat("a", 251)+".pdf"))
+}
+
+func pdf(size int, name string) map[string]any {
+	return map[string]any{"kind": "file", "content_type": "application/pdf", "size": size, "name": name}
+}
+
+func TestAPostedFileKeepsItsName(t *testing.T) {
+	o, _ := bucketOwner(t, 0)
+	data := []byte("%PDF-1.7 a quarterly report")
+	const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	u := o.reserve(map[string]any{"kind": "file", "content_type": xlsx, "size": len(data), "name": "Q3 budget (final).xlsx"})
+	if res := put(t, u.Upload, data); res.StatusCode != http.StatusOK {
+		t.Fatalf("upload: status = %d", res.StatusCode)
+	}
+	if r := o.postAttached("", u.ID); r.Code != http.StatusCreated {
+		t.Fatalf("post: status = %d, body %s", r.Code, r.Body)
+	}
+	feed := o.attachedFeed()
+	a := feed[len(feed)-1].Attachments[0]
+	if a.Kind != "file" || a.ContentType != xlsx || a.Filename != "Q3 budget (final).xlsx" || a.PosterURL != "" {
+		t.Errorf("attachment = %+v, want the file under the name it was picked as", a)
+	}
+	if res, got := get(t, a.URL); res.StatusCode != http.StatusOK || !bytes.Equal(got, data) {
+		t.Errorf("view link: status %d, %d bytes, want the uploaded file", res.StatusCode, len(got))
+	}
 }
 
 func TestADemoGuestCantUpload(t *testing.T) {

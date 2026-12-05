@@ -121,7 +121,7 @@ The one reminder, card, expense, or income a note shows. The note keeps no conte
 _Avoid_: reference, embed
 
 **Attachment**:
-An image or video posted with a plain note and kept with it: up to ten per note, fixed once posted, and gone only when the note is permanently deleted. Unlike a linked record, the note owns it.
+An image, video or file (a PDF, Word, Excel or similar document) posted with a plain note and kept with it; a file keeps the name it was picked as: up to ten per note, fixed once posted, and gone only when the note is permanently deleted. Unlike a linked record, the note owns it.
 _Avoid_: media, file, upload, linked record
 
 **Budget record**:

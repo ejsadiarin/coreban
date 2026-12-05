@@ -143,19 +143,20 @@
       }
     },
     "attachment": {
-      "description": "A photo or video's metadata; the file is not in the export.",
+      "description": "A photo, video or file's metadata; the file itself is not in the export.",
       "type": "object",
       "required": ["id", "position", "kind", "content_type", "size_bytes"],
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "position": { "type": "integer", "minimum": 0, "maximum": 9 },
-        "kind": { "enum": ["image", "video"] },
+        "kind": { "enum": ["image", "video", "file"] },
         "content_type": { "type": "string" },
         "size_bytes": { "type": "integer", "minimum": 1 },
         "width": { "type": ["integer", "null"], "minimum": 1 },
         "height": { "type": ["integer", "null"], "minimum": 1 },
         "poster_bytes": { "type": ["integer", "null"], "minimum": 1 },
+        "name": { "description": "What a file was picked as; only a file has one.", "type": ["string", "null"], "maxLength": 255 },
         "created_at": { "$ref": "#/$defs/optionalTime" }
       }
     },

@@ -1,4 +1,4 @@
-// Package attachment keeps the images and videos posted with plain notes
+// Package attachment keeps the images, videos and files posted with plain notes
 // (ADR-0004). Their bytes live in an S3-compatible bucket; coreban keeps a
 // row per attachment, signs the links phones upload and read them through,
 // and holds each owner under a quota.
@@ -10,27 +10,54 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 )
 
 // Kinds of attachment, and what each may be. Images arrive already
 // re-encoded to WebP on the phone, or as an animated GIF kept as it is;
-// videos as they were recorded.
+// videos as they were recorded; files (documents, spreadsheets, archives)
+// as they were picked, under the name they were picked as.
 const (
 	KindImage = "image"
 	KindVideo = "video"
+	KindFile  = "file"
 )
 
 var contentTypes = map[string][]string{
 	KindImage: {"image/webp", "image/gif"},
 	KindVideo: {"video/mp4", "video/webm", "video/quicktime"},
+	KindFile:  fileTypes,
+}
+
+// fileTypes are the files a note takes beyond images and videos. Nothing
+// a browser would run (HTML, SVG, scripts) is among them.
+var fileTypes = []string{
+	"application/pdf",
+	"application/msword",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"application/vnd.ms-excel",
+	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	"application/vnd.ms-powerpoint",
+	"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	"application/vnd.oasis.opendocument.text",
+	"application/vnd.oasis.opendocument.spreadsheet",
+	"application/vnd.oasis.opendocument.presentation",
+	"application/rtf",
+	"text/plain",
+	"text/csv",
+	"text/markdown",
+	"application/zip",
 }
 
 // Size limits, in bytes, and how many attachments one note holds.
 const (
 	MaxImageBytes  = 5 << 20
 	MaxVideoBytes  = 25 << 20
+	MaxFileBytes   = 25 << 20
+	MaxNameLength  = 255
 	MaxPosterBytes = 1 << 20
 	MaxPerNote     = 10
 )
@@ -53,6 +80,8 @@ type Request struct {
 	Size        int64  `json:"size"`
 	Width       *int32 `json:"width"`
 	Height      *int32 `json:"height"`
+	// Name is what a file was picked as; only a file has one.
+	Name *string `json:"name"`
 	// Poster is a video's poster frame, uploaded beside it.
 	Poster *struct {
 		Size int64 `json:"size"`
@@ -74,7 +103,7 @@ func (r Request) Check() *Refusal {
 	allowed, ok := contentTypes[r.Kind]
 	switch {
 	case !ok:
-		return &Refusal{Reason: `kind must be "image" or "video"`}
+		return &Refusal{Reason: `kind must be "image", "video" or "file"`}
 	case !slices.Contains(allowed, r.ContentType):
 		return &Refusal{Reason: fmt.Sprintf("a %s must be one of %s", r.Kind, strings.Join(allowed, ", "))}
 	case r.Size <= 0:
@@ -85,6 +114,19 @@ func (r Request) Check() *Refusal {
 		return &Refusal{TooLarge: true, Reason: "an image may be at most 5 MB"}
 	case r.Kind == KindVideo && r.Size > MaxVideoBytes:
 		return &Refusal{TooLarge: true, Reason: "a video may be at most 25 MB"}
+	case r.Kind == KindFile && r.Size > MaxFileBytes:
+		return &Refusal{TooLarge: true, Reason: "a file may be at most 25 MB"}
+	case r.Kind == KindFile && (r.Width != nil || r.Height != nil):
+		return &Refusal{Reason: "only an image or video has a width and height"}
+	case r.Kind == KindFile && r.Name == nil:
+		return &Refusal{Reason: "a file must have a name"}
+	case r.Kind != KindFile && r.Name != nil:
+		return &Refusal{Reason: "only a file has a name"}
+	}
+	if r.Name != nil {
+		if reason := checkName(*r.Name); reason != "" {
+			return &Refusal{Reason: reason}
+		}
 	}
 	if r.Poster != nil {
 		switch {
@@ -97,6 +139,23 @@ func (r Request) Check() *Refusal {
 		}
 	}
 	return nil
+}
+
+// checkName refuses a file name that couldn't be saved as one: blank,
+// over 255 characters, holding a path or control characters, or not
+// valid UTF-8.
+func checkName(name string) string {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return "a file's name can't be blank"
+	case !utf8.ValidString(name):
+		return "a file's name must be valid UTF-8"
+	case utf8.RuneCountInString(name) > MaxNameLength:
+		return "a file's name may be at most 255 characters"
+	case strings.ContainsAny(name, `/\`), strings.IndexFunc(name, unicode.IsControl) >= 0:
+		return "a file's name can't hold slashes or control characters"
+	}
+	return ""
 }
 
 // Bytes is what the request counts toward the quota.
@@ -132,7 +191,8 @@ func human(n int64) string {
 // View is an attachment as a note shows it. The links are signed afresh
 // for each read and absent on an admin's targeted read of another owner.
 // Filename is what the web saves it as on Download: it fetches URL itself,
-// which works the same on every S3-compatible store.
+// which works the same on every S3-compatible store. A file keeps the
+// name it was picked as; an image or video is named by the Feed.
 type View struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`
@@ -159,6 +219,9 @@ func Render(ctx context.Context, b *Bucket, rows []dbgen.Attachment, links bool)
 			ID: a.ID.String(), Kind: a.Kind, ContentType: a.ContentType, Size: a.SizeBytes,
 			Filename: fmt.Sprintf("coreban-%s-%s.%s",
 				a.CreatedAt.Time.UTC().Format("20060102"), a.ID.String()[:8], extensions[a.ContentType]),
+		}
+		if a.Name.Valid {
+			v.Filename = a.Name.String
 		}
 		if a.Width.Valid {
 			v.Width = &a.Width.Int32
