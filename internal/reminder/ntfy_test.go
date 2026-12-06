@@ -62,6 +62,10 @@ func TestNtfyPostsTheMessageToTheTopicWithCorebansToken(t *testing.T) {
 	if f.bodies[0] != "renew the cert" || r.Header.Get("Title") != "Reminder" {
 		t.Errorf("title %q body %q, want Reminder / the message", r.Header.Get("Title"), f.bodies[0])
 	}
+	// High, so the phone vibrates and shows it over the screen.
+	if got := r.Header.Get("Priority"); got != "high" {
+		t.Errorf("priority = %q, want high", got)
+	}
 }
 
 func TestNtfyMarksALateReminderWithItsMoment(t *testing.T) {
@@ -73,6 +77,10 @@ func TestNtfyMarksALateReminderWithItsMoment(t *testing.T) {
 	}
 	if got := f.got[0].Header.Get("Title"); got != "Late reminder" {
 		t.Errorf("title = %q, want Late reminder", got)
+	}
+	// Default, so a catch-up after downtime doesn't buzz once per reminder.
+	if got := f.got[0].Header.Get("Priority"); got != "default" {
+		t.Errorf("priority = %q, want default", got)
 	}
 	// The IANA zone, not "PST": Manila shares that abbreviation with US Pacific.
 	if want := "standup\n\nIt was set for Tue 10 Nov 07:00 (Asia/Manila)."; f.bodies[0] != want {

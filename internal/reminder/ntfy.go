@@ -30,19 +30,21 @@ type Ntfy struct {
 var defaultNtfyClient = &http.Client{Timeout: 10 * time.Second}
 
 // Notify publishes n to its topic: the message as the body, titled
-// "Reminder", or "Late reminder" with its moment appended. A failure that
-// outlasts every try but may still pass wraps ErrRetryLater.
+// "Reminder" at high priority, so the phone vibrates and shows it over the
+// screen; or "Late reminder" with its moment appended, at default priority,
+// so a catch-up after downtime doesn't buzz once per missed reminder. A
+// failure that outlasts every try but may still pass wraps ErrRetryLater.
 func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 	endpoint, err := url.JoinPath(s.URL, n.Topic)
 	if err != nil {
 		return fmt.Errorf("ntfy URL: %w", err)
 	}
-	title, tags, body := "Reminder", "alarm_clock", n.Message
+	m := message{title: "Reminder", tags: "alarm_clock", priority: "high", body: n.Message}
 	if n.Late {
-		title, tags = "Late reminder", "hourglass"
+		m.title, m.tags, m.priority = "Late reminder", "hourglass", "default"
 		// The IANA zone name, not the abbreviation: Asia/Manila is "PST",
 		// which reads as US Pacific.
-		body += "\n\nIt was set for " + n.At.Format("Mon 2 Jan 15:04") + " (" + n.At.Location().String() + ")."
+		m.body += "\n\nIt was set for " + n.At.Format("Mon 2 Jan 15:04") + " (" + n.At.Location().String() + ")."
 	}
 	client := s.Client
 	if client == nil {
@@ -54,7 +56,7 @@ func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 	}
 
 	for attempt := 1; ; attempt++ {
-		retry, err := s.publish(ctx, client, endpoint, title, tags, body)
+		retry, err := s.publish(ctx, client, endpoint, m)
 		if err == nil || !retry {
 			return err
 		}
@@ -70,16 +72,23 @@ func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 	}
 }
 
+// message is one ntfy publish: its body and the headers that shape how the
+// phone shows it.
+type message struct {
+	title, tags, priority, body string
+}
+
 // publish makes one attempt and reports whether a failure may pass.
-func (s *Ntfy) publish(ctx context.Context, client *http.Client, endpoint, title, tags, body string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
+func (s *Ntfy) publish(ctx context.Context, client *http.Client, endpoint string, m message) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(m.body))
 	if err != nil {
 		return false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.Token)
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
-	req.Header.Set("Title", title)
-	req.Header.Set("Tags", tags)
+	req.Header.Set("Title", m.title)
+	req.Header.Set("Tags", m.tags)
+	req.Header.Set("Priority", m.priority)
 	resp, err := client.Do(req)
 	if err != nil {
 		return ctx.Err() == nil, fmt.Errorf("ntfy unreachable: %w", err)
