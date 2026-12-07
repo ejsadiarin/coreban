@@ -130,6 +130,14 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 	if err != nil {
 		return nil, err
 	}
+	templates, err := q.PartTemplates(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	templateLabels, err := q.PartTemplateLabels(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
 	reminders, err := q.PartReminders(ctx, owner)
 	if err != nil {
 		return nil, err
@@ -170,6 +178,14 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 	labelsOf := map[uuid.UUID][]uuid.UUID{}
 	for _, cl := range cardLabels {
 		labelsOf[cl.CardID] = append(labelsOf[cl.CardID], cl.LabelID)
+	}
+	for _, tl := range templateLabels {
+		labelsOf[tl.TemplateID] = append(labelsOf[tl.TemplateID], tl.LabelID)
+	}
+	for _, t := range templates {
+		b := byBoard[t.BoardID]
+		b.Templates = append(b.Templates, Template{ID: t.ID, Name: t.Name, Title: t.Title, Description: t.Description,
+			Labels: nonNil(labelsOf[t.ID]), CreatedAt: stamp(t.CreatedAt), UpdatedAt: stamp(t.UpdatedAt)})
 	}
 	for _, k := range cards {
 		b := byBoard[k.BoardID]
@@ -236,7 +252,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 // failed result.
 func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version int, dryRun bool, opts ImportOptions) (*Result, error) {
 	res := &Result{Part: PartName, Format: PartFormat, Version: version, DryRun: dryRun, Status: StatusImported,
-		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "weeks": {}, "reminders": {}, "notes": {}, "attachments": {}},
+		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "templates": {}, "weeks": {}, "reminders": {}, "notes": {}, "attachments": {}},
 		Errors: []Problem{}, Warnings: []Problem{}}
 
 	// The files stream to the bucket before the transaction opens, so a
@@ -418,6 +434,11 @@ func (in *importer) checkIDs() error {
 				return err
 			}
 		}
+		for _, t := range b.Templates {
+			if err := check("template", t.ID); err != nil {
+				return err
+			}
+		}
 	}
 	for _, r := range in.data.Reminders {
 		if err := check("reminder", r.ID); err != nil {
@@ -451,6 +472,9 @@ func (d *Data) ids() []uuid.UUID {
 		for _, k := range b.Cards {
 			out = append(out, k.ID)
 		}
+		for _, t := range b.Templates {
+			out = append(out, t.ID)
+		}
 	}
 	for _, r := range d.Reminders {
 		out = append(out, r.ID)
@@ -477,7 +501,7 @@ func (in *importer) adopt(ctx context.Context) error {
 		return nil
 	}
 	foreign, err := in.q.PartForeignIDs(ctx, dbgen.PartForeignIDsParams{OwnerID: in.owner, BoardIds: ids,
-		ColumnIds: ids, LabelIds: ids, CardIds: ids, ReminderIds: ids, NoteIds: ids, AttachmentIds: ids})
+		ColumnIds: ids, LabelIds: ids, CardIds: ids, TemplateIds: ids, ReminderIds: ids, NoteIds: ids, AttachmentIds: ids})
 	if err != nil {
 		return err
 	}
@@ -519,6 +543,13 @@ func (in *importer) adopt(ctx context.Context) error {
 				k.Labels[l] = to(k.Labels[l])
 			}
 		}
+		for j := range b.Templates {
+			t := &b.Templates[j]
+			t.ID = to(t.ID)
+			for l := range t.Labels {
+				t.Labels[l] = to(t.Labels[l])
+			}
+		}
 	}
 	for i := range in.data.Reminders {
 		r := &in.data.Reminders[i]
@@ -553,7 +584,7 @@ func DeriveID(owner, id uuid.UUID) uuid.UUID {
 // After adopt only a derived id could be, which no real file reaches.
 func (in *importer) checkForeign(ctx context.Context) error {
 	p := dbgen.PartForeignIDsParams{OwnerID: in.owner, BoardIds: []uuid.UUID{}, ColumnIds: []uuid.UUID{},
-		LabelIds: []uuid.UUID{}, CardIds: []uuid.UUID{}, ReminderIds: []uuid.UUID{}, NoteIds: []uuid.UUID{},
+		LabelIds: []uuid.UUID{}, CardIds: []uuid.UUID{}, TemplateIds: []uuid.UUID{}, ReminderIds: []uuid.UUID{}, NoteIds: []uuid.UUID{},
 		AttachmentIds: []uuid.UUID{}}
 	for _, b := range in.data.Boards {
 		p.BoardIds = append(p.BoardIds, b.ID)
@@ -565,6 +596,9 @@ func (in *importer) checkForeign(ctx context.Context) error {
 		}
 		for _, k := range b.Cards {
 			p.CardIds = append(p.CardIds, k.ID)
+		}
+		for _, t := range b.Templates {
+			p.TemplateIds = append(p.TemplateIds, t.ID)
 		}
 	}
 	for _, r := range in.data.Reminders {
@@ -704,6 +738,31 @@ func (in *importer) boards(ctx context.Context) error {
 				}
 				if err := in.q.PartImportCardLabel(ctx, dbgen.PartImportCardLabelParams{CardID: k.ID, LabelID: id}); err != nil {
 					return rowFailure("card", k.ID, err)
+				}
+			}
+		}
+
+		for _, t := range b.Templates {
+			if strings.TrimSpace(t.Name) == "" {
+				return fail("template", t.ID, "name is blank")
+			}
+			n, err := in.q.PartImportTemplate(ctx, dbgen.PartImportTemplateParams{ID: t.ID, BoardID: b.ID,
+				Name: strings.TrimSpace(t.Name), Title: t.Title, Description: t.Description,
+				CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)})
+			if err != nil {
+				return rowFailure("template", t.ID, err)
+			}
+			in.count("templates", n)
+			if n == 0 {
+				continue // the owner's own template stays as it is
+			}
+			for _, l := range t.Labels {
+				id, ok := labelIDs[l]
+				if !ok {
+					continue // a label the file doesn't list on this board
+				}
+				if err := in.q.PartImportTemplateLabel(ctx, dbgen.PartImportTemplateLabelParams{TemplateID: t.ID, LabelID: id}); err != nil {
+					return rowFailure("template", t.ID, err)
 				}
 			}
 		}

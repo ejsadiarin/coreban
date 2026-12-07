@@ -42,6 +42,11 @@ func seed(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID) seeded {
 	exec(t, pool, `INSERT INTO cards (id, board_id, column_id, title, position, due_date) VALUES ($1, $2, $3, 'Fix the NAS', 1, '2026-12-01')`,
 		s.card, s.board, s.todo)
 	exec(t, pool, `INSERT INTO card_labels (card_id, label_id) VALUES ($1, $2)`, s.card, s.label)
+	// A card template with the label (coreban#58).
+	template := uuid.New()
+	exec(t, pool, `INSERT INTO card_templates (id, board_id, name, title, description) VALUES ($1, $2, 'NAS chore', '[NAS] ', '- [ ] check disks')`,
+		template, s.board)
+	exec(t, pool, `INSERT INTO card_template_labels (template_id, label_id) VALUES ($1, $2)`, template, s.label)
 	exec(t, pool, `INSERT INTO reminders (id, owner_id, message, starts_at, next_fire_at, card_id) VALUES ($1, $2, 'check the NAS', $3, $3, $4)`,
 		s.once, owner, future, s.card)
 	// A daily reminder last sent yesterday, whose stored next is in the past.
@@ -204,7 +209,7 @@ func TestKanbanImportIntoAnEmptyOwner(t *testing.T) {
 		t.Fatalf("status %d, result %+v", code, res)
 	}
 	want := map[string]export.Count{"boards": {Created: 1}, "columns": {Created: 2}, "labels": {Created: 1},
-		"cards": {Created: 1}, "reminders": {Created: 3}, "notes": {Created: 4, Skipped: 1}, "attachments": {Skipped: 1}}
+		"cards": {Created: 1}, "templates": {Created: 1}, "reminders": {Created: 3}, "notes": {Created: 4, Skipped: 1}, "attachments": {Skipped: 1}}
 	for entity, c := range want {
 		if *res.Counts[entity] != c {
 			t.Errorf("%s = %+v, want %+v", entity, *res.Counts[entity], c)
@@ -334,7 +339,7 @@ func TestKanbanImportCopiesAnotherAccountsFile(t *testing.T) {
 		t.Fatalf("status %d, result %+v", code, res)
 	}
 	want := map[string]export.Count{"boards": {Created: 1}, "columns": {Created: 2}, "labels": {Created: 1},
-		"cards": {Created: 1}, "reminders": {Created: 3}, "notes": {Created: 4, Skipped: 1}, "attachments": {Skipped: 1}}
+		"cards": {Created: 1}, "templates": {Created: 1}, "reminders": {Created: 3}, "notes": {Created: 4, Skipped: 1}, "attachments": {Skipped: 1}}
 	for entity, c := range want {
 		if *res.Counts[entity] != c {
 			t.Errorf("%s = %+v, want %+v", entity, *res.Counts[entity], c)

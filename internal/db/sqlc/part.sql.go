@@ -291,14 +291,17 @@ UNION ALL
 SELECT k.id, 'card'::text FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE k.id = ANY($5::uuid[]) AND b.owner_id <> $2::uuid
 UNION ALL
+SELECT t.id, 'template'::text FROM card_templates t JOIN boards b ON b.id = t.board_id
+WHERE t.id = ANY($6::uuid[]) AND b.owner_id <> $2::uuid
+UNION ALL
 SELECT r.id, 'reminder'::text FROM reminders r
-WHERE r.id = ANY($6::uuid[]) AND r.owner_id <> $2::uuid
+WHERE r.id = ANY($7::uuid[]) AND r.owner_id <> $2::uuid
 UNION ALL
 SELECT n.id, 'note'::text FROM notes n
-WHERE n.id = ANY($7::uuid[]) AND n.owner_id <> $2::uuid
+WHERE n.id = ANY($8::uuid[]) AND n.owner_id <> $2::uuid
 UNION ALL
 SELECT a.id, 'attachment'::text FROM attachments a
-WHERE a.id = ANY($8::uuid[]) AND a.owner_id <> $2::uuid
+WHERE a.id = ANY($9::uuid[]) AND a.owner_id <> $2::uuid
 `
 
 type PartForeignIDsParams struct {
@@ -307,6 +310,7 @@ type PartForeignIDsParams struct {
 	ColumnIds     []uuid.UUID `json:"column_ids"`
 	LabelIds      []uuid.UUID `json:"label_ids"`
 	CardIds       []uuid.UUID `json:"card_ids"`
+	TemplateIds   []uuid.UUID `json:"template_ids"`
 	ReminderIds   []uuid.UUID `json:"reminder_ids"`
 	NoteIds       []uuid.UUID `json:"note_ids"`
 	AttachmentIds []uuid.UUID `json:"attachment_ids"`
@@ -325,6 +329,7 @@ func (q *Queries) PartForeignIDs(ctx context.Context, arg PartForeignIDsParams) 
 		arg.ColumnIds,
 		arg.LabelIds,
 		arg.CardIds,
+		arg.TemplateIds,
 		arg.ReminderIds,
 		arg.NoteIds,
 		arg.AttachmentIds,
@@ -680,6 +685,53 @@ func (q *Queries) PartImportReminder(ctx context.Context, arg PartImportReminder
 	return result.RowsAffected(), nil
 }
 
+const partImportTemplate = `-- name: PartImportTemplate :execrows
+INSERT INTO card_templates (id, board_id, name, title, description, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5,
+        COALESCE($6::timestamptz, now()), COALESCE($7::timestamptz, now()))
+ON CONFLICT DO NOTHING
+`
+
+type PartImportTemplateParams struct {
+	ID          uuid.UUID          `json:"id"`
+	BoardID     uuid.UUID          `json:"board_id"`
+	Name        string             `json:"name"`
+	Title       string             `json:"title"`
+	Description string             `json:"description"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) PartImportTemplate(ctx context.Context, arg PartImportTemplateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, partImportTemplate,
+		arg.ID,
+		arg.BoardID,
+		arg.Name,
+		arg.Title,
+		arg.Description,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const partImportTemplateLabel = `-- name: PartImportTemplateLabel :exec
+INSERT INTO card_template_labels (template_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type PartImportTemplateLabelParams struct {
+	TemplateID uuid.UUID `json:"template_id"`
+	LabelID    uuid.UUID `json:"label_id"`
+}
+
+func (q *Queries) PartImportTemplateLabel(ctx context.Context, arg PartImportTemplateLabelParams) error {
+	_, err := q.db.Exec(ctx, partImportTemplateLabel, arg.TemplateID, arg.LabelID)
+	return err
+}
+
 const partKeepUploads = `-- name: PartKeepUploads :exec
 DELETE FROM attachment_deletions WHERE key = ANY($1::text[])
 `
@@ -808,6 +860,9 @@ WHERE l.id = ANY($1::uuid[]) AND b.owner_id = $2::uuid
 UNION ALL
 SELECT k.id FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE k.id = ANY($1::uuid[]) AND b.owner_id = $2::uuid
+UNION ALL
+SELECT t.id FROM card_templates t JOIN boards b ON b.id = t.board_id
+WHERE t.id = ANY($1::uuid[]) AND b.owner_id = $2::uuid
 UNION ALL
 SELECT r.id FROM reminders r WHERE r.id = ANY($1::uuid[]) AND r.owner_id = $2::uuid
 UNION ALL
@@ -1038,4 +1093,64 @@ type PartSetReplyToParams struct {
 func (q *Queries) PartSetReplyTo(ctx context.Context, arg PartSetReplyToParams) error {
 	_, err := q.db.Exec(ctx, partSetReplyTo, arg.ReplyToID, arg.ID, arg.OwnerID)
 	return err
+}
+
+const partTemplateLabels = `-- name: PartTemplateLabels :many
+SELECT tl.template_id, tl.label_id FROM card_template_labels tl
+JOIN card_templates t ON t.id = tl.template_id JOIN boards b ON b.id = t.board_id
+WHERE b.owner_id = $1 ORDER BY tl.template_id, tl.label_id
+`
+
+func (q *Queries) PartTemplateLabels(ctx context.Context, ownerID uuid.UUID) ([]CardTemplateLabel, error) {
+	rows, err := q.db.Query(ctx, partTemplateLabels, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CardTemplateLabel{}
+	for rows.Next() {
+		var i CardTemplateLabel
+		if err := rows.Scan(&i.TemplateID, &i.LabelID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const partTemplates = `-- name: PartTemplates :many
+SELECT t.id, t.board_id, t.name, t.title, t.description, t.field_edited_at, t.created_at, t.updated_at FROM card_templates t JOIN boards b ON b.id = t.board_id
+WHERE b.owner_id = $1 ORDER BY t.board_id, t.created_at, t.id
+`
+
+func (q *Queries) PartTemplates(ctx context.Context, ownerID uuid.UUID) ([]CardTemplate, error) {
+	rows, err := q.db.Query(ctx, partTemplates, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CardTemplate{}
+	for rows.Next() {
+		var i CardTemplate
+		if err := rows.Scan(
+			&i.ID,
+			&i.BoardID,
+			&i.Name,
+			&i.Title,
+			&i.Description,
+			&i.FieldEditedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

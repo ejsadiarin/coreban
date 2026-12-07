@@ -23,6 +23,15 @@ WHERE b.owner_id = $1 ORDER BY k.board_id, k.column_id, k.position, k.id;
 SELECT w.board_id, w.week, w.goal, w.retro FROM board_weeks w JOIN boards b ON b.id = w.board_id
 WHERE b.owner_id = $1 AND (w.goal IS NOT NULL OR w.retro IS NOT NULL) ORDER BY w.board_id, w.week;
 
+-- name: PartTemplates :many
+SELECT t.* FROM card_templates t JOIN boards b ON b.id = t.board_id
+WHERE b.owner_id = $1 ORDER BY t.board_id, t.created_at, t.id;
+
+-- name: PartTemplateLabels :many
+SELECT tl.template_id, tl.label_id FROM card_template_labels tl
+JOIN card_templates t ON t.id = tl.template_id JOIN boards b ON b.id = t.board_id
+WHERE b.owner_id = $1 ORDER BY tl.template_id, tl.label_id;
+
 -- name: PartCardLabels :many
 SELECT cl.card_id, cl.label_id FROM card_labels cl
 JOIN cards k ON k.id = cl.card_id JOIN boards b ON b.id = k.board_id
@@ -52,6 +61,9 @@ UNION ALL
 SELECT k.id, 'card'::text FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE k.id = ANY(sqlc.arg(card_ids)::uuid[]) AND b.owner_id <> sqlc.arg(owner_id)::uuid
 UNION ALL
+SELECT t.id, 'template'::text FROM card_templates t JOIN boards b ON b.id = t.board_id
+WHERE t.id = ANY(sqlc.arg(template_ids)::uuid[]) AND b.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
 SELECT r.id, 'reminder'::text FROM reminders r
 WHERE r.id = ANY(sqlc.arg(reminder_ids)::uuid[]) AND r.owner_id <> sqlc.arg(owner_id)::uuid
 UNION ALL
@@ -73,6 +85,9 @@ WHERE l.id = ANY(sqlc.arg(ids)::uuid[]) AND b.owner_id = sqlc.arg(owner_id)::uui
 UNION ALL
 SELECT k.id FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE k.id = ANY(sqlc.arg(ids)::uuid[]) AND b.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT t.id FROM card_templates t JOIN boards b ON b.id = t.board_id
+WHERE t.id = ANY(sqlc.arg(ids)::uuid[]) AND b.owner_id = sqlc.arg(owner_id)::uuid
 UNION ALL
 SELECT r.id FROM reminders r WHERE r.id = ANY(sqlc.arg(ids)::uuid[]) AND r.owner_id = sqlc.arg(owner_id)::uuid
 UNION ALL
@@ -124,6 +139,15 @@ ON CONFLICT DO NOTHING;
 INSERT INTO board_weeks (board_id, week, goal, retro)
 VALUES (sqlc.arg(board_id), sqlc.arg(week), sqlc.narg(goal), sqlc.narg(retro))
 ON CONFLICT DO NOTHING;
+
+-- name: PartImportTemplate :execrows
+INSERT INTO card_templates (id, board_id, name, title, description, created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(name), sqlc.arg(title), sqlc.arg(description),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()), COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartImportTemplateLabel :exec
+INSERT INTO card_template_labels (template_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
 
 -- name: PartImportCardLabel :exec
 INSERT INTO card_labels (card_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;

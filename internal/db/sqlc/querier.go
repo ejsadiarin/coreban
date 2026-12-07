@@ -12,6 +12,8 @@ import (
 )
 
 type Querier interface {
+	// Only the board's own labels; any other id is left out.
+	AddTemplateLabels(ctx context.Context, arg AddTemplateLabelsParams) error
 	// Claiming an occurrence uses up a late send.
 	AdvanceReminder(ctx context.Context, arg AdvanceReminderParams) error
 	ApplyLabel(ctx context.Context, arg ApplyLabelParams) error
@@ -54,6 +56,9 @@ type Querier interface {
 	// Takes the default off the owner's other boards, before SetBoardDefault
 	// makes id the default (one statement could trip the one-default index).
 	ClearOtherDefaultBoards(ctx context.Context, arg ClearOtherDefaultBoardsParams) error
+	ClearTemplateLabels(ctx context.Context, templateID uuid.UUID) error
+	// How many of these ids are the board's labels.
+	CountBoardLabels(ctx context.Context, arg CountBoardLabelsParams) (int32, error)
 	// Every card counts, archived or not.
 	CountColumnCards(ctx context.Context, columnID uuid.UUID) (int64, error)
 	CountOwnerReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
@@ -90,6 +95,8 @@ type Querier interface {
 	CreateRecordNote(ctx context.Context, arg CreateRecordNoteParams) (Note, error)
 	// An id already taken inserts nothing (0 rows).
 	CreateReminder(ctx context.Context, arg CreateReminderParams) (int64, error)
+	// An id already taken inserts nothing (0 rows).
+	CreateTemplate(ctx context.Context, arg CreateTemplateParams) (int64, error)
 	DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64, error)
 	DeleteCard(ctx context.Context, arg DeleteCardParams) (int64, error)
 	DeleteColumn(ctx context.Context, arg DeleteColumnParams) error
@@ -108,6 +115,7 @@ type Querier interface {
 	// apart: it is kept (ADR-0003).
 	DeleteRecordNote(ctx context.Context, arg DeleteRecordNoteParams) (string, error)
 	DeleteReminder(ctx context.Context, arg DeleteReminderParams) (int64, error)
+	DeleteTemplate(ctx context.Context, arg DeleteTemplateParams) (int64, error)
 	DeletionFailed(ctx context.Context, arg DeletionFailedParams) error
 	DeletionsDone(ctx context.Context, keys []string) error
 	// When the dispatcher next has something to send.
@@ -134,12 +142,15 @@ type Querier interface {
 	GetOwnedColumn(ctx context.Context, arg GetOwnedColumnParams) (uuid.UUID, error)
 	// One of the owner's labels, whichever board it is on.
 	GetOwnedLabel(ctx context.Context, arg GetOwnedLabelParams) (GetOwnedLabelRow, error)
+	// One of the owner's templates, whichever board it is on.
+	GetOwnedTemplate(ctx context.Context, arg GetOwnedTemplateParams) (GetOwnedTemplateRow, error)
 	// Settings are keyed by owner_id: an owner only ever reads or writes their
 	// own row.
 	GetOwnerSettings(ctx context.Context, ownerID uuid.UUID) (pgtype.Text, error)
 	// The zone coreban last saw for the owner on a token.
 	GetOwnerTimezone(ctx context.Context, ownerID uuid.UUID) (string, error)
 	GetReminder(ctx context.Context, arg GetReminderParams) (GetReminderRow, error)
+	GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTemplateRow, error)
 	GetVAPIDKeys(ctx context.Context) (GetVAPIDKeysRow, error)
 	// Two coreban processes making keys at once keep the first.
 	InsertVAPIDKeys(ctx context.Context, arg InsertVAPIDKeysParams) error
@@ -157,6 +168,8 @@ type Querier interface {
 	// Each of the owner's boards' unarchived cards by status: on a
 	// weekly board, only those planned into week, the owner's current one.
 	ListBoardProgress(ctx context.Context, arg ListBoardProgressParams) ([]ListBoardProgressRow, error)
+	// Every template's labels on the board, each template's by name.
+	ListBoardTemplateLabels(ctx context.Context, boardID uuid.UUID) ([]ListBoardTemplateLabelsRow, error)
 	ListBoards(ctx context.Context, ownerID uuid.UUID) ([]ListBoardsRow, error)
 	// The column's cards in order, leaving out the card being placed and
 	// archived cards (a restored card returns to the bottom).
@@ -188,6 +201,9 @@ type Querier interface {
 	ListPushSubscriptions(ctx context.Context, ownerID uuid.UUID) ([]ListPushSubscriptionsRow, error)
 	// The owner's notes among ids, archived or not: the notes replies quote.
 	ListQuotedNotes(ctx context.Context, arg ListQuotedNotesParams) ([]Note, error)
+	// Template statements take a board_id the caller has already resolved
+	// through an owner-scoped query (GetBoard), and are scoped by it.
+	ListTemplates(ctx context.Context, boardID uuid.UUID) ([]ListTemplatesRow, error)
 	// The owner's uploads among ids that no note has taken yet.
 	ListUploads(ctx context.Context, arg ListUploadsParams) ([]Attachment, error)
 	// Every card a week of the board holds or that slipped out of it,
@@ -230,6 +246,8 @@ type Querier interface {
 	// The owner's note a reply answers, held until the reply is in so it
 	// can't be deleted meanwhile; reports whether it is archived.
 	LockReplyTarget(ctx context.Context, arg LockReplyTargetParams) (interface{}, error)
+	// The template as an edit merges into it, held for the transaction.
+	LockTemplate(ctx context.Context, arg LockTemplateParams) (LockTemplateRow, error)
 	// Records times (an "archived" edit time, and "archived_since" when it was
 	// archived) on a card its note archived or restored, unless the card's
 	// own archived edit is newer.
@@ -270,6 +288,8 @@ type Querier interface {
 	PartImportLabel(ctx context.Context, arg PartImportLabelParams) (int64, error)
 	PartImportNote(ctx context.Context, arg PartImportNoteParams) (int64, error)
 	PartImportReminder(ctx context.Context, arg PartImportReminderParams) (int64, error)
+	PartImportTemplate(ctx context.Context, arg PartImportTemplateParams) (int64, error)
+	PartImportTemplateLabel(ctx context.Context, arg PartImportTemplateLabelParams) error
 	PartKeepUploads(ctx context.Context, keys []string) error
 	// A board's label of this name, ignoring case.
 	PartLabelByName(ctx context.Context, arg PartLabelByNameParams) (uuid.UUID, error)
@@ -294,6 +314,8 @@ type Querier interface {
 	PartQueuedKeys(ctx context.Context, keys []string) ([]string, error)
 	PartReminders(ctx context.Context, ownerID uuid.UUID) ([]Reminder, error)
 	PartSetReplyTo(ctx context.Context, arg PartSetReplyToParams) error
+	PartTemplateLabels(ctx context.Context, ownerID uuid.UUID) ([]CardTemplateLabel, error)
+	PartTemplates(ctx context.Context, ownerID uuid.UUID) ([]CardTemplate, error)
 	PlaceCard(ctx context.Context, arg PlaceCardParams) error
 	// Switching a board to weekly (ADR-0008): every card on it that isn't
 	// archived or completed, and has never been planned or sent to the
@@ -370,6 +392,7 @@ type Querier interface {
 	// its time of day until the record is re-dated. One row per note created
 	// or moved; inserted tells which. The records must be distinct.
 	SyncRecordNotes(ctx context.Context, arg SyncRecordNotesParams) ([]bool, error)
+	TemplateLabels(ctx context.Context, templateID uuid.UUID) ([]TemplateLabelsRow, error)
 	// The caller has merged the edit by field_edited_at under LockBoardWeek.
 	UpdateBoardWeek(ctx context.Context, arg UpdateBoardWeekParams) error
 	// set_due replaces the due (both fields; NULLs clear it), else it's kept.
@@ -382,6 +405,8 @@ type Querier interface {
 	// set_schedule replaces the whole schedule, re-arming the reminder. The
 	// caller has merged the edit by field_edited_at under LockReminderEdits.
 	UpdateReminder(ctx context.Context, arg UpdateReminderParams) (int64, error)
+	// The caller has merged the edit by field_edited_at under LockTemplate.
+	UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) error
 }
 
 var _ Querier = (*Queries)(nil)

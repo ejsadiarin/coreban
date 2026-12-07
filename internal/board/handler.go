@@ -50,6 +50,7 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Route("/{id}/cards", h.mountCards)
 	r.Route("/{id}/columns", h.mountColumns)
 	r.Route("/{id}/labels", h.mountLabels)
+	r.Route("/{id}/templates", h.mountTemplates)
 	r.Route("/{id}/weeks/{week}", h.mountWeeks)
 }
 

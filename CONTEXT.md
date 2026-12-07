@@ -72,6 +72,10 @@ _Avoid_: deadline, due date, end
 A named tag defined on one board and applied to that board's cards, with a colour picked from the theme's swatches or left automatic.
 _Avoid_: tag, category
 
+**Template**:
+A named starting point for new cards on one board: a title and description to prefill and that board's labels to apply. Picked on purpose in New card, never by applying a label; it is not a card, and a card keeps no link to the template it came from.
+_Avoid_: preset, blueprint, card type
+
 **Archived**:
 A card hidden from its board but kept; its reminders never fire. A note collapsed in its feed but kept, its last content still viewable. Distinct from deleted, which is permanent.
 _Avoid_: hidden, closed, soft-deleted

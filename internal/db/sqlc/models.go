@@ -78,6 +78,22 @@ type CardLabel struct {
 	LabelID uuid.UUID `json:"label_id"`
 }
 
+type CardTemplate struct {
+	ID            uuid.UUID          `json:"id"`
+	BoardID       uuid.UUID          `json:"board_id"`
+	Name          string             `json:"name"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description"`
+	FieldEditedAt []byte             `json:"field_edited_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+type CardTemplateLabel struct {
+	TemplateID uuid.UUID `json:"template_id"`
+	LabelID    uuid.UUID `json:"label_id"`
+}
+
 type Column struct {
 	ID            uuid.UUID          `json:"id"`
 	BoardID       uuid.UUID          `json:"board_id"`

@@ -39,6 +39,7 @@
         "columns": { "type": "array", "items": { "$ref": "#/$defs/column" } },
         "labels": { "type": "array", "items": { "$ref": "#/$defs/label" } },
         "cards": { "type": "array", "items": { "$ref": "#/$defs/card" } },
+        "templates": { "description": "The board's card templates (coreban#58).", "type": "array", "items": { "$ref": "#/$defs/template" } },
         "weeks": { "description": "The board's weeks with a goal or retro note.", "type": "array", "items": { "$ref": "#/$defs/week" } },
         "created_at": { "$ref": "#/$defs/optionalTime" },
         "updated_at": { "$ref": "#/$defs/optionalTime" }
@@ -66,6 +67,21 @@
         "name": { "$ref": "#/$defs/name" },
         "color": { "description": "The label's swatch, a theme token; automatic when absent.", "enum": ["chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "danger", "neutral"] },
         "created_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    },
+    "template": {
+      "description": "A named starting point for the board's new cards: a title and description to prefill and the board's labels to apply.",
+      "type": "object",
+      "required": ["id", "name", "title", "description", "labels"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "labels": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "created_at": { "$ref": "#/$defs/optionalTime" },
+        "updated_at": { "$ref": "#/$defs/optionalTime" }
       }
     },
     "monday": { "description": "A week, by the date of its Monday.", "type": "string", "format": "date" },

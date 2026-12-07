@@ -53,6 +53,8 @@ type Board struct {
 	Columns []Column  `json:"columns"`
 	Labels  []Label   `json:"labels"`
 	Cards   []Card    `json:"cards"`
+	// Templates are the board's card templates (coreban#58).
+	Templates []Template `json:"templates,omitempty"`
 	// Weeks are the board's weeks with a goal or retro note.
 	Weeks     []Week     `json:"weeks"`
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -73,6 +75,18 @@ type Label struct {
 	Name      string     `json:"name"`
 	Color     *string    `json:"color,omitempty"`
 	CreatedAt *time.Time `json:"created_at,omitempty"`
+}
+
+// Template is a named starting point for a board's new cards: a title and
+// description to prefill, and the board's labels to apply (coreban#58).
+type Template struct {
+	ID          uuid.UUID   `json:"id"`
+	Name        string      `json:"name"`
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
+	Labels      []uuid.UUID `json:"labels"`
+	CreatedAt   *time.Time  `json:"created_at,omitempty"`
+	UpdatedAt   *time.Time  `json:"updated_at,omitempty"`
 }
 
 // Week is one week of a board, by its Monday, with its goal and retro note.
