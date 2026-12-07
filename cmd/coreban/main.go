@@ -21,6 +21,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/auth"
 	"github.com/ejsadiarin/coreban/internal/config"
 	"github.com/ejsadiarin/coreban/internal/db"
+	"github.com/ejsadiarin/coreban/internal/push"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 	"github.com/ejsadiarin/coreban/internal/server"
 )
@@ -75,14 +76,19 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		api.UseCleaner(cleaner)
 		go cleaner.Run(ctx)
 	}
+	// Reminders go to every target an owner has: their ntfy topic, when
+	// coreban has an ntfy server, and each device subscribed to Web Push.
+	targets := reminder.Targets{{Name: "web push", Notifier: &push.Sender{Store: api.Push.Store}}}
 	if cfg.NtfyURL == "" {
-		slog.Warn("coreban-api: NTFY_URL is not set; reminders will not be sent")
+		slog.Warn("coreban-api: NTFY_URL is not set; reminders go by Web Push only")
 	} else {
-		dispatcher := reminder.NewDispatcher(pool, &reminder.Ntfy{URL: cfg.NtfyURL, Token: cfg.NtfyToken}, time.Now)
-		api.Reminders.Changed = dispatcher.Wake
-		api.Settings.Changed = dispatcher.Wake
-		go dispatcher.Run(ctx)
+		targets = append(reminder.Targets{{Name: "ntfy", Notifier: &reminder.Ntfy{URL: cfg.NtfyURL, Token: cfg.NtfyToken}}}, targets...)
 	}
+	dispatcher := reminder.NewDispatcher(pool, targets, time.Now)
+	api.Reminders.Changed = dispatcher.Wake
+	api.Settings.Changed = dispatcher.Wake
+	api.Push.Changed = dispatcher.Wake
+	go dispatcher.Run(ctx)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

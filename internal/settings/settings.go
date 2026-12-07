@@ -1,5 +1,6 @@
-// Package settings serves each owner's notification target (an ntfy topic
-// on the homelab's own ntfy server), and the zone coreban last saw for them.
+// Package settings serves each owner's ntfy notification target (a topic
+// on the homelab's own ntfy server), says how many of their devices take
+// Web Push (internal/push), and keeps the zone coreban last saw for them.
 // Their timezone is not a setting here: the gateway owns it (coregateway
 // ADR-0005) and asserts it in each token's tz claim.
 package settings
@@ -10,14 +11,20 @@ import (
 	"strings"
 )
 
-// Settings is one owner's notification settings. A nil NtfyTopic means the
-// owner has no notification target, so their reminders are not sent. Saved
-// says the owner has saved their own; until then these are the defaults
-// (no target). Writes ignore it, and a timezone a client still sends.
+// Settings is one owner's notification settings. A nil NtfyTopic means no
+// ntfy topic; with no PushDevices either, the owner has no notification
+// target, so their reminders are not sent. Saved says the owner has saved
+// their own; until then these are the defaults (no topic). Writes ignore
+// it, PushDevices, and a timezone a client still sends.
 type Settings struct {
 	NtfyTopic *string `json:"ntfy_topic"`
-	Saved     bool    `json:"saved"`
+	// PushDevices is how many of the owner's devices take Web Push.
+	PushDevices int  `json:"push_devices"`
+	Saved       bool `json:"saved"`
 }
+
+// HasTarget says the owner's reminders have somewhere to go.
+func (s Settings) HasTarget() bool { return s.NtfyTopic != nil || s.PushDevices > 0 }
 
 // TopicPrefix confines owners to coreban's own topics on the homelab ntfy
 // server, where coreban's token may write to coreban-* and nothing else.

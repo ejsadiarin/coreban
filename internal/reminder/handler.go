@@ -62,7 +62,7 @@ func (h *Handler) ownerView(ctx context.Context, owner uuid.UUID) (view, error) 
 	if err != nil {
 		return view{}, err
 	}
-	return view{loc: loc, noTarget: s.NtfyTopic == nil, now: h.Now()}, nil
+	return view{loc: loc, noTarget: !s.HasTarget(), now: h.Now()}, nil
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {

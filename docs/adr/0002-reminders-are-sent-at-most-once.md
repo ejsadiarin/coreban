@@ -5,3 +5,9 @@ The dispatcher claims an occurrence (advances the reminder past it and commits) 
 We rejected send-then-record (at-least-once): a crash after the send re-sends on restart, and a phone buzzing twice for one reminder is what the spec rules out. ntfy offers no idempotency key to deduplicate on its side.
 
 **Consequences**: the loss window is one occurrence, for the length of one HTTP call. Putting back a send that ntfy answered with a 5xx can, rarely, repeat one that ntfy did publish before failing; we accept that for not losing reminders across a homelab reboot. A failure is visible in the reminder list (`last_delivery.error`) rather than silent, and the owner re-arms it by rescheduling.
+
+## Amendment (2026-12-07): several targets
+
+An owner may have several notification targets: their ntfy topic and each device subscribed to Web Push (coreban#56). The occurrence is still claimed once, then sent to every target in turn. If any target took it, it counts as sent and is recorded without an error; a target that failed is logged and not retried, since putting the occurrence back would send it a second time to the ones that took it. Only when no target took it, and one may later (ntfy or a push service unreachable or answering 5xx/429), is a one-off put back as before. When every target refused, `last_delivery.error` names each one's reason.
+
+We rejected tracking delivery per target (a row per occurrence and target, retrying only the ones that failed): it needs a table of pending sends for what is, on a homelab, a rare partial outage, and a reminder that already reached one of the owner's targets has done its job. A partial failure is not written to `last_delivery.error`: the web reads any error there as the reminder not sent.

@@ -1,0 +1,191 @@
+package push
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	webpush "github.com/SherClockHolmes/webpush-go"
+
+	"github.com/ejsadiarin/coreban/internal/reminder"
+)
+
+// subscriber is the contact in every push's VAPID token. An https URL, not
+// an address: the library prefixes anything else with mailto:, and Apple
+// refuses a malformed one while still answering 201 (coreban#56).
+const subscriber = "https://github.com/ejsadiarin/coreban"
+
+// ttl is how long a push service keeps a reminder for a device that is
+// off or offline before dropping it. Firefox refuses a push without one.
+const ttl = 12 * time.Hour
+
+// maxBody bounds the reminder text in a push: a push carries at most about
+// 4 KB once encrypted, and a notification shows a few lines anyway.
+const maxBody = 1000
+
+// Payload is what the web app's service worker gets (web/public/sw.js) and
+// shows as a notification.
+type Payload struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	// Tag groups a reminder's notifications, so a newer one replaces it.
+	Tag string `json:"tag"`
+	// URL is the page a tap opens: the reminder's card, else the reminders.
+	URL      string `json:"url"`
+	Reminder string `json:"reminder_id"`
+	Card     string `json:"card_id,omitempty"`
+	Board    string `json:"board_id,omitempty"`
+	Late     bool   `json:"late"`
+}
+
+// payloadOf is n as the web shows it, worded as ntfy words it.
+func payloadOf(n reminder.Notification) Payload {
+	p := Payload{
+		Title:    "Reminder",
+		Body:     n.Message,
+		Tag:      "reminder-" + n.Reminder.String(),
+		URL:      "/dashboard/kanban/reminders",
+		Reminder: n.Reminder.String(),
+		Late:     n.Late,
+	}
+	if n.Late {
+		p.Title = "Late reminder"
+		p.Body += "\n\nIt was set for " + n.At.Format("Mon 2 Jan 15:04") + " (" + n.At.Location().String() + ")."
+	}
+	if n.Card != nil {
+		p.Card, p.Board = n.Card.ID.String(), n.Card.BoardID.String()
+		p.URL = "/dashboard/kanban/" + p.Board + "?card=" + p.Card
+	}
+	if len(p.Body) > maxBody {
+		cut := maxBody
+		for cut > 0 && !utf8.RuneStart(p.Body[cut]) {
+			cut--
+		}
+		p.Body = p.Body[:cut] + "…"
+	}
+	return p
+}
+
+// Sender is the Web Push notification target: it sends a reminder to every
+// device its owner subscribed. It is a reminder.Notifier.
+type Sender struct {
+	Store *Store
+	// Client defaults to one with a ten-second timeout.
+	Client webpush.HTTPClient
+}
+
+var defaultClient = &http.Client{Timeout: 10 * time.Second}
+
+// Notify sends n to each of its owner's devices. Like reminder.Targets
+// across targets: if any device took it, it is sent; otherwise it wraps
+// reminder.ErrRetryLater when a device may take it later. A device the
+// push service no longer knows (404, 410) is forgotten. An owner with no
+// devices gets reminder.ErrNoTarget.
+func (s *Sender) Notify(ctx context.Context, n reminder.Notification) error {
+	subs, err := s.Store.list(ctx, n.Owner)
+	if err != nil {
+		return fmt.Errorf("list devices: %w", err)
+	}
+	if len(subs) == 0 {
+		return reminder.ErrNoTarget
+	}
+	public, private, err := s.Store.Keys(ctx)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(payloadOf(n))
+	if err != nil {
+		return err
+	}
+	opts := &webpush.Options{
+		HTTPClient:      s.Client,
+		Subscriber:      subscriber,
+		TTL:             int(ttl.Seconds()),
+		Urgency:         webpush.UrgencyHigh,
+		VAPIDPublicKey:  public,
+		VAPIDPrivateKey: private,
+		// Pending pushes of one reminder collapse into the newest
+		// (a Topic is at most 32 URL-safe characters).
+		Topic: strings.ReplaceAll(n.Reminder.String(), "-", ""),
+	}
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = defaultClient
+	}
+	if n.Late {
+		// A catch-up after downtime needn't wake a sleeping phone, as
+		// ntfy sends it at default priority.
+		opts.Urgency = webpush.UrgencyNormal
+	}
+
+	delivered, retry := 0, false
+	var failed []string
+	for _, sub := range subs {
+		err := s.send(ctx, body, sub.Endpoint, sub.P256dh, sub.Auth, opts)
+		switch {
+		case err == nil:
+			delivered++
+		case errors.Is(err, errGone):
+			if gerr := s.Store.gone(ctx, sub.Endpoint); gerr != nil {
+				slog.Warn("push: can't forget a gone device", "error", gerr)
+			}
+			failed = append(failed, err.Error())
+		default:
+			retry = retry || errors.Is(err, reminder.ErrRetryLater)
+			failed = append(failed, err.Error())
+		}
+	}
+	switch {
+	case delivered > 0:
+		if len(failed) > 0 {
+			slog.Warn("push: sent, but some devices failed", "owner", n.Owner, "delivered", delivered, "failed", strings.Join(failed, "; "))
+		}
+		return nil
+	case retry:
+		return fmt.Errorf("%w: %s", reminder.ErrRetryLater, strings.Join(failed, "; "))
+	}
+	return errors.New(strings.Join(failed, "; "))
+}
+
+// errGone is a device the push service no longer knows: unsubscribed,
+// expired, or its browser's data cleared.
+var errGone = errors.New("a device's subscription has expired; turn notifications on again there")
+
+// send makes one attempt to one device.
+func (s *Sender) send(ctx context.Context, body []byte, endpoint, p256dh, auth string, opts *webpush.Options) error {
+	sub := &webpush.Subscription{Endpoint: endpoint, Keys: webpush.Keys{P256dh: p256dh, Auth: auth}}
+	resp, err := webpush.SendNotificationWithContext(ctx, body, sub, opts)
+	if err != nil {
+		if ctx.Err() == nil && isNetwork(err) {
+			return fmt.Errorf("%w: push service unreachable: %w", reminder.ErrRetryLater, err)
+		}
+		return fmt.Errorf("push: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	switch code := resp.StatusCode; {
+	case code/100 == 2:
+		return nil
+	case code == http.StatusNotFound || code == http.StatusGone:
+		return errGone
+	case code >= 500 || code == http.StatusTooManyRequests:
+		return fmt.Errorf("%w: push service answered %s", reminder.ErrRetryLater, resp.Status)
+	default:
+		return fmt.Errorf("push service answered %s", resp.Status)
+	}
+}
+
+// isNetwork tells a request that got no answer (the library returns the
+// HTTP client's *url.Error as is) from a failure to build one, such as a
+// device's malformed key, which no retry fixes.
+func isNetwork(err error) bool {
+	var urlErr *url.Error
+	return errors.As(err, &urlErr)
+}

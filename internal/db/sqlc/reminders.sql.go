@@ -31,14 +31,15 @@ func (q *Queries) AdvanceReminder(ctx context.Context, arg AdvanceReminderParams
 }
 
 const claimOccurrence = `-- name: ClaimOccurrence :one
-SELECT r.id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
+SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
+       r.card_id, k.board_id AS card_board_id,
        s.ntfy_topic, s.timezone,
        COALESCE(c.status = 'done' OR k.archived_at IS NOT NULL, false)::boolean AS paused
 FROM reminders r
 JOIN owner_settings s ON s.owner_id = r.owner_id
 LEFT JOIN cards k ON k.id = r.card_id
 LEFT JOIN columns c ON c.id = k.column_id
-WHERE s.ntfy_topic IS NOT NULL
+WHERE (s.ntfy_topic IS NOT NULL OR EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.owner_id = r.owner_id))
   AND (r.next_fire_at <= $1 OR r.next_tz <> s.timezone)
 ORDER BY r.next_fire_at, r.id
 LIMIT 1
@@ -47,6 +48,7 @@ FOR UPDATE OF r SKIP LOCKED
 
 type ClaimOccurrenceRow struct {
 	ID             uuid.UUID          `json:"id"`
+	OwnerID        uuid.UUID          `json:"owner_id"`
 	Message        string             `json:"message"`
 	Rrule          pgtype.Text        `json:"rrule"`
 	LocalStart     pgtype.Timestamp   `json:"local_start"`
@@ -54,12 +56,15 @@ type ClaimOccurrenceRow struct {
 	NextTz         pgtype.Text        `json:"next_tz"`
 	LastDeliveryAt pgtype.Timestamptz `json:"last_delivery_at"`
 	SendLate       bool               `json:"send_late"`
+	CardID         pgtype.UUID        `json:"card_id"`
+	CardBoardID    pgtype.UUID        `json:"card_board_id"`
 	NtfyTopic      pgtype.Text        `json:"ntfy_topic"`
 	Timezone       string             `json:"timezone"`
 	Paused         bool               `json:"paused"`
 }
 
-// The earliest reminder of an owner with a notification target whose
+// The earliest reminder of an owner with a notification target (an ntfy
+// topic or a device subscribed to Web Push) whose
 // moment has come, or (recurring) whose next occurrence was worked out in a
 // timezone the owner has since left. Locked for the claiming transaction;
 // rows another dispatcher holds are skipped.
@@ -70,6 +75,7 @@ func (q *Queries) ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (
 	var i ClaimOccurrenceRow
 	err := row.Scan(
 		&i.ID,
+		&i.OwnerID,
 		&i.Message,
 		&i.Rrule,
 		&i.LocalStart,
@@ -77,6 +83,8 @@ func (q *Queries) ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (
 		&i.NextTz,
 		&i.LastDeliveryAt,
 		&i.SendLate,
+		&i.CardID,
+		&i.CardBoardID,
 		&i.NtfyTopic,
 		&i.Timezone,
 		&i.Paused,
@@ -158,7 +166,8 @@ const earliestFireAt = `-- name: EarliestFireAt :one
 SELECT min(r.next_fire_at)::timestamptz
 FROM reminders r
 JOIN owner_settings s ON s.owner_id = r.owner_id
-WHERE r.next_fire_at IS NOT NULL AND s.ntfy_topic IS NOT NULL
+WHERE r.next_fire_at IS NOT NULL
+  AND (s.ntfy_topic IS NOT NULL OR EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.owner_id = r.owner_id))
 `
 
 // When the dispatcher next has something to send.

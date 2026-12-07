@@ -42,7 +42,8 @@ type Querier interface {
 	// other cleaner takes them meanwhile; the bucket is called after this
 	// commits.
 	ClaimDeletions(ctx context.Context, arg ClaimDeletionsParams) ([]ClaimDeletionsRow, error)
-	// The earliest reminder of an owner with a notification target whose
+	// The earliest reminder of an owner with a notification target (an ntfy
+	// topic or a device subscribed to Web Push) whose
 	// moment has come, or (recurring) whose next occurrence was worked out in a
 	// timezone the owner has since left. Locked for the claiming transaction;
 	// rows another dispatcher holds are skipped.
@@ -55,6 +56,7 @@ type Querier interface {
 	// Every card counts, archived or not.
 	CountColumnCards(ctx context.Context, columnID uuid.UUID) (int64, error)
 	CountOwnerReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
+	CountPushSubscriptions(ctx context.Context, ownerID uuid.UUID) (int32, error)
 	CountStatusColumns(ctx context.Context, arg CountStatusColumnsParams) (int64, error)
 	// Every board statement is scoped by owner_id, so an owner can never read
 	// or change another owner's board. Column statements take a board_id the
@@ -97,6 +99,9 @@ type Querier interface {
 	// Returns how many attachments the note had: their files are now queued
 	// for deletion.
 	DeleteNote(ctx context.Context, arg DeleteNoteParams) (int16, error)
+	DeleteOwnerPushSubscription(ctx context.Context, arg DeleteOwnerPushSubscriptionParams) (int64, error)
+	// The push service says the subscription is gone (404/410).
+	DeletePushSubscription(ctx context.Context, endpoint string) error
 	// Deletes the note of a budget record, if the sync made it. Returns the
 	// origin of the note found, so a note posted from the Feed can be told
 	// apart: it is kept (ADR-0003).
@@ -106,6 +111,9 @@ type Querier interface {
 	DeletionsDone(ctx context.Context, keys []string) error
 	// When the dispatcher next has something to send.
 	EarliestFireAt(ctx context.Context) (pgtype.Timestamptz, error)
+	// Gives an owner a settings row (no ntfy topic) if they have none, so the
+	// zone they are seen in is kept for reminders sent to their devices alone.
+	EnsureOwnerSettings(ctx context.Context, arg EnsureOwnerSettingsParams) error
 	// The board's first column, where a card goes whose column is gone.
 	FirstColumn(ctx context.Context, boardID uuid.UUID) (uuid.UUID, error)
 	GetAttachment(ctx context.Context, arg GetAttachmentParams) (Attachment, error)
@@ -131,6 +139,9 @@ type Querier interface {
 	// The zone coreban last saw for the owner on a token.
 	GetOwnerTimezone(ctx context.Context, ownerID uuid.UUID) (string, error)
 	GetReminder(ctx context.Context, arg GetReminderParams) (GetReminderRow, error)
+	GetVAPIDKeys(ctx context.Context) (GetVAPIDKeysRow, error)
+	// Two coreban processes making keys at once keep the first.
+	InsertVAPIDKeys(ctx context.Context, arg InsertVAPIDKeysParams) error
 	LabelOnBoard(ctx context.Context, arg LabelOnBoardParams) (uuid.UUID, error)
 	// Converts one of the owner's live plain notes in place: it keeps its place
 	// in the feed and drops its own text for the record's. A note with
@@ -173,6 +184,7 @@ type Querier interface {
 	// exists.
 	ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, error)
 	ListOwnerReminders(ctx context.Context, arg ListOwnerRemindersParams) ([]ListOwnerRemindersRow, error)
+	ListPushSubscriptions(ctx context.Context, ownerID uuid.UUID) ([]ListPushSubscriptionsRow, error)
 	// The owner's notes among ids, archived or not: the notes replies quote.
 	ListQuotedNotes(ctx context.Context, arg ListQuotedNotesParams) ([]Note, error)
 	// The owner's uploads among ids that no note has taken yet.
@@ -290,6 +302,11 @@ type Querier interface {
 	// timezone is the owner's zone at their first save; afterwards only
 	// RecordOwnerTimezone changes it.
 	PutOwnerSettings(ctx context.Context, arg PutOwnerSettingsParams) error
+	// Web Push targets (coreban#56). A subscription is keyed by its endpoint;
+	// every read and delete an owner makes is scoped to them.
+	// A browser subscribed again (new keys) or by another account takes the
+	// row over.
+	PutPushSubscription(ctx context.Context, arg PutPushSubscriptionParams) error
 	RecordDelivery(ctx context.Context, arg RecordDeliveryParams) error
 	// Records a zone a token carried for an owner who has settings; a row
 	// already in that zone is left untouched.

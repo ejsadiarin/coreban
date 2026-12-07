@@ -27,3 +27,10 @@ WHERE owner_id = $1;
 UPDATE owner_settings
 SET timezone = sqlc.arg(timezone)
 WHERE owner_id = sqlc.arg(owner_id) AND timezone <> sqlc.arg(timezone);
+
+-- name: EnsureOwnerSettings :exec
+-- Gives an owner a settings row (no ntfy topic) if they have none, so the
+-- zone they are seen in is kept for reminders sent to their devices alone.
+INSERT INTO owner_settings (owner_id, timezone)
+VALUES ($1, $2)
+ON CONFLICT (owner_id) DO NOTHING;

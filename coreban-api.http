@@ -291,6 +291,29 @@ Content-Type: application/json
   "ntfy_topic": "coreban-ejs-phone"
 }
 
+# ─── Web Push ──────────────────────────────────────────────────────────────
+# Devices that show reminders as CORE notifications. The web app registers
+# them (Settings → Notify this device); settings' push_devices counts them.
+
+### coreban's VAPID public key, the applicationServerKey to subscribe with
+
+GET {{host}}/api/coreban/push
+
+### Register a device: its PushSubscription.toJSON() → 204
+# 400 for an endpoint that isn't an https URL of a browser push service.
+
+PUT {{host}}/api/coreban/push/devices
+Content-Type: application/json
+
+{
+  "endpoint": "https://fcm.googleapis.com/fcm/send/PASTE_FROM_THE_BROWSER",
+  "keys": { "p256dh": "PASTE", "auth": "PASTE" }
+}
+
+### Remove a device → 204 (also when it was already gone)
+
+DELETE {{host}}/api/coreban/push/devices?endpoint=https%3A%2F%2Ffcm.googleapis.com%2Ffcm%2Fsend%2FPASTE
+
 # ─── Reminders ─────────────────────────────────────────────────────────────
 # Times come back in your timezone (the gateway's, from the token's tz
 # claim; without one, the zone coreban last saw for you). Nothing is sent while you have

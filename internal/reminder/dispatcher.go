@@ -17,7 +17,13 @@ import (
 
 // Notification is one occurrence of a reminder on its way to the owner.
 type Notification struct {
-	// Topic is the owner's notification target.
+	// Owner is whose reminder it is, which picks their devices for Web Push.
+	Owner uuid.UUID
+	// Reminder is the reminder's id.
+	Reminder uuid.UUID
+	// Card, when the reminder is on a card, is that card and its board.
+	Card *CardRef
+	// Topic is the owner's ntfy topic, empty when they have none.
 	Topic   string
 	Message string
 	// At is the occurrence's moment, in the owner's timezone.
@@ -79,7 +85,7 @@ func (d *Dispatcher) Run(ctx context.Context) {
 		case err == nil:
 			wait = d.untilNext(ctx)
 		case errors.Is(err, ErrRetryLater):
-			slog.Warn("reminders: ntfy can't take them yet; retrying", "in", retryAfter, "error", err)
+			slog.Warn("reminders: no target can take them yet; retrying", "in", retryAfter, "error", err)
 		case ctx.Err() == nil:
 			slog.Error("reminders: dispatch failed", "error", err)
 		}
@@ -134,6 +140,8 @@ func (d *Dispatcher) Tick(ctx context.Context) error {
 // occurrences, or into the owner's new timezone) with nothing to send.
 type claimed struct {
 	id      uuid.UUID
+	owner   uuid.UUID
+	card    *CardRef
 	message string
 	topic   string
 	at      time.Time
@@ -162,7 +170,10 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 		if err != nil {
 			loc = time.UTC
 		}
-		c = claimed{id: row.ID, message: row.Message, topic: row.NtfyTopic.String, at: row.NextFireAt.Time.In(loc)}
+		c = claimed{id: row.ID, owner: row.OwnerID, message: row.Message, topic: row.NtfyTopic.String, at: row.NextFireAt.Time.In(loc)}
+		if row.CardID.Valid && row.CardBoardID.Valid {
+			c.card = &CardRef{ID: row.CardID.Bytes, BoardID: row.CardBoardID.Bytes}
+		}
 		found = true
 		advance := dbgen.AdvanceReminderParams{ID: row.ID}
 		// An occurrence of a reminder paused by its card (completed or
@@ -209,7 +220,10 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 func (d *Dispatcher) deliver(ctx context.Context, c claimed, now time.Time) error {
 	late := now.Sub(c.at) > lateAfter
 	rec := dbgen.RecordDeliveryParams{ID: c.id, At: timestamptz(now), Late: late}
-	err := d.notifier.Notify(ctx, Notification{Topic: c.topic, Message: c.message, At: c.at, Late: late})
+	err := d.notifier.Notify(ctx, Notification{
+		Owner: c.owner, Reminder: c.id, Card: c.card,
+		Topic: c.topic, Message: c.message, At: c.at, Late: late,
+	})
 	if errors.Is(err, ErrRetryLater) {
 		// A one-off was advanced to nothing (NULL); put it back unless the
 		// owner has rescheduled it since. A recurring occurrence is let go,

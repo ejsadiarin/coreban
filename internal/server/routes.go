@@ -32,6 +32,7 @@ func (s *Server) Routes() chi.Router {
 		r.Get("/health", s.readiness)
 		r.Route("/boards", s.Boards.Mount)
 		r.Route("/settings", s.Settings.Mount)
+		r.Route("/push", s.Push.Mount)
 		r.Route("/reminders", s.Reminders.Mount)
 		r.Route("/notes", s.Notes.Mount)
 		r.Route("/attachments", s.Attachments.Mount)

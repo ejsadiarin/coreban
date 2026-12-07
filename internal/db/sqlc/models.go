@@ -162,6 +162,14 @@ type OwnerSetting struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+type PushSubscription struct {
+	Endpoint  string             `json:"endpoint"`
+	OwnerID   uuid.UUID          `json:"owner_id"`
+	P256dh    string             `json:"p256dh"`
+	Auth      string             `json:"auth"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type Reminder struct {
 	ID                uuid.UUID          `json:"id"`
 	OwnerID           uuid.UUID          `json:"owner_id"`
@@ -179,4 +187,11 @@ type Reminder struct {
 	CardID            pgtype.UUID        `json:"card_id"`
 	FieldEditedAt     []byte             `json:"field_edited_at"`
 	SendLate          bool               `json:"send_late"`
+}
+
+type VapidKey struct {
+	Singleton  bool               `json:"singleton"`
+	PublicKey  string             `json:"public_key"`
+	PrivateKey string             `json:"private_key"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }

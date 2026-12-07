@@ -78,20 +78,22 @@ WHERE id = sqlc.arg(id) AND owner_id = sqlc.arg(owner_id);
 DELETE FROM reminders WHERE id = $1 AND owner_id = $2;
 
 -- name: ClaimOccurrence :one
--- The earliest reminder of an owner with a notification target whose
+-- The earliest reminder of an owner with a notification target (an ntfy
+-- topic or a device subscribed to Web Push) whose
 -- moment has come, or (recurring) whose next occurrence was worked out in a
 -- timezone the owner has since left. Locked for the claiming transaction;
 -- rows another dispatcher holds are skipped.
 -- paused: its card is completed (Done) or archived, so this occurrence is
 -- skipped, not sent.
-SELECT r.id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
+SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
+       r.card_id, k.board_id AS card_board_id,
        s.ntfy_topic, s.timezone,
        COALESCE(c.status = 'done' OR k.archived_at IS NOT NULL, false)::boolean AS paused
 FROM reminders r
 JOIN owner_settings s ON s.owner_id = r.owner_id
 LEFT JOIN cards k ON k.id = r.card_id
 LEFT JOIN columns c ON c.id = k.column_id
-WHERE s.ntfy_topic IS NOT NULL
+WHERE (s.ntfy_topic IS NOT NULL OR EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.owner_id = r.owner_id))
   AND (r.next_fire_at <= sqlc.arg(now) OR r.next_tz <> s.timezone)
 ORDER BY r.next_fire_at, r.id
 LIMIT 1
@@ -121,4 +123,5 @@ WHERE id = sqlc.arg(id);
 SELECT min(r.next_fire_at)::timestamptz
 FROM reminders r
 JOIN owner_settings s ON s.owner_id = r.owner_id
-WHERE r.next_fire_at IS NOT NULL AND s.ntfy_topic IS NOT NULL;
+WHERE r.next_fire_at IS NOT NULL
+  AND (s.ntfy_topic IS NOT NULL OR EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.owner_id = r.owner_id));

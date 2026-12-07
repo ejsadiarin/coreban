@@ -12,6 +12,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const ensureOwnerSettings = `-- name: EnsureOwnerSettings :exec
+INSERT INTO owner_settings (owner_id, timezone)
+VALUES ($1, $2)
+ON CONFLICT (owner_id) DO NOTHING
+`
+
+type EnsureOwnerSettingsParams struct {
+	OwnerID  uuid.UUID `json:"owner_id"`
+	Timezone string    `json:"timezone"`
+}
+
+// Gives an owner a settings row (no ntfy topic) if they have none, so the
+// zone they are seen in is kept for reminders sent to their devices alone.
+func (q *Queries) EnsureOwnerSettings(ctx context.Context, arg EnsureOwnerSettingsParams) error {
+	_, err := q.db.Exec(ctx, ensureOwnerSettings, arg.OwnerID, arg.Timezone)
+	return err
+}
+
 const getOwnerSettings = `-- name: GetOwnerSettings :one
 
 SELECT ntfy_topic

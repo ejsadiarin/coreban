@@ -99,6 +99,10 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.changed()
-	v.Saved = true
-	helper.RespondJSON(w, http.StatusOK, v)
+	saved, err := h.Store.Get(r.Context(), owner)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to fetch settings")
+		return
+	}
+	helper.RespondJSON(w, http.StatusOK, saved)
 }

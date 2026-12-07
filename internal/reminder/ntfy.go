@@ -34,7 +34,11 @@ var defaultNtfyClient = &http.Client{Timeout: 10 * time.Second}
 // screen; or "Late reminder" with its moment appended, at default priority,
 // so a catch-up after downtime doesn't buzz once per missed reminder. A
 // failure that outlasts every try but may still pass wraps ErrRetryLater.
+// An owner with no topic gets ErrNoTarget.
 func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
+	if n.Topic == "" {
+		return ErrNoTarget
+	}
 	endpoint, err := url.JoinPath(s.URL, n.Topic)
 	if err != nil {
 		return fmt.Errorf("ntfy URL: %w", err)

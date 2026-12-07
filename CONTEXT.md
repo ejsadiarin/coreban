@@ -95,7 +95,7 @@ One moment a reminder's schedule fires: a once reminder has one, a recurring rem
 _Avoid_: instance, event, firing
 
 **Notification target**:
-Where an owner's reminders are delivered, such as their own ntfy topic.
+Where an owner's reminders are delivered: their own ntfy topic, and each device (browser) they turned Web Push on for, where a reminder shows as a CORE notification. Every reminder goes to all of them; one taken by any target counts as sent (ADR-0002).
 _Avoid_: channel, subscription, topic
 
 ### Capture

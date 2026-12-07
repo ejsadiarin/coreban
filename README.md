@@ -1,6 +1,6 @@
 # coreban
 
-Kanban boards and ntfy reminders, served as a downstream service behind
+Kanban boards and reminders (pushed by ntfy and Web Push), served as a downstream service behind
 [coregateway](https://github.com/ejsadiarin/coregateway). Vocabulary:
 `CONTEXT.md`; decisions: `docs/adr/`. The dashboard's **Kanban** section
 (`web/` in coregateway) is its UI.
@@ -12,7 +12,7 @@ its `local-up` target builds and starts coreban, the gateway, the other services
 and the dashboard, with their own Postgres and an S3 server for
 attachments. See coregateway's
 [Quick start](https://github.com/ejsadiarin/coregateway/blob/main/README.md#quick-start-the-whole-stack-locally). Reminders
-are saved there but not sent, since the local stack has no ntfy.
+are sent there only by Web Push, since the local stack has no ntfy.
 
 **Run this repo's code against that stack.** With coregateway's `local-up` target
 running, a native coreban can use the same database and gateway. Put
@@ -42,7 +42,7 @@ container.
 | The `coreban` schema and `coreban_role` in Neon's `coredb` | Everything | [Running](#running) below, or coregateway's [Setting up Neon](https://github.com/ejsadiarin/coregateway/blob/main/README.md#setting-up-neon) for the whole stack |
 | The gateway, reachable at `JWT_JWKS_URL` | Everything: coreban refuses to start without its keys | [coregateway](https://github.com/ejsadiarin/coregateway/blob/main/README.md) |
 | A `.env` from `.env.example` | Everything | `DATABASE_URL`, `MIGRATION_URL` and `JWT_JWKS_URL` are required |
-| An ntfy server, and a write token limited to `coreban-*` topics | Sending reminders (optional: without `NTFY_URL` they are saved, not sent) | [ntfy server](#ntfy-server) below |
+| An ntfy server, and a write token limited to `coreban-*` topics | Sending reminders to ntfy (optional: without `NTFY_URL` they go by Web Push only) | [ntfy server](#ntfy-server) below |
 | A Cloudflare R2 bucket, an API token and a CORS rule | Images and videos in the Feed (optional: without `S3_ENDPOINT` uploads answer 503) | coregateway's [R2 runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md); short version in [Attachments bucket](#attachments-bucket) |
 
 One image, `Dockerfile.coreban-api`. Run `make migrate-up` (or
@@ -96,14 +96,15 @@ migrates at start.
 - Defined per board (names unique on it, ignoring case), applied to that
   board's cards; deleting a label takes it off its cards.
 
-**Reminders** (pushed through ntfy)
+**Reminders** (pushed through ntfy and Web Push)
 - One-off at a moment, or recurring: daily, on chosen weekdays, or every N
   days — at a time of day in the owner's timezone, across daylight saving.
 - Optionally about a card, with a one-click "remind me at due". A card's
   reminders stay quiet while it is Done or archived and carry on after.
 - Missed one-offs arrive once, marked late; missed recurring occurrences
   are skipped, never replayed. Nothing is ever sent twice (ADR-0002).
-- A per-owner cap (`REMINDER_CAP`) keeps one account from flooding ntfy.
+- A per-owner cap (`REMINDER_CAP`) keeps one account from flooding ntfy
+  and the push services.
 
 **Feed** (notes to yourself, like a chat with yourself)
 - Post plain notes, up to 4000 characters, read back newest last and
@@ -173,10 +174,12 @@ migrates at start.
   hour) until the bucket confirms. Several cleaners may run: each file is
   leased to one at a time. Archiving and restoring never touch files.
 
-**Notification target and timezone**
+**Notification targets and timezone**
 - Each owner sets their ntfy topic (always `coreban-…`, never a URL, one
-  owner per topic). Without a topic nothing is sent, and the reminder list
-  says why.
+  owner per topic), and turns on Web Push per device in the web app, which
+  then shows reminders as CORE notifications. Every reminder goes to all
+  of them. Without a topic or a device nothing is sent, and the reminder
+  list says why.
 - The owner's timezone is the gateway's (coregateway ADR-0005), not a
   coreban setting: requests read it from the internal token's `tz` claim.
   coreban records the zone it last saw for each owner, and uses it where
@@ -251,7 +254,8 @@ migrates at start.
 | Columns | `POST /api/coreban/boards/{id}/columns`, `PATCH/DELETE …/columns/{columnID}`, `POST …/columns/{columnID}/move` — see `coreban-api.http` |
 | Cards | `GET/POST /api/coreban/boards/{id}/cards` (`?archived=true` lists archived), `GET/PATCH/DELETE …/cards/{cardID}`, `POST …/cards/{cardID}/move` — see `coreban-api.http` |
 | Labels | `GET/POST /api/coreban/boards/{id}/labels`, `PATCH/DELETE …/labels/{labelID}`; on a card `PUT/DELETE …/cards/{cardID}/labels/{labelID}` |
-| Settings | `GET/PUT /api/coreban/settings` — notification target (`ntfy_topic`); `saved` is false until the owner saves their own. A `timezone` a client still sends is ignored |
+| Settings | `GET/PUT /api/coreban/settings` — ntfy notification target (`ntfy_topic`), and `push_devices`, how many devices take Web Push; `saved` is false until the owner saves their own. A `timezone` a client still sends is ignored |
+| Web Push | `GET /api/coreban/push` — coreban's VAPID public key (`public_key`); `PUT /api/coreban/push/devices` registers a device (its `PushSubscription` JSON), `DELETE …/push/devices?endpoint=` removes one — see `coreban-api.http` |
 | Reminders | `GET/POST /api/coreban/reminders`, `GET/PATCH/DELETE …/reminders/{id}` — see `coreban-api.http` |
 | Notes | `GET/POST /api/coreban/notes` (`?before=&limit=` pages back), `PATCH/DELETE …/notes/{id}` — see `coreban-api.http`; `GET …/notes/days?from=&to=` lists the dates (owner's zone, at most 62 days) with a note that isn't archived; `POST …/notes/search` finds notes |
 | Attachments | `POST /api/coreban/attachments` — a signed upload link for one image or video; post the note with `"attachments": [ids]` |
@@ -300,13 +304,33 @@ With anonymous access denied, a topic name is not a secret anyone can
 subscribe to, and a leaked `NTFY_TOKEN` cannot reach topics outside
 `coreban-*`.
 
+## Web Push
+
+A device the owner turns notifications on for (the web app's Settings,
+**Notify this device**) registers its push subscription with coreban, and
+each reminder goes to it through the browser's own push service: FCM for
+Chrome, Mozilla's for Firefox, Apple's for Safari (iOS 16.4+, CORE added to
+the Home Screen). The web app's service worker shows it as a CORE
+notification, and a tap opens the reminder's card. The phone needn't reach
+the homelab, but coreban must reach those services over the internet.
+
+Nothing to configure: coreban makes its VAPID key pair (which signs each
+push) the first time it needs one and keeps it in the database. Changing
+it would orphan every device, so it is never rotated. coreban only sends
+to the browser push services' hosts (`*.googleapis.com`, `*.mozilla.com`,
+`*.push.apple.com`, `*.notify.windows.com`), and refuses to register any
+other endpoint. A push the service answers 404 or 410 for means the device
+unsubscribed or was cleared: coreban forgets it. Pushes live 12 hours at
+the push service for a device that is off.
+
 ## Reminders
 
-The dispatcher runs inside `coreban-api` when `NTFY_URL` is set. It sleeps
-until the next reminder's moment (or a create, reschedule, or settings
-save, or a request showing the owner in a new zone, wakes it), so an
-idle coreban leaves the database alone. Each occurrence goes out at most
-once (ADR-0002).
+The dispatcher runs inside `coreban-api`. It sleeps
+until the next reminder's moment (or a create, reschedule, settings
+save, device registered, or a request showing the owner in a new zone,
+wakes it), so an idle coreban leaves the database alone. Each occurrence
+goes out at most once (ADR-0002), to every target the owner has: their ntfy
+topic (when `NTFY_URL` is set) and each of their devices.
 
 The dispatcher has no token, so it reads each owner's timezone as the
 zone coreban last saw for them. A zone the owner changes at the gateway
@@ -318,11 +342,16 @@ recurring reminders to the new zone.
   a one-off is sent once when it can be, titled "Late reminder" with when
   it was set for. A recurring reminder skips what it missed and carries on
   from its next occurrence; nothing is replayed.
-- **ntfy not reachable yet** (down, or answering 5xx, after three quick
-  tries): put back and retried every 30 seconds.
-- **Refused** (ntfy answered 4xx, such as 403 for a topic coreban's token
-  can't write): not retried; the reminder's `last_delivery.error` says why,
-  and rescheduling it re-arms it.
+- **Sent to some targets**: if any target (the ntfy topic or a device)
+  took it, it counts as sent, and the targets that failed are logged, not
+  retried, so the others never get it twice.
+- **No target reachable yet** (ntfy down or answering 5xx after three
+  quick tries, a push service unreachable or answering 5xx/429, and no
+  other target took it): put back and retried every 30 seconds.
+- **Refused** (every target refused: ntfy answered 4xx, such as 403 for a
+  topic coreban's token can't write, or a push service did): not retried;
+  the reminder's `last_delivery.error` says why, per target, and
+  rescheduling it re-arms it.
 
 A schedule is a one-off (`{"kind": "once", "at": …}`, an RFC 3339 instant
 or a wall-clock time with no offset read in the owner's timezone) or a
@@ -374,7 +403,7 @@ identity injected in place of a gateway token. Create a fresh owner per test.
 ## Notes: Kanban + Reminder tool
 
 Kanban: pushed via ntfy server
-Reminders: pushed via ntfy server
+Reminders: pushed via ntfy server and Web Push
 
 # Reminder tool for various topics (for spaced repetition)
 

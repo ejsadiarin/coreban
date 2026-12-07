@@ -30,14 +30,19 @@ type Store struct {
 
 // Get returns the owner's settings, or the defaults if they have saved none.
 func (s *Store) Get(ctx context.Context, owner uuid.UUID) (Settings, error) {
-	topic, err := dbgen.New(s.Pool).GetOwnerSettings(ctx, owner)
+	q := dbgen.New(s.Pool)
+	devices, err := q.CountPushSubscriptions(ctx, owner)
+	if err != nil {
+		return Settings{}, err
+	}
+	topic, err := q.GetOwnerSettings(ctx, owner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Settings{}, nil
+		return Settings{PushDevices: int(devices)}, nil
 	}
 	if err != nil {
 		return Settings{}, err
 	}
-	out := Settings{Saved: true}
+	out := Settings{Saved: true, PushDevices: int(devices)}
 	if topic.Valid {
 		out.NtfyTopic = &topic.String
 	}
@@ -60,6 +65,14 @@ func (s *Store) Put(ctx context.Context, owner uuid.UUID, v Settings, zone *time
 		return ErrTopicTaken
 	}
 	return err
+}
+
+// Ensure gives owner a settings row (no ntfy topic) if they have none,
+// holding zone as the one last seen. Reminders are sent only to owners with
+// a row, which keeps the zone they're read in; a device subscribing to Web
+// Push calls it, as the owner may never save a topic.
+func (s *Store) Ensure(ctx context.Context, owner uuid.UUID, zone *time.Location) error {
+	return dbgen.New(s.Pool).EnsureOwnerSettings(ctx, dbgen.EnsureOwnerSettingsParams{OwnerID: owner, Timezone: zone.String()})
 }
 
 // Zone is the owner's timezone, which their times are read and shown in:
