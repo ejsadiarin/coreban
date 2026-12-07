@@ -121,6 +121,9 @@ func TestALabelsColorIsPickedChangedAndMadeAutomaticAgain(t *testing.T) {
 
 	// A color alone leaves the name as it is.
 	path := labelsPath(b) + "/" + urgent.ID
+	if got := decode[label](t, o.do(http.MethodPatch, path, map[string]any{"color": "purple"})); got.Color == nil || *got.Color != "purple" {
+		t.Errorf("a named hue = %v, want purple", got.Color)
+	}
 	rec = o.do(http.MethodPatch, path, map[string]any{"color": "neutral"})
 	if got := decode[label](t, rec); rec.Code != http.StatusOK || got.Name != "URGENT" || got.Color == nil || *got.Color != "neutral" {
 		t.Fatalf("recolor: status = %d, body %s", rec.Code, rec.Body)
@@ -145,7 +148,7 @@ func TestALabelsColorIsPickedChangedAndMadeAutomaticAgain(t *testing.T) {
 	}
 
 	refusal(t, o.do(http.MethodPatch, path, map[string]any{"color": "hotpink"}), http.StatusBadRequest,
-		"color must be null or one of chart-1, chart-2, chart-3, chart-4, chart-5, danger, neutral")
+		"color must be null or one of chart-1, chart-2, chart-3, chart-4, chart-5, danger, neutral, orange, yellow, green, teal, blue, purple, pink")
 	refusal(t, o.do(http.MethodPatch, path, map[string]any{}), http.StatusBadRequest, "name or color is required")
 }
 

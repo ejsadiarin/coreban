@@ -57,9 +57,11 @@ type Label struct {
 	Color *string `json:"color"`
 }
 
-// LabelColors are the swatches a label may take, named for the theme
-// tokens the web draws them with, so every theme recolours them.
-var LabelColors = []string{"chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "danger", "neutral"}
+// LabelColors are the colours a label may take: theme tokens (chart-1..5,
+// danger, neutral), which every theme recolours, and named hues, which stay
+// that hue in every theme.
+var LabelColors = []string{"chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "danger", "neutral",
+	"orange", "yellow", "green", "teal", "blue", "purple", "pink"}
 
 // ValidLabelColor reports whether c is one of LabelColors.
 func ValidLabelColor(c string) bool {
