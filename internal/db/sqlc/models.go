@@ -94,6 +94,7 @@ type Label struct {
 	Name          string             `json:"name"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	FieldEditedAt []byte             `json:"field_edited_at"`
+	Color         pgtype.Text        `json:"color"`
 }
 
 type Note struct {

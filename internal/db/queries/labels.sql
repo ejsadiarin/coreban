@@ -2,31 +2,31 @@
 -- an owner-scoped query (GetBoard), and are scoped by it.
 
 -- name: ListLabels :many
-SELECT id, name FROM labels WHERE board_id = $1 ORDER BY lower(name), id;
+SELECT id, name, color FROM labels WHERE board_id = $1 ORDER BY lower(name), id;
 
 -- name: CreateLabel :execrows
 -- An id already taken inserts nothing (0 rows).
-INSERT INTO labels (id, board_id, name, field_edited_at) VALUES ($1, $2, $3, $4)
+INSERT INTO labels (id, board_id, name, color, field_edited_at) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: GetOwnedLabel :one
 -- One of the owner's labels, whichever board it is on.
-SELECT l.id, l.name
+SELECT l.id, l.name, l.color
 FROM labels l
 JOIN boards b ON b.id = l.board_id
 WHERE l.id = $1 AND b.owner_id = $2;
 
 -- name: GetLabelByName :one
 -- The board's label with this name, ignoring case.
-SELECT id, name FROM labels WHERE board_id = sqlc.arg(board_id) AND lower(name) = lower(sqlc.arg(name)::text);
+SELECT id, name, color FROM labels WHERE board_id = sqlc.arg(board_id) AND lower(name) = lower(sqlc.arg(name)::text);
 
 -- name: LockLabel :one
 -- The label as an edit merges into it, held for the transaction.
-SELECT name, field_edited_at FROM labels WHERE id = $1 AND board_id = $2 FOR UPDATE;
+SELECT name, color, field_edited_at FROM labels WHERE id = $1 AND board_id = $2 FOR UPDATE;
 
--- name: RenameLabel :exec
+-- name: UpdateLabel :exec
 -- The caller has merged the edit by field_edited_at under LockLabel.
-UPDATE labels SET name = $3, field_edited_at = $4 WHERE id = $1 AND board_id = $2;
+UPDATE labels SET name = $3, color = $4, field_edited_at = $5 WHERE id = $1 AND board_id = $2;
 
 -- name: DeleteLabel :execrows
 DELETE FROM labels WHERE id = $1 AND board_id = $2;
@@ -50,7 +50,7 @@ DELETE FROM card_labels WHERE card_id = $1 AND label_id = $2;
 
 -- name: ListBoardCardLabels :many
 -- Every card's labels on the board, each card's by name.
-SELECT cl.card_id, l.id, l.name
+SELECT cl.card_id, l.id, l.name, l.color
 FROM card_labels cl
 JOIN labels l ON l.id = cl.label_id
 WHERE l.board_id = $1

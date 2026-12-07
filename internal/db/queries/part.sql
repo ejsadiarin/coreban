@@ -105,8 +105,8 @@ ON CONFLICT (id) DO NOTHING;
 SELECT id FROM labels WHERE board_id = $1 AND lower(name) = lower(sqlc.arg(name)::text);
 
 -- name: PartImportLabel :execrows
-INSERT INTO labels (id, board_id, name, created_at)
-VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(name), COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+INSERT INTO labels (id, board_id, name, color, created_at)
+VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(name), sqlc.narg(color), COALESCE(sqlc.narg(created_at)::timestamptz, now()))
 ON CONFLICT DO NOTHING;
 
 -- name: PartImportCard :execrows

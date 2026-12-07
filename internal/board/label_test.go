@@ -11,8 +11,9 @@ import (
 )
 
 type label struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID    string  `json:"id"`
+	Name  string  `json:"name"`
+	Color *string `json:"color"`
 }
 
 func labelsPath(b board) string { return "/api/coreban/boards/" + b.ID + "/labels" }
@@ -101,6 +102,51 @@ func TestLabelNamesAreRequiredAndUniqueWithinABoard(t *testing.T) {
 	if rec := o.do(http.MethodPatch, labelsPath(b)+"/"+urgent.ID, map[string]string{"name": "URGENT"}); rec.Code != http.StatusOK {
 		t.Errorf("recase own name: status = %d, body %s", rec.Code, rec.Body)
 	}
+}
+
+func TestALabelsColorIsPickedChangedAndMadeAutomaticAgain(t *testing.T) {
+	o, _ := newOwner(t)
+	b := o.create("Quests")
+	urgent := o.addLabel(b, "URGENT")
+	if urgent.Color != nil {
+		t.Fatalf("a new label's color = %q, want null (automatic)", *urgent.Color)
+	}
+	rec := o.do(http.MethodPost, labelsPath(b), map[string]any{"name": "P&G", "color": "chart-4"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create with color: status = %d, body %s", rec.Code, rec.Body)
+	}
+	if got := decode[label](t, rec); got.Color == nil || *got.Color != "chart-4" {
+		t.Errorf("created color = %v, want chart-4", got.Color)
+	}
+
+	// A color alone leaves the name as it is.
+	path := labelsPath(b) + "/" + urgent.ID
+	rec = o.do(http.MethodPatch, path, map[string]any{"color": "neutral"})
+	if got := decode[label](t, rec); rec.Code != http.StatusOK || got.Name != "URGENT" || got.Color == nil || *got.Color != "neutral" {
+		t.Fatalf("recolor: status = %d, body %s", rec.Code, rec.Body)
+	}
+	// A rename alone leaves the color.
+	rec = o.do(http.MethodPatch, path, map[string]any{"name": "Urgent"})
+	if got := decode[label](t, rec); got.Color == nil || *got.Color != "neutral" {
+		t.Errorf("after rename, color = %v, want neutral", got.Color)
+	}
+	// Null makes it automatic again; the card shows the label as it is.
+	k := o.createCard(b, b.Columns[0], "Email HR")
+	o.do(http.MethodPut, cardLabelPath(b, k, urgent), nil)
+	rec = o.do(http.MethodPatch, path, map[string]any{"color": nil})
+	if got := decode[label](t, rec); got.Color != nil {
+		t.Errorf("after null, color = %q, want automatic", *got.Color)
+	}
+	type labelled struct {
+		Labels []label `json:"labels"`
+	}
+	if got := decode[labelled](t, o.do(http.MethodGet, cardPath(b, k), nil)).Labels; len(got) != 1 || got[0].Color != nil {
+		t.Errorf("card labels = %+v, want URGENT with no color", got)
+	}
+
+	refusal(t, o.do(http.MethodPatch, path, map[string]any{"color": "hotpink"}), http.StatusBadRequest,
+		"color must be null or one of chart-1, chart-2, chart-3, chart-4, chart-5, danger, neutral")
+	refusal(t, o.do(http.MethodPatch, path, map[string]any{}), http.StatusBadRequest, "name or color is required")
 }
 
 func TestLabelsAreAppliedToAndRemovedFromCards(t *testing.T) {

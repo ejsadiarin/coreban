@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const applyLabel = `-- name: ApplyLabel :exec
@@ -26,15 +27,16 @@ func (q *Queries) ApplyLabel(ctx context.Context, arg ApplyLabelParams) error {
 }
 
 const createLabel = `-- name: CreateLabel :execrows
-INSERT INTO labels (id, board_id, name, field_edited_at) VALUES ($1, $2, $3, $4)
+INSERT INTO labels (id, board_id, name, color, field_edited_at) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (id) DO NOTHING
 `
 
 type CreateLabelParams struct {
-	ID            uuid.UUID `json:"id"`
-	BoardID       uuid.UUID `json:"board_id"`
-	Name          string    `json:"name"`
-	FieldEditedAt []byte    `json:"field_edited_at"`
+	ID            uuid.UUID   `json:"id"`
+	BoardID       uuid.UUID   `json:"board_id"`
+	Name          string      `json:"name"`
+	Color         pgtype.Text `json:"color"`
+	FieldEditedAt []byte      `json:"field_edited_at"`
 }
 
 // An id already taken inserts nothing (0 rows).
@@ -43,6 +45,7 @@ func (q *Queries) CreateLabel(ctx context.Context, arg CreateLabelParams) (int64
 		arg.ID,
 		arg.BoardID,
 		arg.Name,
+		arg.Color,
 		arg.FieldEditedAt,
 	)
 	if err != nil {
@@ -69,7 +72,7 @@ func (q *Queries) DeleteLabel(ctx context.Context, arg DeleteLabelParams) (int64
 }
 
 const getLabelByName = `-- name: GetLabelByName :one
-SELECT id, name FROM labels WHERE board_id = $1 AND lower(name) = lower($2::text)
+SELECT id, name, color FROM labels WHERE board_id = $1 AND lower(name) = lower($2::text)
 `
 
 type GetLabelByNameParams struct {
@@ -78,20 +81,21 @@ type GetLabelByNameParams struct {
 }
 
 type GetLabelByNameRow struct {
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name"`
+	ID    uuid.UUID   `json:"id"`
+	Name  string      `json:"name"`
+	Color pgtype.Text `json:"color"`
 }
 
 // The board's label with this name, ignoring case.
 func (q *Queries) GetLabelByName(ctx context.Context, arg GetLabelByNameParams) (GetLabelByNameRow, error) {
 	row := q.db.QueryRow(ctx, getLabelByName, arg.BoardID, arg.Name)
 	var i GetLabelByNameRow
-	err := row.Scan(&i.ID, &i.Name)
+	err := row.Scan(&i.ID, &i.Name, &i.Color)
 	return i, err
 }
 
 const getOwnedLabel = `-- name: GetOwnedLabel :one
-SELECT l.id, l.name
+SELECT l.id, l.name, l.color
 FROM labels l
 JOIN boards b ON b.id = l.board_id
 WHERE l.id = $1 AND b.owner_id = $2
@@ -103,15 +107,16 @@ type GetOwnedLabelParams struct {
 }
 
 type GetOwnedLabelRow struct {
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name"`
+	ID    uuid.UUID   `json:"id"`
+	Name  string      `json:"name"`
+	Color pgtype.Text `json:"color"`
 }
 
 // One of the owner's labels, whichever board it is on.
 func (q *Queries) GetOwnedLabel(ctx context.Context, arg GetOwnedLabelParams) (GetOwnedLabelRow, error) {
 	row := q.db.QueryRow(ctx, getOwnedLabel, arg.ID, arg.OwnerID)
 	var i GetOwnedLabelRow
-	err := row.Scan(&i.ID, &i.Name)
+	err := row.Scan(&i.ID, &i.Name, &i.Color)
 	return i, err
 }
 
@@ -132,7 +137,7 @@ func (q *Queries) LabelOnBoard(ctx context.Context, arg LabelOnBoardParams) (uui
 }
 
 const listBoardCardLabels = `-- name: ListBoardCardLabels :many
-SELECT cl.card_id, l.id, l.name
+SELECT cl.card_id, l.id, l.name, l.color
 FROM card_labels cl
 JOIN labels l ON l.id = cl.label_id
 WHERE l.board_id = $1
@@ -140,9 +145,10 @@ ORDER BY cl.card_id, lower(l.name), l.id
 `
 
 type ListBoardCardLabelsRow struct {
-	CardID uuid.UUID `json:"card_id"`
-	ID     uuid.UUID `json:"id"`
-	Name   string    `json:"name"`
+	CardID uuid.UUID   `json:"card_id"`
+	ID     uuid.UUID   `json:"id"`
+	Name   string      `json:"name"`
+	Color  pgtype.Text `json:"color"`
 }
 
 // Every card's labels on the board, each card's by name.
@@ -155,7 +161,12 @@ func (q *Queries) ListBoardCardLabels(ctx context.Context, boardID uuid.UUID) ([
 	items := []ListBoardCardLabelsRow{}
 	for rows.Next() {
 		var i ListBoardCardLabelsRow
-		if err := rows.Scan(&i.CardID, &i.ID, &i.Name); err != nil {
+		if err := rows.Scan(
+			&i.CardID,
+			&i.ID,
+			&i.Name,
+			&i.Color,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -168,12 +179,13 @@ func (q *Queries) ListBoardCardLabels(ctx context.Context, boardID uuid.UUID) ([
 
 const listLabels = `-- name: ListLabels :many
 
-SELECT id, name FROM labels WHERE board_id = $1 ORDER BY lower(name), id
+SELECT id, name, color FROM labels WHERE board_id = $1 ORDER BY lower(name), id
 `
 
 type ListLabelsRow struct {
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name"`
+	ID    uuid.UUID   `json:"id"`
+	Name  string      `json:"name"`
+	Color pgtype.Text `json:"color"`
 }
 
 // Label statements take a board_id the caller has already resolved through
@@ -187,7 +199,7 @@ func (q *Queries) ListLabels(ctx context.Context, boardID uuid.UUID) ([]ListLabe
 	items := []ListLabelsRow{}
 	for rows.Next() {
 		var i ListLabelsRow
-		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+		if err := rows.Scan(&i.ID, &i.Name, &i.Color); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -217,7 +229,7 @@ func (q *Queries) LockCardLabels(ctx context.Context, arg LockCardLabelsParams) 
 }
 
 const lockLabel = `-- name: LockLabel :one
-SELECT name, field_edited_at FROM labels WHERE id = $1 AND board_id = $2 FOR UPDATE
+SELECT name, color, field_edited_at FROM labels WHERE id = $1 AND board_id = $2 FOR UPDATE
 `
 
 type LockLabelParams struct {
@@ -226,15 +238,16 @@ type LockLabelParams struct {
 }
 
 type LockLabelRow struct {
-	Name          string `json:"name"`
-	FieldEditedAt []byte `json:"field_edited_at"`
+	Name          string      `json:"name"`
+	Color         pgtype.Text `json:"color"`
+	FieldEditedAt []byte      `json:"field_edited_at"`
 }
 
 // The label as an edit merges into it, held for the transaction.
 func (q *Queries) LockLabel(ctx context.Context, arg LockLabelParams) (LockLabelRow, error) {
 	row := q.db.QueryRow(ctx, lockLabel, arg.ID, arg.BoardID)
 	var i LockLabelRow
-	err := row.Scan(&i.Name, &i.FieldEditedAt)
+	err := row.Scan(&i.Name, &i.Color, &i.FieldEditedAt)
 	return i, err
 }
 
@@ -252,28 +265,6 @@ func (q *Queries) RemoveLabel(ctx context.Context, arg RemoveLabelParams) error 
 	return err
 }
 
-const renameLabel = `-- name: RenameLabel :exec
-UPDATE labels SET name = $3, field_edited_at = $4 WHERE id = $1 AND board_id = $2
-`
-
-type RenameLabelParams struct {
-	ID            uuid.UUID `json:"id"`
-	BoardID       uuid.UUID `json:"board_id"`
-	Name          string    `json:"name"`
-	FieldEditedAt []byte    `json:"field_edited_at"`
-}
-
-// The caller has merged the edit by field_edited_at under LockLabel.
-func (q *Queries) RenameLabel(ctx context.Context, arg RenameLabelParams) error {
-	_, err := q.db.Exec(ctx, renameLabel,
-		arg.ID,
-		arg.BoardID,
-		arg.Name,
-		arg.FieldEditedAt,
-	)
-	return err
-}
-
 const setCardEditTimes = `-- name: SetCardEditTimes :exec
 UPDATE cards SET field_edited_at = $2 WHERE id = $1
 `
@@ -285,5 +276,29 @@ type SetCardEditTimesParams struct {
 
 func (q *Queries) SetCardEditTimes(ctx context.Context, arg SetCardEditTimesParams) error {
 	_, err := q.db.Exec(ctx, setCardEditTimes, arg.ID, arg.FieldEditedAt)
+	return err
+}
+
+const updateLabel = `-- name: UpdateLabel :exec
+UPDATE labels SET name = $3, color = $4, field_edited_at = $5 WHERE id = $1 AND board_id = $2
+`
+
+type UpdateLabelParams struct {
+	ID            uuid.UUID   `json:"id"`
+	BoardID       uuid.UUID   `json:"board_id"`
+	Name          string      `json:"name"`
+	Color         pgtype.Text `json:"color"`
+	FieldEditedAt []byte      `json:"field_edited_at"`
+}
+
+// The caller has merged the edit by field_edited_at under LockLabel.
+func (q *Queries) UpdateLabel(ctx context.Context, arg UpdateLabelParams) error {
+	_, err := q.db.Exec(ctx, updateLabel,
+		arg.ID,
+		arg.BoardID,
+		arg.Name,
+		arg.Color,
+		arg.FieldEditedAt,
+	)
 	return err
 }

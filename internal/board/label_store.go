@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/offline"
@@ -55,7 +56,7 @@ func attachLabels(ctx context.Context, q *dbgen.Queries, boardID uuid.UUID, card
 	}
 	byCard := map[uuid.UUID][]Label{}
 	for _, r := range rows {
-		byCard[r.CardID] = append(byCard[r.CardID], Label{ID: r.ID, Name: r.Name})
+		byCard[r.CardID] = append(byCard[r.CardID], Label{ID: r.ID, Name: r.Name, Color: textPtr(r.Color)})
 	}
 	for i := range cards {
 		if ls := byCard[cards[i].ID]; ls != nil {
@@ -77,7 +78,7 @@ func (s *Store) ListLabels(ctx context.Context, owner, boardID uuid.UUID) ([]Lab
 	}
 	out := make([]Label, len(rows))
 	for i, r := range rows {
-		out[i] = Label{ID: r.ID, Name: r.Name}
+		out[i] = Label{ID: r.ID, Name: r.Name, Color: textPtr(r.Color)}
 	}
 	return out, nil
 }
@@ -88,7 +89,7 @@ func (s *Store) ListLabels(ctx context.Context, owner, boardID uuid.UUID) ([]Lab
 // offline.ErrIDTaken. A label made offline on two devices under the same
 // name becomes one: the board's existing label answers the create
 // (matched true) instead of a 409 (coreban#42).
-func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New, name string) (l Label, created, matched bool, err error) {
+func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New, name string, color *string) (l Label, created, matched bool, err error) {
 	if n.IDGiven {
 		if l, err = s.ownedLabel(ctx, owner, n.ID); !errors.Is(err, ErrLabelNotFound) {
 			return l, false, false, err
@@ -99,8 +100,8 @@ func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New
 		return Label{}, false, false, err
 	}
 	times := offline.EditTimes{}
-	times.Set(n.EditedAt, fieldName)
-	k, err := q.CreateLabel(ctx, dbgen.CreateLabelParams{ID: n.ID, BoardID: boardID, Name: name, FieldEditedAt: times.JSON()})
+	times.Set(n.EditedAt, fieldName, fieldColor)
+	k, err := q.CreateLabel(ctx, dbgen.CreateLabelParams{ID: n.ID, BoardID: boardID, Name: name, Color: text(color), FieldEditedAt: times.JSON()})
 	if err != nil {
 		err = labelTaken(err, name)
 		// A resend racing the first send can meet its name before its id.
@@ -127,7 +128,7 @@ func (s *Store) CreateLabel(ctx context.Context, owner, boardID uuid.UUID, n New
 		}
 		return l, false, false, err
 	}
-	return Label{ID: n.ID, Name: name}, true, false, nil
+	return Label{ID: n.ID, Name: name, Color: color}, true, false, nil
 }
 
 // labelByName reads the board's label with this name, ignoring case.
@@ -139,7 +140,7 @@ func labelByName(ctx context.Context, q *dbgen.Queries, boardID uuid.UUID, name 
 	if err != nil {
 		return Label{}, false, err
 	}
-	return Label{ID: row.ID, Name: row.Name}, true, nil
+	return Label{ID: row.ID, Name: row.Name, Color: textPtr(row.Color)}, true, nil
 }
 
 // ownedLabel reads one of the owner's labels from whichever board it is on.
@@ -148,12 +149,13 @@ func (s *Store) ownedLabel(ctx context.Context, owner, id uuid.UUID) (Label, err
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Label{}, ErrLabelNotFound
 	}
-	return Label{ID: row.ID, Name: row.Name}, err
+	return Label{ID: row.ID, Name: row.Name, Color: textPtr(row.Color)}, err
 }
 
-// RenameLabel renames one of the board's labels, unless its name was last
-// changed after at (ADR-0007): then the label comes back as it is.
-func (s *Store) RenameLabel(ctx context.Context, owner, boardID, id uuid.UUID, name string, at time.Time) (Label, error) {
+// EditLabel renames or recolours one of the board's labels. Each field
+// applies unless it was last changed after at (ADR-0007); the label comes
+// back as it now is.
+func (s *Store) EditLabel(ctx context.Context, owner, boardID, id uuid.UUID, e LabelEdit, at time.Time) (Label, error) {
 	var l Label
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
@@ -167,18 +169,35 @@ func (s *Store) RenameLabel(ctx context.Context, owner, boardID, id uuid.UUID, n
 		if err != nil {
 			return err
 		}
-		l = Label{ID: id, Name: cur.Name}
+		l = Label{ID: id, Name: cur.Name, Color: textPtr(cur.Color)}
 		times, err := offline.ParseEditTimes(cur.FieldEditedAt)
-		if err != nil || !times.Apply(fieldName, at) {
+		if err != nil {
 			return err
 		}
-		if err := q.RenameLabel(ctx, dbgen.RenameLabelParams{ID: id, BoardID: boardID, Name: name, FieldEditedAt: times.JSON()}); err != nil {
-			return labelTaken(err, name)
+		next := l
+		if e.Name != nil && times.Apply(fieldName, at) {
+			next.Name = *e.Name
 		}
-		l.Name = name
+		if e.SetColor && times.Apply(fieldColor, at) {
+			next.Color = e.Color
+		}
+		p := dbgen.UpdateLabelParams{ID: id, BoardID: boardID, Name: next.Name, Color: text(next.Color), FieldEditedAt: times.JSON()}
+		if err := q.UpdateLabel(ctx, p); err != nil {
+			return labelTaken(err, next.Name)
+		}
+		l = next
 		return nil
 	})
 	return l, err
+}
+
+// textPtr reads a nullable text column.
+func textPtr(t pgtype.Text) *string {
+	if !t.Valid {
+		return nil
+	}
+	v := t.String
+	return &v
 }
 
 // DeleteLabel deletes one of the board's labels, detaching it from its

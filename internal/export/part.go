@@ -71,6 +71,7 @@ type Column struct {
 type Label struct {
 	ID        uuid.UUID  `json:"id"`
 	Name      string     `json:"name"`
+	Color     *string    `json:"color,omitempty"`
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 }
 

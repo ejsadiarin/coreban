@@ -1,8 +1,10 @@
 package board
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -15,7 +17,7 @@ import (
 func (h *Handler) mountLabels(r chi.Router) {
 	r.Get("/", h.listLabels)
 	r.Post("/", h.createLabel)
-	r.Patch("/{labelID}", h.renameLabel)
+	r.Patch("/{labelID}", h.editLabel)
 	r.Delete("/{labelID}", h.deleteLabel)
 }
 
@@ -43,15 +45,19 @@ func (h *Handler) createLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	req, ok := decodeName(w, r)
+	req, ok := decodeLabel(w, r)
 	if !ok {
+		return
+	}
+	if req.Name == nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "name is required")
 		return
 	}
 	n, ok := req.create(w)
 	if !ok {
 		return
 	}
-	l, created, matched, err := h.Store.CreateLabel(r.Context(), owner, boardID, n, req.Name)
+	l, created, matched, err := h.Store.CreateLabel(r.Context(), owner, boardID, n, *req.Name, req.Color)
 	if !respondLabelError(w, err, "failed to create label") {
 		helper.RespondJSON(w, createdStatus(created), labelCreated{Label: l, Matched: matched})
 	}
@@ -65,7 +71,7 @@ type labelCreated struct {
 	Matched bool `json:"matched,omitempty"`
 }
 
-func (h *Handler) renameLabel(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) editLabel(w http.ResponseWriter, r *http.Request) {
 	owner, ok := helper.GetUserID(w, r)
 	if !ok {
 		return
@@ -74,16 +80,21 @@ func (h *Handler) renameLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	req, ok := decodeName(w, r)
+	req, ok := decodeLabel(w, r)
 	if !ok {
+		return
+	}
+	if req.Name == nil && !req.SetColor {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "name or color is required")
 		return
 	}
 	at, ok := req.editedAt(w)
 	if !ok {
 		return
 	}
-	l, err := h.Store.RenameLabel(r.Context(), owner, boardID, labelID, req.Name, at)
-	if !respondLabelError(w, err, "failed to rename label") {
+	e := LabelEdit{Name: req.Name, SetColor: req.SetColor, Color: req.Color}
+	l, err := h.Store.EditLabel(r.Context(), owner, boardID, labelID, e, at)
+	if !respondLabelError(w, err, "failed to edit label") {
 		helper.RespondJSON(w, http.StatusOK, l)
 	}
 }
@@ -146,6 +157,47 @@ type cardLabelChange struct {
 func (c cardLabelChange) inZone(loc *time.Location) cardLabelChange {
 	c.Card = c.Card.inZone(loc)
 	return c
+}
+
+// labelRequest is a label create or edit: {"name": …, "color": …}. A name,
+// when sent, is non-blank; color is one of LabelColors, or null for
+// automatic, and left out keeps the label's.
+type labelRequest struct {
+	offlineWrite
+	Name     *string
+	SetColor bool
+	Color    *string
+}
+
+// decodeLabel reads a labelRequest, writing 400 for an invalid one.
+func decodeLabel(w http.ResponseWriter, r *http.Request) (labelRequest, bool) {
+	var body struct {
+		offlineWrite
+		Name  *string         `json:"name"`
+		Color json.RawMessage `json:"color"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBoardRequestBody)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "invalid request body")
+		return labelRequest{}, false
+	}
+	req := labelRequest{offlineWrite: body.offlineWrite}
+	if body.Name != nil {
+		name := strings.TrimSpace(*body.Name)
+		if name == "" {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "name is required")
+			return req, false
+		}
+		req.Name = &name
+	}
+	if len(body.Color) > 0 {
+		req.SetColor = true
+		if err := json.Unmarshal(body.Color, &req.Color); err != nil || (req.Color != nil && !ValidLabelColor(*req.Color)) {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "color must be null or one of "+strings.Join(LabelColors, ", "))
+			return req, false
+		}
+	}
+	return req, true
 }
 
 // labelIDs parses the {id} and {labelID} URL params. A malformed label ID

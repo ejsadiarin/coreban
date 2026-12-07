@@ -51,6 +51,32 @@ type Column struct {
 type Label struct {
 	ID   uuid.UUID `json:"id"`
 	Name string    `json:"name"`
+	// Color is one of LabelColors, or null for automatic: the web hashes
+	// the name onto the chart colours and suggests red for urgent-like
+	// names.
+	Color *string `json:"color"`
+}
+
+// LabelColors are the swatches a label may take, named for the theme
+// tokens the web draws them with, so every theme recolours them.
+var LabelColors = []string{"chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "danger", "neutral"}
+
+// ValidLabelColor reports whether c is one of LabelColors.
+func ValidLabelColor(c string) bool {
+	for _, k := range LabelColors {
+		if k == c {
+			return true
+		}
+	}
+	return false
+}
+
+// LabelEdit is a partial label edit: a nil Name stays as it is, and Color
+// applies only when SetColor (a nil Color then makes it automatic).
+type LabelEdit struct {
+	Name     *string
+	SetColor bool
+	Color    *string
 }
 
 // Board is an owner's named, ongoing body of work with its own columns,
@@ -125,6 +151,7 @@ var errIDTaken = errors.New("id taken")
 // labels.
 const (
 	fieldName        = "name"
+	fieldColor       = "color"
 	fieldStatus      = "status"
 	fieldPosition    = "position"
 	fieldTitle       = "title"

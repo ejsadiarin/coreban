@@ -549,8 +549,8 @@ func (q *Queries) PartImportColumn(ctx context.Context, arg PartImportColumnPara
 }
 
 const partImportLabel = `-- name: PartImportLabel :execrows
-INSERT INTO labels (id, board_id, name, created_at)
-VALUES ($1, $2, $3, COALESCE($4::timestamptz, now()))
+INSERT INTO labels (id, board_id, name, color, created_at)
+VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now()))
 ON CONFLICT DO NOTHING
 `
 
@@ -558,6 +558,7 @@ type PartImportLabelParams struct {
 	ID        uuid.UUID          `json:"id"`
 	BoardID   uuid.UUID          `json:"board_id"`
 	Name      string             `json:"name"`
+	Color     pgtype.Text        `json:"color"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
@@ -566,6 +567,7 @@ func (q *Queries) PartImportLabel(ctx context.Context, arg PartImportLabelParams
 		arg.ID,
 		arg.BoardID,
 		arg.Name,
+		arg.Color,
 		arg.CreatedAt,
 	)
 	if err != nil {
@@ -705,7 +707,7 @@ func (q *Queries) PartLabelByName(ctx context.Context, arg PartLabelByNameParams
 }
 
 const partLabels = `-- name: PartLabels :many
-SELECT l.id, l.board_id, l.name, l.created_at, l.field_edited_at FROM labels l JOIN boards b ON b.id = l.board_id
+SELECT l.id, l.board_id, l.name, l.created_at, l.field_edited_at, l.color FROM labels l JOIN boards b ON b.id = l.board_id
 WHERE b.owner_id = $1 ORDER BY l.board_id, l.created_at, l.id
 `
 
@@ -724,6 +726,7 @@ func (q *Queries) PartLabels(ctx context.Context, ownerID uuid.UUID) ([]Label, e
 			&i.Name,
 			&i.CreatedAt,
 			&i.FieldEditedAt,
+			&i.Color,
 		); err != nil {
 			return nil, err
 		}

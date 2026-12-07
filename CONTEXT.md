@@ -69,7 +69,7 @@ When a card is expected to be finished: a calendar date, or a date and time. Ind
 _Avoid_: deadline, due date, end
 
 **Label**:
-A named tag defined on one board and applied to that board's cards.
+A named tag defined on one board and applied to that board's cards, with a colour picked from the theme's swatches or left automatic.
 _Avoid_: tag, category
 
 **Archived**:

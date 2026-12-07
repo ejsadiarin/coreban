@@ -315,8 +315,6 @@ type Querier interface {
 	RemoveLabel(ctx context.Context, arg RemoveLabelParams) error
 	// The caller has merged the edit by field_edited_at under LockBoardEdits.
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (RenameBoardRow, error)
-	// The caller has merged the edit by field_edited_at under LockLabel.
-	RenameLabel(ctx context.Context, arg RenameLabelParams) error
 	// Spreads the column's cards (except the one being placed) back to 1..n
 	// in their current order. Only needed when repeated inserts between the
 	// same neighbours exhaust the gap between them.
@@ -377,6 +375,8 @@ type Querier interface {
 	// set_due replaces the due (both fields; NULLs clear it), else it's kept.
 	UpdateCard(ctx context.Context, arg UpdateCardParams) (int64, error)
 	UpdateColumn(ctx context.Context, arg UpdateColumnParams) error
+	// The caller has merged the edit by field_edited_at under LockLabel.
+	UpdateLabel(ctx context.Context, arg UpdateLabelParams) error
 	// The caller has merged the edit by field_edited_at under GetNoteForUpdate.
 	UpdateNote(ctx context.Context, arg UpdateNoteParams) (Note, error)
 	// set_schedule replaces the whole schedule, re-arming the reminder. The

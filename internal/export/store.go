@@ -161,7 +161,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 	}
 	for _, l := range labels {
 		b := byBoard[l.BoardID]
-		b.Labels = append(b.Labels, Label{ID: l.ID, Name: l.Name, CreatedAt: stamp(l.CreatedAt)})
+		b.Labels = append(b.Labels, Label{ID: l.ID, Name: l.Name, Color: text(l.Color), CreatedAt: stamp(l.CreatedAt)})
 	}
 	for _, w := range boardWeeks {
 		b := byBoard[w.BoardID]
@@ -667,7 +667,7 @@ func (in *importer) boards(ctx context.Context) error {
 			case !errors.Is(err, pgx.ErrNoRows):
 				return err
 			}
-			n, err := in.q.PartImportLabel(ctx, dbgen.PartImportLabelParams{ID: l.ID, BoardID: b.ID, Name: l.Name, CreatedAt: ts(l.CreatedAt)})
+			n, err := in.q.PartImportLabel(ctx, dbgen.PartImportLabelParams{ID: l.ID, BoardID: b.ID, Name: l.Name, Color: importColor(l.Color), CreatedAt: ts(l.CreatedAt)})
 			if err != nil {
 				return rowFailure("label", l.ID, err)
 			}
@@ -1283,6 +1283,15 @@ func ts(t *time.Time) pgtype.Timestamptz {
 		return pgtype.Timestamptz{}
 	}
 	return pgtype.Timestamptz{Time: *t, Valid: true}
+}
+
+// importColor keeps a label's colour when it is one coreban knows; any
+// other is left automatic rather than failing the import.
+func importColor(c *string) pgtype.Text {
+	if c == nil || !board.ValidLabelColor(*c) {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: *c, Valid: true}
 }
 
 func text(t pgtype.Text) *string {

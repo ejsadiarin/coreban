@@ -64,6 +64,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "name": { "$ref": "#/$defs/name" },
+        "color": { "description": "The label's swatch, a theme token; automatic when absent.", "enum": ["chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "danger", "neutral"] },
         "created_at": { "$ref": "#/$defs/optionalTime" }
       }
     },
