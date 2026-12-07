@@ -314,6 +314,14 @@ the Home Screen). The web app's service worker shows it as a CORE
 notification, and a tap opens the reminder's card. The phone needn't reach
 the homelab, but coreban must reach those services over the internet.
 
+Where the browser shows notification buttons (Chrome and Firefox on
+Android; not iOS), each reminder has **Snooze 10m**, which creates a
+one-off reminder of the same message (and card) ten minutes on, and, for a
+reminder on a card, **Done**, which moves the card to its board's first
+Done column. The service worker queues them in the web app's Outbox with
+that device's session, as any write (coregateway ADR-0009), so each push
+carries what they need: the owner, the message, and the Done column.
+
 Nothing to configure: coreban makes its VAPID key pair (which signs each
 push) the first time it needs one and keeps it in the database. Changing
 it would orphan every device, so it is never rotated. coreban only sends

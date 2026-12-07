@@ -332,6 +332,7 @@ func TestAReminderReachesEachDeviceOnceAsACoreNotification(t *testing.T) {
 		want := push.Payload{
 			Title: "Reminder", Body: "renew the cert", Tag: "reminder-" + r.ID,
 			URL: "/dashboard/kanban/reminders", Reminder: r.ID,
+			Owner: o.id.String(), Message: "renew the cert",
 		}
 		if p != want {
 			t.Errorf("%s payload = %+v, want %+v", name, p, want)
@@ -410,6 +411,28 @@ func TestOneDeviceDownDoesNotResendToTheOthers(t *testing.T) {
 	}
 }
 
+func TestALateReminderSnoozesItsOwnMessage(t *testing.T) {
+	o := newOwner(t)
+	d := newDevice(t)
+	o.subscribe(d)
+	at := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Minute)
+	o.remind(map[string]any{"message": "stretch", "schedule": once(at)})
+	svc := newPushService()
+
+	if err := tick(t, svc, at.Add(time.Hour)); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	_, bodies := svc.pushes(d.endpoint)
+	if len(bodies) != 1 {
+		t.Fatalf("pushes = %d, want 1", len(bodies))
+	}
+	var p push.Payload
+	_ = json.Unmarshal(d.decrypt(t, bodies[0]), &p)
+	if !p.Late || p.Title != "Late reminder" || !strings.HasPrefix(p.Body, "stretch\n\nIt was set for") || p.Message != "stretch" {
+		t.Errorf("payload = %+v, want a late body but the bare message to snooze", p)
+	}
+}
+
 func TestAReminderOnACardOpensTheCard(t *testing.T) {
 	o := newOwner(t)
 	d := newDevice(t)
@@ -417,7 +440,8 @@ func TestAReminderOnACardOpensTheCard(t *testing.T) {
 	board := decode[struct {
 		ID      string `json:"id"`
 		Columns []struct {
-			ID string `json:"id"`
+			ID     string `json:"id"`
+			Status string `json:"status"`
 		} `json:"columns"`
 	}](t, o.do(http.MethodPost, "/api/coreban/boards", map[string]any{"name": "Home"}))
 	rec := o.do(http.MethodPost, "/api/coreban/boards/"+board.ID+"/cards", map[string]any{"title": "Fix the gate", "column_id": board.Columns[0].ID})
@@ -440,5 +464,18 @@ func TestAReminderOnACardOpensTheCard(t *testing.T) {
 	_ = json.Unmarshal(d.decrypt(t, bodies[0]), &p)
 	if p.Card != card || p.Board != board.ID || p.URL != "/dashboard/kanban/"+board.ID+"?card="+card {
 		t.Errorf("payload = %+v, want the card and its board's page", p)
+	}
+	done := ""
+	for _, c := range board.Columns {
+		if c.Status == "done" {
+			done = c.ID
+			break
+		}
+	}
+	if done == "" || p.DoneColumn != done {
+		t.Errorf("done_column_id = %q, want the board's first Done column %q", p.DoneColumn, done)
+	}
+	if p.Message != "gate" || p.Owner != o.id.String() {
+		t.Errorf("payload message/owner = %q/%q, want what Snooze repeats and whose it is", p.Message, p.Owner)
 	}
 }

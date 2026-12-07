@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
+	"github.com/google/uuid"
 
 	"github.com/ejsadiarin/coreban/internal/reminder"
 )
@@ -44,6 +45,13 @@ type Payload struct {
 	Card     string `json:"card_id,omitempty"`
 	Board    string `json:"board_id,omitempty"`
 	Late     bool   `json:"late"`
+	// What the notification's actions (coreban#57) need to queue their
+	// writes with no page open: whose reminder it is, so only that
+	// account's device acts on it; its message, which Snooze repeats; and
+	// the column Done moves the card to (its board's first Done column).
+	Owner      string `json:"owner"`
+	Message    string `json:"message"`
+	DoneColumn string `json:"done_column_id,omitempty"`
 }
 
 // payloadOf is n as the web shows it, worded as ntfy words it.
@@ -55,6 +63,8 @@ func payloadOf(n reminder.Notification) Payload {
 		URL:      "/dashboard/kanban/reminders",
 		Reminder: n.Reminder.String(),
 		Late:     n.Late,
+		Owner:    n.Owner.String(),
+		Message:  n.Message,
 	}
 	if n.Late {
 		p.Title = "Late reminder"
@@ -63,15 +73,24 @@ func payloadOf(n reminder.Notification) Payload {
 	if n.Card != nil {
 		p.Card, p.Board = n.Card.ID.String(), n.Card.BoardID.String()
 		p.URL = "/dashboard/kanban/" + p.Board + "?card=" + p.Card
-	}
-	if len(p.Body) > maxBody {
-		cut := maxBody
-		for cut > 0 && !utf8.RuneStart(p.Body[cut]) {
-			cut--
+		if n.DoneColumn != uuid.Nil {
+			p.DoneColumn = n.DoneColumn.String()
 		}
-		p.Body = p.Body[:cut] + "…"
 	}
+	p.Body, p.Message = clip(p.Body), clip(p.Message)
 	return p
+}
+
+// clip keeps s within maxBody bytes, cut at a character.
+func clip(s string) string {
+	if len(s) <= maxBody {
+		return s
+	}
+	cut := maxBody
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // Sender is the Web Push notification target: it sends a reminder to every

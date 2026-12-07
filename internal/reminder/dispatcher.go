@@ -23,6 +23,9 @@ type Notification struct {
 	Reminder uuid.UUID
 	// Card, when the reminder is on a card, is that card and its board.
 	Card *CardRef
+	// DoneColumn is the first Done column of Card's board, which completes
+	// the card (ADR-0001); uuid.Nil without a card.
+	DoneColumn uuid.UUID
 	// Topic is the owner's ntfy topic, empty when they have none.
 	Topic   string
 	Message string
@@ -142,6 +145,7 @@ type claimed struct {
 	id      uuid.UUID
 	owner   uuid.UUID
 	card    *CardRef
+	done    uuid.UUID
 	message string
 	topic   string
 	at      time.Time
@@ -173,6 +177,7 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 		c = claimed{id: row.ID, owner: row.OwnerID, message: row.Message, topic: row.NtfyTopic.String, at: row.NextFireAt.Time.In(loc)}
 		if row.CardID.Valid && row.CardBoardID.Valid {
 			c.card = &CardRef{ID: row.CardID.Bytes, BoardID: row.CardBoardID.Bytes}
+			c.done = row.DoneColumnID // uuid.Nil if the board has none
 		}
 		found = true
 		advance := dbgen.AdvanceReminderParams{ID: row.ID}
@@ -221,7 +226,7 @@ func (d *Dispatcher) deliver(ctx context.Context, c claimed, now time.Time) erro
 	late := now.Sub(c.at) > lateAfter
 	rec := dbgen.RecordDeliveryParams{ID: c.id, At: timestamptz(now), Late: late}
 	err := d.notifier.Notify(ctx, Notification{
-		Owner: c.owner, Reminder: c.id, Card: c.card,
+		Owner: c.owner, Reminder: c.id, Card: c.card, DoneColumn: c.done,
 		Topic: c.topic, Message: c.message, At: c.at, Late: late,
 	})
 	if errors.Is(err, ErrRetryLater) {

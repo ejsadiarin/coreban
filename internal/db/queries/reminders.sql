@@ -84,9 +84,12 @@ DELETE FROM reminders WHERE id = $1 AND owner_id = $2;
 -- timezone the owner has since left. Locked for the claiming transaction;
 -- rows another dispatcher holds are skipped.
 -- paused: its card is completed (Done) or archived, so this occurrence is
--- skipped, not sent.
+-- skipped, not sent. done_column_id: the card's board's first Done column,
+-- which a notification's Done action moves the card to (coreban#57).
 SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
        r.card_id, k.board_id AS card_board_id,
+       (SELECT d.id FROM columns d WHERE d.board_id = k.board_id AND d.status = 'done'
+        ORDER BY d.position, d.id LIMIT 1) AS done_column_id,
        s.ntfy_topic, s.timezone,
        COALESCE(c.status = 'done' OR k.archived_at IS NOT NULL, false)::boolean AS paused
 FROM reminders r

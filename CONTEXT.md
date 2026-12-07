@@ -94,6 +94,10 @@ _Avoid_: trigger, cron, timer
 One moment a reminder's schedule fires: a once reminder has one, a recurring reminder has one per matching day. Only the next is stored (`next_fire_at`) and the last sent (`last_delivery`); the rest are worked out from the schedule.
 _Avoid_: instance, event, firing
 
+**Snooze**:
+Putting a reminder off from its notification: a new one-off reminder of the same message, on the same card, ten minutes on. The reminder snoozed, recurring or not, keeps its own schedule.
+_Avoid_: delay, postpone, remind later
+
 **Notification target**:
 Where an owner's reminders are delivered: their own ntfy topic, and each device (browser) they turned Web Push on for, where a reminder shows as a CORE notification. Every reminder goes to all of them; one taken by any target counts as sent (ADR-0002).
 _Avoid_: channel, subscription, topic

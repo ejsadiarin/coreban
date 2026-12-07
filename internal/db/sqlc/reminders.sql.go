@@ -33,6 +33,8 @@ func (q *Queries) AdvanceReminder(ctx context.Context, arg AdvanceReminderParams
 const claimOccurrence = `-- name: ClaimOccurrence :one
 SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
        r.card_id, k.board_id AS card_board_id,
+       (SELECT d.id FROM columns d WHERE d.board_id = k.board_id AND d.status = 'done'
+        ORDER BY d.position, d.id LIMIT 1) AS done_column_id,
        s.ntfy_topic, s.timezone,
        COALESCE(c.status = 'done' OR k.archived_at IS NOT NULL, false)::boolean AS paused
 FROM reminders r
@@ -58,6 +60,7 @@ type ClaimOccurrenceRow struct {
 	SendLate       bool               `json:"send_late"`
 	CardID         pgtype.UUID        `json:"card_id"`
 	CardBoardID    pgtype.UUID        `json:"card_board_id"`
+	DoneColumnID   uuid.UUID          `json:"done_column_id"`
 	NtfyTopic      pgtype.Text        `json:"ntfy_topic"`
 	Timezone       string             `json:"timezone"`
 	Paused         bool               `json:"paused"`
@@ -69,7 +72,8 @@ type ClaimOccurrenceRow struct {
 // timezone the owner has since left. Locked for the claiming transaction;
 // rows another dispatcher holds are skipped.
 // paused: its card is completed (Done) or archived, so this occurrence is
-// skipped, not sent.
+// skipped, not sent. done_column_id: the card's board's first Done column,
+// which a notification's Done action moves the card to (coreban#57).
 func (q *Queries) ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (ClaimOccurrenceRow, error) {
 	row := q.db.QueryRow(ctx, claimOccurrence, now)
 	var i ClaimOccurrenceRow
@@ -85,6 +89,7 @@ func (q *Queries) ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (
 		&i.SendLate,
 		&i.CardID,
 		&i.CardBoardID,
+		&i.DoneColumnID,
 		&i.NtfyTopic,
 		&i.Timezone,
 		&i.Paused,

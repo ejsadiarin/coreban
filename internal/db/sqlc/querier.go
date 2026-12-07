@@ -48,7 +48,8 @@ type Querier interface {
 	// timezone the owner has since left. Locked for the claiming transaction;
 	// rows another dispatcher holds are skipped.
 	// paused: its card is completed (Done) or archived, so this occurrence is
-	// skipped, not sent.
+	// skipped, not sent. done_column_id: the card's board's first Done column,
+	// which a notification's Done action moves the card to (coreban#57).
 	ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (ClaimOccurrenceRow, error)
 	// Takes the default off the owner's other boards, before SetBoardDefault
 	// makes id the default (one statement could trip the one-default index).
