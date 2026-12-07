@@ -181,6 +181,10 @@ type Querier interface {
 	ListLabels(ctx context.Context, boardID uuid.UUID) ([]ListLabelsRow, error)
 	// The attachments of the owner's notes among note_ids, in album order.
 	ListNoteAttachments(ctx context.Context, arg ListNoteAttachmentsParams) ([]Attachment, error)
+	// What a card's note shows beyond where it is: its due and description.
+	ListNoteCardDetails(ctx context.Context, arg ListNoteCardDetailsParams) ([]ListNoteCardDetailsRow, error)
+	// The labels on the owner's cards among ids, each card's by name.
+	ListNoteCardLabels(ctx context.Context, arg ListNoteCardLabelsParams) ([]ListNoteCardLabelsRow, error)
 	// The owner's cards among ids, as their notes show them.
 	ListNoteCards(ctx context.Context, arg ListNoteCardsParams) ([]ListNoteCardsRow, error)
 	// The local dates (in tz) on which the owner has a note that isn't archived,

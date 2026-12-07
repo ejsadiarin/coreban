@@ -750,6 +750,10 @@ func (s *Store) renderNotes(ctx context.Context, owner uuid.UUID, rows []dbgen.N
 			cards[c.ID] = c
 		}
 	}
+	details, err := noteCardDetails(ctx, q, owner, cardIDs)
+	if err != nil {
+		return nil, err
+	}
 
 	attached := map[uuid.UUID][]attachment.View{}
 	if len(attachedIDs) > 0 {
@@ -813,11 +817,61 @@ func (s *Store) renderNotes(ctx context.Context, owner uuid.UUID, rows []dbgen.N
 				}
 				if ok {
 					l.Card = cardOf(c)
+					if r.CardID.Valid {
+						d := details[r.CardID.Bytes]
+						l.Card.Labels, l.Card.Due, l.Card.Description = d.labels, d.due, d.description
+					}
 				}
 			}
 			n.Link = l
 		}
 		out[i] = n
+	}
+	return out, nil
+}
+
+// cardDetail is what a live card's note shows beyond where it is.
+type cardDetail struct {
+	labels      []CardLabel
+	due         *CardDue
+	description string
+}
+
+// noteCardDetails reads the labels, due and description of the owner's
+// cards among ids.
+func noteCardDetails(ctx context.Context, q *dbgen.Queries, owner uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]cardDetail, error) {
+	out := map[uuid.UUID]cardDetail{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListNoteCardDetails(ctx, dbgen.ListNoteCardDetailsParams{OwnerID: owner, Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		d := cardDetail{description: r.Description}
+		switch {
+		case r.DueAt.Valid:
+			at := r.DueAt.Time.UTC()
+			d.due = &CardDue{At: &at}
+		case r.DueDate.Valid:
+			d.due = &CardDue{Date: r.DueDate.Time.Format("2006-01-02")}
+		}
+		out[r.ID] = d
+	}
+	labels, err := q.ListNoteCardLabels(ctx, dbgen.ListNoteCardLabelsParams{OwnerID: owner, Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range labels {
+		d := out[l.CardID]
+		var color *string
+		if l.Color.Valid {
+			c := l.Color.String
+			color = &c
+		}
+		d.labels = append(d.labels, CardLabel{ID: l.ID, Name: l.Name, Color: color})
+		out[l.CardID] = d
 	}
 	return out, nil
 }

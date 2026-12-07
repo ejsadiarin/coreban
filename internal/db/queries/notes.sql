@@ -149,6 +149,21 @@ SELECT id, board_id, board_name, column_id, column_name, status, title, archived
 FROM note_cards
 WHERE owner_id = $1 AND id = ANY(@ids::uuid[]);
 
+-- name: ListNoteCardDetails :many
+-- What a card's note shows beyond where it is: its due and description.
+SELECT k.id, k.due_date, k.due_at, k.description
+FROM cards k JOIN boards b ON b.id = k.board_id
+WHERE b.owner_id = $1 AND k.id = ANY(@ids::uuid[]);
+
+-- name: ListNoteCardLabels :many
+-- The labels on the owner's cards among ids, each card's by name.
+SELECT cl.card_id, l.id, l.name, l.color
+FROM card_labels cl
+JOIN labels l ON l.id = cl.label_id
+JOIN boards b ON b.id = l.board_id
+WHERE b.owner_id = $1 AND cl.card_id = ANY(@ids::uuid[])
+ORDER BY cl.card_id, lower(l.name), l.id;
+
 -- name: ArchiveLinkedCard :execrows
 -- Archives a note's card along with the note, unless it already is.
 UPDATE cards k

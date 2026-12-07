@@ -351,6 +351,97 @@ func (q *Queries) LinkNote(ctx context.Context, arg LinkNoteParams) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const listNoteCardDetails = `-- name: ListNoteCardDetails :many
+SELECT k.id, k.due_date, k.due_at, k.description
+FROM cards k JOIN boards b ON b.id = k.board_id
+WHERE b.owner_id = $1 AND k.id = ANY($2::uuid[])
+`
+
+type ListNoteCardDetailsParams struct {
+	OwnerID uuid.UUID   `json:"owner_id"`
+	Ids     []uuid.UUID `json:"ids"`
+}
+
+type ListNoteCardDetailsRow struct {
+	ID          uuid.UUID          `json:"id"`
+	DueDate     pgtype.Date        `json:"due_date"`
+	DueAt       pgtype.Timestamptz `json:"due_at"`
+	Description string             `json:"description"`
+}
+
+// What a card's note shows beyond where it is: its due and description.
+func (q *Queries) ListNoteCardDetails(ctx context.Context, arg ListNoteCardDetailsParams) ([]ListNoteCardDetailsRow, error) {
+	rows, err := q.db.Query(ctx, listNoteCardDetails, arg.OwnerID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNoteCardDetailsRow{}
+	for rows.Next() {
+		var i ListNoteCardDetailsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DueDate,
+			&i.DueAt,
+			&i.Description,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNoteCardLabels = `-- name: ListNoteCardLabels :many
+SELECT cl.card_id, l.id, l.name, l.color
+FROM card_labels cl
+JOIN labels l ON l.id = cl.label_id
+JOIN boards b ON b.id = l.board_id
+WHERE b.owner_id = $1 AND cl.card_id = ANY($2::uuid[])
+ORDER BY cl.card_id, lower(l.name), l.id
+`
+
+type ListNoteCardLabelsParams struct {
+	OwnerID uuid.UUID   `json:"owner_id"`
+	Ids     []uuid.UUID `json:"ids"`
+}
+
+type ListNoteCardLabelsRow struct {
+	CardID uuid.UUID   `json:"card_id"`
+	ID     uuid.UUID   `json:"id"`
+	Name   string      `json:"name"`
+	Color  pgtype.Text `json:"color"`
+}
+
+// The labels on the owner's cards among ids, each card's by name.
+func (q *Queries) ListNoteCardLabels(ctx context.Context, arg ListNoteCardLabelsParams) ([]ListNoteCardLabelsRow, error) {
+	rows, err := q.db.Query(ctx, listNoteCardLabels, arg.OwnerID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNoteCardLabelsRow{}
+	for rows.Next() {
+		var i ListNoteCardLabelsRow
+		if err := rows.Scan(
+			&i.CardID,
+			&i.ID,
+			&i.Name,
+			&i.Color,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNoteCards = `-- name: ListNoteCards :many
 SELECT id, board_id, board_name, column_id, column_name, status, title, archived_at
 FROM note_cards

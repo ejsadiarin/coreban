@@ -30,6 +30,15 @@ type cardView struct {
 	Status     string  `json:"status"`
 	Title      string  `json:"title"`
 	ArchivedAt *string `json:"archived_at"`
+	Labels     []struct {
+		Name  string  `json:"name"`
+		Color *string `json:"color"`
+	} `json:"labels"`
+	Due *struct {
+		Date string `json:"date"`
+		At   string `json:"at"`
+	} `json:"due"`
+	Description string `json:"description"`
 }
 
 type link struct {
@@ -171,7 +180,24 @@ func TestACardCapturedFromTheFeedShowsWhereItIsLive(t *testing.T) {
 		t.Errorf("after the move the note shows %+v", got)
 	}
 
-	// A card created on the board gets no note.
+	// The note shows the card's labels, due and description as they are.
+	base := "/api/coreban/boards/" + b.ID
+	rec = o.do(http.MethodPost, base+"/labels", map[string]any{"name": "URGENT", "color": "blue"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("label: status = %d, body %s", rec.Code, rec.Body)
+	}
+	label := decode[struct {
+		ID string `json:"id"`
+	}](t, rec)
+	o.do(http.MethodPut, base+"/cards/"+c.ID+"/labels/"+label.ID, nil)
+	o.do(http.MethodPatch, base+"/cards/"+c.ID, map[string]any{"due": map[string]string{"date": "2026-12-24"}, "description": "check disks"})
+	got = *o.linkedFeed()[0].Link.Card
+	if len(got.Labels) != 1 || got.Labels[0].Name != "URGENT" || got.Labels[0].Color == nil || *got.Labels[0].Color != "blue" ||
+		got.Due == nil || got.Due.Date != "2026-12-24" || got.Description != "check disks" {
+		t.Errorf("note shows labels %+v due %+v description %q", got.Labels, got.Due, got.Description)
+	}
+
+	// A card created on the board without a note gets none.
 	o.newCard(b, "not from the feed", "")
 	if got := len(o.linkedFeed()); got != 1 {
 		t.Errorf("feed has %d notes, want 1", got)

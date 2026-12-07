@@ -147,6 +147,25 @@ type Card struct {
 	Status     string     `json:"status"`
 	Title      string     `json:"title"`
 	ArchivedAt *time.Time `json:"archived_at"`
+	// The live card's labels, due and description; a deleted card's note
+	// shows none of them.
+	Labels      []CardLabel `json:"labels,omitempty"`
+	Due         *CardDue    `json:"due,omitempty"`
+	Description string      `json:"description,omitempty"`
+}
+
+// CardLabel is a label on a note's card.
+type CardLabel struct {
+	ID    uuid.UUID `json:"id"`
+	Name  string    `json:"name"`
+	Color *string   `json:"color"`
+}
+
+// CardDue is a note's card's due: a day, or an instant (UTC; the web shows
+// it in the owner's zone).
+type CardDue struct {
+	Date string     `json:"date,omitempty"`
+	At   *time.Time `json:"at,omitempty"`
 }
 
 // Page is one screen of the feed, oldest first. Older is the cursor for
