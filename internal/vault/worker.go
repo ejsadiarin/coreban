@@ -305,10 +305,19 @@ func (p *pass) run(ctx context.Context) error {
 
 // skipped is whether the walk leaves a file or folder out: hidden ones
 // (.obsidian, .stversions, .trash, Syncthing's and the worker's temporary
-// files), editors' backups, and Syncthing's conflict copies.
-func skipped(name string) bool {
+// files), editors' backups, and Syncthing's conflict copies of anything
+// but a page's file (syncConflict).
+func skipped(name string, dir bool) bool {
 	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "~") || strings.HasSuffix(name, "~") ||
-		strings.Contains(name, ".sync-conflict-") || strings.HasSuffix(name, ".tmp")
+		strings.HasSuffix(name, ".tmp") ||
+		strings.Contains(name, ".sync-conflict-") && (dir || !strings.EqualFold(path.Ext(name), ".md"))
+}
+
+// syncConflict is whether a path is a conflict copy Syncthing made of a
+// page's file: it becomes a conflict copy of the page (coreban#61).
+func syncConflict(rel string) bool {
+	return strings.Contains(path.Base(rel), ".sync-conflict-") && strings.EqualFold(path.Ext(rel), ".md") &&
+		!strings.HasPrefix(rel, AttachmentsDir+"/")
 }
 
 // scan lists the vault's regular files. Links are never followed.
@@ -321,7 +330,7 @@ func (p *pass) scan() error {
 		if rel == "." {
 			return nil
 		}
-		if skipped(d.Name()) {
+		if skipped(d.Name(), d.IsDir()) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -344,7 +353,7 @@ func (p *pass) scan() error {
 // isPage is whether a path in the vault is a page's file: Markdown, and
 // not among the attachments.
 func isPage(rel string) bool {
-	return strings.EqualFold(path.Ext(rel), ".md") && !strings.HasPrefix(rel, AttachmentsDir+"/")
+	return strings.EqualFold(path.Ext(rel), ".md") && !strings.HasPrefix(rel, AttachmentsDir+"/") && !syncConflict(rel)
 }
 
 // inArchive is whether a path is in the archive folder.
@@ -417,13 +426,23 @@ func (p *pass) inbound(ctx context.Context) error {
 		p.taken[strings.ToLower(r.Path)] = true
 	}
 	found := map[uuid.UUID]bool{}
-	var pages []string
+	var pages, conflicts []string
 	for rel := range p.files {
-		if isPage(rel) {
+		switch {
+		case isPage(rel):
 			pages = append(pages, rel)
+		case syncConflict(rel):
+			conflicts = append(conflicts, rel)
 		}
 	}
 	slices.Sort(pages)
+	slices.Sort(conflicts)
+	for _, rel := range conflicts {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		p.keepSyncConflict(ctx, rel)
+	}
 	for _, rel := range pages {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -594,7 +613,14 @@ func (p *pass) edit(ctx context.Context, row dbgen.VaultPage, rel string, b []by
 		return
 	}
 	if n.Text != text {
-		edited, err := p.w.Notes.Edit(ctx, p.owner, row.NoteID, note.Edit{Text: &text, EditedAt: p.editedAt(rel)})
+		// The text the file was last in step with: an edit made over a
+		// newer one in Core is merged with it, or kept as a conflict copy
+		// (coreban#61).
+		e := note.Edit{Text: &text, EditedAt: p.editedAt(rel)}
+		if row.Base.Valid {
+			e.Base = &row.Base.String
+		}
+		edited, err := p.w.Notes.Edit(ctx, p.owner, row.NoteID, e)
 		switch {
 		case errors.Is(err, note.ErrArchived):
 			// Archived in Core after the file last changed: Core's archive
@@ -608,6 +634,7 @@ func (p *pass) edit(ctx context.Context, row dbgen.VaultPage, rel string, b []by
 	}
 	if n.ArchivedAt == nil && n.Text == text {
 		row.NoteUpdatedAt = ts(n.UpdatedAt)
+		row.Base = pgtype.Text{String: text, Valid: true}
 		at, done := p.attach(ctx, row.NoteID, rel, text)
 		if at != nil {
 			row.NoteUpdatedAt = ts(*at)
@@ -644,7 +671,10 @@ func (p *pass) create(ctx context.Context, rel string, doc document) {
 		p.problem("%s: %v", rel, err)
 		return
 	}
-	row := dbgen.VaultPage{NoteID: n.ID, Path: rel, NamedFor: title(n.Text), NoteUpdatedAt: ts(n.UpdatedAt), Hash: hashOf(b)}
+	row := dbgen.VaultPage{
+		NoteID: n.ID, Path: rel, NamedFor: title(n.Text), NoteUpdatedAt: ts(n.UpdatedAt), Hash: hashOf(b),
+		Base: pgtype.Text{String: n.Text, Valid: true},
+	}
 	if inArchive(rel) {
 		// A new file dropped into the archive folder: an archived page.
 		yes := true
@@ -666,6 +696,57 @@ func (p *pass) create(ctx context.Context, rel string, doc document) {
 		p.problem("%s: %v", rel, err)
 	}
 	slog.Info("vault: a new file became a page", "path", rel)
+}
+
+// conflictCopies names the conflict copy a Syncthing conflict file
+// becomes by the file's path and bytes, so a pass cut short before the file
+// is removed doesn't make it twice.
+var conflictCopies = uuid.MustParse("6f1d3c2a-6a43-4f6e-9a55-0d6c1b0e6a61")
+
+// keepSyncConflict makes a conflict copy Syncthing made of a page's file
+// (Title.sync-conflict-<date>-<device>.md) a conflict copy of the page in
+// Core, which outbound writes as a page of its own, then removes the
+// Syncthing file. One that holds the page's text, or nothing, is removed.
+func (p *pass) keepSyncConflict(ctx context.Context, rel string) {
+	b, h, err := p.read(rel)
+	if err != nil {
+		p.problem("%v", err)
+		return
+	}
+	doc := parse(b)
+	text, err := note.CleanPageText(doc.text)
+	if err != nil {
+		p.remove(rel, h)
+		return
+	}
+	at := p.editedAt(rel)
+	id := uuid.NewSHA1(conflictCopies, []byte(rel+"\x00"+h))
+	of := doc.id
+	if of != uuid.Nil {
+		n, err := p.w.Notes.Get(ctx, p.owner, of)
+		switch {
+		case errors.Is(err, note.ErrNotFound):
+			// Not a page of the holder's (gone, or another account's).
+			of = uuid.Nil
+		case err != nil:
+			p.problem("%s: %v", rel, err)
+			return
+		case n.Text == text:
+			p.remove(rel, h)
+			return
+		}
+	}
+	if of != uuid.Nil {
+		err = p.w.Notes.KeepConflict(ctx, p.owner, of, id, text, at)
+	} else {
+		_, err = p.w.Notes.PostPage(ctx, p.owner, id, note.ConflictTitle(text, at))
+	}
+	if err != nil {
+		p.problem("%s: %v", rel, err)
+		return
+	}
+	p.remove(rel, h)
+	slog.Info("vault: a Syncthing conflict file became a conflict copy", "path", rel)
 }
 
 // resolve finds the vault file a reference in the page at rel names, as
@@ -1004,7 +1085,7 @@ func (p *pass) writePage(ctx context.Context, st dbgen.VaultNoteStatesRow, row d
 		return err
 	}
 	return p.save(ctx, dbgen.VaultPage{
-		NoteID: st.ID, Path: rel, Hash: hashOf(b), NoteUpdatedAt: st.UpdatedAt, NamedFor: t,
+		NoteID: st.ID, Path: rel, Hash: hashOf(b), NoteUpdatedAt: st.UpdatedAt, NamedFor: t, Base: st.Body,
 	})
 }
 

@@ -12,6 +12,7 @@ import (
 )
 
 type Querier interface {
+	AddNoteConflict(ctx context.Context, arg AddNoteConflictParams) error
 	// Only the board's own labels; any other id is left out.
 	AddTemplateLabels(ctx context.Context, arg AddTemplateLabelsParams) error
 	// Gives an admin's page more uploads after it was posted (coreban#60),
@@ -89,6 +90,10 @@ type Querier interface {
 	CreateCard(ctx context.Context, arg CreateCardParams) (int64, error)
 	// An id already taken inserts nothing (0 rows).
 	CreateColumn(ctx context.Context, arg CreateColumnParams) (int64, error)
+	// A note's conflict copy (coreban#61): a note of the same owner holding
+	// the edit that didn't become its text, a page if the note is one. A
+	// copy's id may be chosen so making it twice makes it once (no rows).
+	CreateConflictCopy(ctx context.Context, arg CreateConflictCopyParams) (Note, error)
 	// An id already taken inserts nothing (0 rows).
 	CreateLabel(ctx context.Context, arg CreateLabelParams) (int64, error)
 	// A note for a record just captured from the Feed, at the end of the feed.
@@ -226,6 +231,9 @@ type Querier interface {
 	ListNoteCardLabels(ctx context.Context, arg ListNoteCardLabelsParams) ([]ListNoteCardLabelsRow, error)
 	// The owner's cards among ids, as their notes show them.
 	ListNoteCards(ctx context.Context, arg ListNoteCardsParams) ([]ListNoteCardsRow, error)
+	// The owner's conflict copies still in the feed, newest first, with the
+	// first line of each.
+	ListNoteConflicts(ctx context.Context, ownerID uuid.UUID) ([]ListNoteConflictsRow, error)
 	// The local dates (in tz) on which the owner has a note that isn't archived,
 	// for notes posted from from_at up to (not including) before_at, in order.
 	ListNoteDays(ctx context.Context, arg ListNoteDaysParams) ([]pgtype.Date, error)

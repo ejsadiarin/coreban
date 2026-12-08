@@ -40,6 +40,7 @@ type Handler struct {
 func (h *Handler) Mount(r chi.Router) {
 	r.Get("/", h.feed)
 	r.Get("/days", h.days)
+	r.Get("/conflicts", h.conflicts)
 	r.Post("/", h.post)
 	r.Post("/sync", h.sync)
 	r.Post("/search", h.search)
@@ -468,9 +469,12 @@ func (h *Handler) removeRecord(w http.ResponseWriter, r *http.Request) {
 
 // editRequest changes a note. edited_at is when the device made the edit
 // (RFC 3339, capped at now; absent is now): each field it carries applies
-// only where that is no older than the field's last edit (ADR-0007).
+// only where that is no older than the field's last edit (ADR-0007). base
+// is the text the device edited text from: an edit made over a newer text
+// is merged into it instead (coreban#61).
 type editRequest struct {
 	Text     *string         `json:"text"`
+	Base     *string         `json:"base"`
 	Archived *bool           `json:"archived"`
 	Pinned   *bool           `json:"pinned"`
 	Page     *bool           `json:"page"`
@@ -513,11 +517,31 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		e.Text = &text
+		if req.Base != nil {
+			// Cleaned as the text it came from was.
+			base, _ := CleanPageText(*req.Base)
+			e.Base = &base
+		}
 	}
 	n, err := h.Store.Edit(r.Context(), owner, id, e)
 	if !respondStoreError(w, err, "failed to edit note") {
 		helper.RespondJSON(w, http.StatusOK, n)
 	}
+}
+
+// conflicts lists the caller's conflict copies still in the feed
+// (coreban#61).
+func (h *Handler) conflicts(w http.ResponseWriter, r *http.Request) {
+	owner, ok := helper.GetUserID(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.Store.Conflicts(r.Context(), owner)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to list conflict copies")
+		return
+	}
+	helper.RespondJSON(w, http.StatusOK, list)
 }
 
 // addAttachments gives one of an admin's pages more uploads, as many as

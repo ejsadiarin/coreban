@@ -170,7 +170,7 @@ func (q *Queries) ListVaultPageStamps(ctx context.Context, ownerID uuid.UUID) ([
 }
 
 const listVaultPages = `-- name: ListVaultPages :many
-SELECT note_id, owner_id, path, hash, note_updated_at, named_for FROM vault_pages WHERE owner_id = $1
+SELECT note_id, owner_id, path, hash, note_updated_at, named_for, base FROM vault_pages WHERE owner_id = $1
 `
 
 func (q *Queries) ListVaultPages(ctx context.Context, ownerID uuid.UUID) ([]VaultPage, error) {
@@ -189,6 +189,7 @@ func (q *Queries) ListVaultPages(ctx context.Context, ownerID uuid.UUID) ([]Vaul
 			&i.Hash,
 			&i.NoteUpdatedAt,
 			&i.NamedFor,
+			&i.Base,
 		); err != nil {
 			return nil, err
 		}
@@ -266,11 +267,11 @@ func (q *Queries) SaveVaultAttachment(ctx context.Context, arg SaveVaultAttachme
 }
 
 const saveVaultPage = `-- name: SaveVaultPage :exec
-INSERT INTO vault_pages (note_id, owner_id, path, hash, note_updated_at, named_for)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO vault_pages (note_id, owner_id, path, hash, note_updated_at, named_for, base)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (note_id) DO UPDATE
 SET path = EXCLUDED.path, hash = EXCLUDED.hash, note_updated_at = EXCLUDED.note_updated_at,
-    named_for = EXCLUDED.named_for
+    named_for = EXCLUDED.named_for, base = EXCLUDED.base
 `
 
 type SaveVaultPageParams struct {
@@ -280,6 +281,7 @@ type SaveVaultPageParams struct {
 	Hash          string             `json:"hash"`
 	NoteUpdatedAt pgtype.Timestamptz `json:"note_updated_at"`
 	NamedFor      string             `json:"named_for"`
+	Base          pgtype.Text        `json:"base"`
 }
 
 func (q *Queries) SaveVaultPage(ctx context.Context, arg SaveVaultPageParams) error {
@@ -290,6 +292,7 @@ func (q *Queries) SaveVaultPage(ctx context.Context, arg SaveVaultPageParams) er
 		arg.Hash,
 		arg.NoteUpdatedAt,
 		arg.NamedFor,
+		arg.Base,
 	)
 	return err
 }

@@ -10,7 +10,7 @@ How the two sides stay apart:
 
 - Each file carries its page's id in its front matter (`core_id`), so a file renamed or moved in the vault keeps its page. Core renames a file only when the page's title, its first line, changes.
 - The worker remembers each file's hash as it last wrote or read it, so its own writes and Syncthing's never come back as edits.
-- A file's change applies by the file's time, through the edit times every write uses (ADR-0007). We accept that the latest edit of the whole text wins, with no merge: the owner edits one side at a time.
+- A file's change applies by the file's time, through the edit times every write uses (ADR-0007). We accept that the latest edit of the whole text wins, with no merge: the owner edits one side at a time. (Superseded by ADR-0010: an edit made from an older text merges, and a clash keeps a conflict copy.)
 - A new file becomes a page, and the worker writes its id into it. A deleted file archives its page; it doesn't delete it. A page archived, deleted or made a plain note in Core loses its file, and its attachments' files go with it.
 - If most of the files go missing at once, the worker writes them again instead of archiving their pages: an unmounted or wiped folder looks like that, and tidying up rarely does.
 - A file naming another account's page is left alone.

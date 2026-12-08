@@ -399,6 +399,11 @@ type Edit struct {
 	// Snapshot is what the web last showed of an expense or income it
 	// found gone: a JSON object, kept only if the note has none yet.
 	Snapshot json.RawMessage
+	// Base is the text Text was edited from, when the device sent it: an
+	// edit made over a newer text is merged into it, line by line, and
+	// where both changed the same lines the one that loses is kept as a
+	// conflict copy (coreban#61). Without it, the newer text wins whole.
+	Base *string
 	// EditedAt is when the device made the edit, already capped at now
 	// (offline.Time): text, archived, pinned and page change only where it is no
 	// older than their last edit (ADR-0007).
@@ -527,30 +532,49 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 		}
 	}
 	body := cur.Body
+	var aside *conflict
 	if e.Text != nil {
 		if cur.LinkKind.Valid {
 			return dbgen.Note{}, ErrLinked
 		}
-		if times.Wins(fieldText, e.EditedAt) {
+		was := times[fieldText]
+		r := resolveText(cur.Body.String, *e.Text, e.Base, times.Wins(fieldText, e.EditedAt))
+		if r.change {
 			// An edit made while the note was still live applies
 			// even if it arrives after the archive.
 			if times.MadeWhileArchived(archivedAt.Valid, e.EditedAt) {
 				return dbgen.Note{}, ErrArchived
 			}
-			if *e.Text == "" && cur.AttachmentCount == 0 {
+			if r.text == "" && cur.AttachmentCount == 0 {
 				return dbgen.Note{}, ErrTextRequired
 			}
-			times.Apply(fieldText, e.EditedAt)
-			body = pgtype.Text{String: *e.Text, Valid: *e.Text != ""}
+			if times.Wins(fieldText, e.EditedAt) {
+				times[fieldText] = e.EditedAt
+			}
+			body = pgtype.Text{String: r.text, Valid: r.text != ""}
+		}
+		if r.aside != "" {
+			at := e.EditedAt
+			if r.asideIsCurrent {
+				at = was
+			}
+			aside = &conflict{text: r.aside, at: at}
 		}
 	}
 	if !pageMadeAt.Valid && utf8.RuneCountInString(body.String) > MaxTextLength {
 		return dbgen.Note{}, ErrTooLongForNote
 	}
-	return q.UpdateNote(ctx, dbgen.UpdateNoteParams{
+	row, err := q.UpdateNote(ctx, dbgen.UpdateNoteParams{
 		ID: id, OwnerID: owner, Body: body, ArchivedAt: archivedAt, ArchivedCard: archivedCard,
 		FieldEditedAt: times.JSON(), PinnedAt: pinnedAt, PageMadeAt: pageMadeAt,
 	})
+	if err != nil || aside == nil {
+		return row, err
+	}
+	if _, err := keepConflict(ctx, q, owner, id, uuid.New(), pageMadeAt.Valid, *aside); err != nil {
+		return dbgen.Note{}, err
+	}
+	return row, nil
 }
 
 // archiveRecord does to a note's record what archiving the note does: its

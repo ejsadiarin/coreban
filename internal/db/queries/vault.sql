@@ -60,11 +60,11 @@ SELECT count(*)::int FROM vault_pages WHERE owner_id = $1;
 SELECT * FROM vault_pages WHERE owner_id = $1;
 
 -- name: SaveVaultPage :exec
-INSERT INTO vault_pages (note_id, owner_id, path, hash, note_updated_at, named_for)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO vault_pages (note_id, owner_id, path, hash, note_updated_at, named_for, base)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (note_id) DO UPDATE
 SET path = EXCLUDED.path, hash = EXCLUDED.hash, note_updated_at = EXCLUDED.note_updated_at,
-    named_for = EXCLUDED.named_for;
+    named_for = EXCLUDED.named_for, base = EXCLUDED.base;
 
 -- name: DeleteVaultPage :exec
 DELETE FROM vault_pages WHERE note_id = $1 AND owner_id = $2;

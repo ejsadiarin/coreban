@@ -267,3 +267,27 @@ RETURNING *;
 -- Who holds a note, across owners: only the vault worker asks, to leave
 -- alone a file naming another account's page.
 SELECT owner_id FROM notes WHERE id = $1;
+
+-- name: CreateConflictCopy :one
+-- A note's conflict copy (coreban#61): a note of the same owner holding
+-- the edit that didn't become its text, a page if the note is one. A
+-- copy's id may be chosen so making it twice makes it once (no rows).
+INSERT INTO notes (id, owner_id, body, attachment_count, page_made_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(body), 0,
+        CASE WHEN sqlc.arg(page)::boolean THEN now() END)
+ON CONFLICT (id) DO NOTHING
+RETURNING *;
+
+-- name: AddNoteConflict :exec
+INSERT INTO note_conflicts (copy_id, of_id, owner_id) VALUES ($1, $2, $3)
+ON CONFLICT (copy_id) DO NOTHING;
+
+-- name: ListNoteConflicts :many
+-- The owner's conflict copies still in the feed, newest first, with the
+-- first line of each.
+SELECT c.copy_id, c.of_id, c.made_at,
+       split_part(coalesce(n.body, ''), E'\n', 1)::text AS first_line
+FROM note_conflicts c
+JOIN notes n ON n.id = c.copy_id AND n.owner_id = c.owner_id
+WHERE c.owner_id = $1 AND n.archived_at IS NULL
+ORDER BY c.made_at DESC;

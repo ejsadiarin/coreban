@@ -12,6 +12,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addNoteConflict = `-- name: AddNoteConflict :exec
+INSERT INTO note_conflicts (copy_id, of_id, owner_id) VALUES ($1, $2, $3)
+ON CONFLICT (copy_id) DO NOTHING
+`
+
+type AddNoteConflictParams struct {
+	CopyID  uuid.UUID `json:"copy_id"`
+	OfID    uuid.UUID `json:"of_id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+func (q *Queries) AddNoteConflict(ctx context.Context, arg AddNoteConflictParams) error {
+	_, err := q.db.Exec(ctx, addNoteConflict, arg.CopyID, arg.OfID, arg.OwnerID)
+	return err
+}
+
 const archiveLinkedCard = `-- name: ArchiveLinkedCard :execrows
 UPDATE cards k
 SET archived_at = now(), updated_at = now()
@@ -31,6 +47,58 @@ func (q *Queries) ArchiveLinkedCard(ctx context.Context, arg ArchiveLinkedCardPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const createConflictCopy = `-- name: CreateConflictCopy :one
+INSERT INTO notes (id, owner_id, body, attachment_count, page_made_at)
+VALUES ($1, $2, $3, 0,
+        CASE WHEN $4::boolean THEN now() END)
+ON CONFLICT (id) DO NOTHING
+RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at, page_made_at
+`
+
+type CreateConflictCopyParams struct {
+	ID      uuid.UUID   `json:"id"`
+	OwnerID uuid.UUID   `json:"owner_id"`
+	Body    pgtype.Text `json:"body"`
+	Page    bool        `json:"page"`
+}
+
+// A note's conflict copy (coreban#61): a note of the same owner holding
+// the edit that didn't become its text, a page if the note is one. A
+// copy's id may be chosen so making it twice makes it once (no rows).
+func (q *Queries) CreateConflictCopy(ctx context.Context, arg CreateConflictCopyParams) (Note, error) {
+	row := q.db.QueryRow(ctx, createConflictCopy,
+		arg.ID,
+		arg.OwnerID,
+		arg.Body,
+		arg.Page,
+	)
+	var i Note
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Seq,
+		&i.Body,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LinkKind,
+		&i.ReminderID,
+		&i.CardID,
+		&i.Snapshot,
+		&i.ArchivedCard,
+		&i.RecordID,
+		&i.AttachmentCount,
+		&i.PostedAt,
+		&i.Origin,
+		&i.ReplyToID,
+		&i.IsReply,
+		&i.FieldEditedAt,
+		&i.PinnedAt,
+		&i.PageMadeAt,
+	)
+	return i, err
 }
 
 const createLinkedNote = `-- name: CreateLinkedNote :exec
@@ -529,6 +597,49 @@ func (q *Queries) ListNoteCards(ctx context.Context, arg ListNoteCardsParams) ([
 			&i.Status,
 			&i.Title,
 			&i.ArchivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNoteConflicts = `-- name: ListNoteConflicts :many
+SELECT c.copy_id, c.of_id, c.made_at,
+       split_part(coalesce(n.body, ''), E'\n', 1)::text AS first_line
+FROM note_conflicts c
+JOIN notes n ON n.id = c.copy_id AND n.owner_id = c.owner_id
+WHERE c.owner_id = $1 AND n.archived_at IS NULL
+ORDER BY c.made_at DESC
+`
+
+type ListNoteConflictsRow struct {
+	CopyID    uuid.UUID          `json:"copy_id"`
+	OfID      uuid.UUID          `json:"of_id"`
+	MadeAt    pgtype.Timestamptz `json:"made_at"`
+	FirstLine string             `json:"first_line"`
+}
+
+// The owner's conflict copies still in the feed, newest first, with the
+// first line of each.
+func (q *Queries) ListNoteConflicts(ctx context.Context, ownerID uuid.UUID) ([]ListNoteConflictsRow, error) {
+	rows, err := q.db.Query(ctx, listNoteConflicts, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNoteConflictsRow{}
+	for rows.Next() {
+		var i ListNoteConflictsRow
+		if err := rows.Scan(
+			&i.CopyID,
+			&i.OfID,
+			&i.MadeAt,
+			&i.FirstLine,
 		); err != nil {
 			return nil, err
 		}

@@ -138,6 +138,10 @@ _Avoid_: document, article, doc, post
 A folder of Markdown files on the homelab's disk where one admin's pages are kept both ways (ADR-0009): each live page as a file, its attachments beside it, and each file changed, added, moved or deleted there changing its page. Only one account holds the vault at a time, and the setting is kept on the server. The `coreban-vault-worker` keeps it; a deleted file archives its page rather than deleting it, and the vault's `archive/` folder holds archived pages, both ways.
 _Avoid_: export, backup, sync folder
 
+**Conflict copy**:
+A note holding an edit of another note's text that clashed with a second edit made from the same text, on the same lines, and didn't become the text (ADR-0010). Edits of different lines merge instead. A copy of a page is a page, titled as a conflict copy. The web shows a copy on the note it came from; archiving the copy is how it is dealt with. A Syncthing conflict file of a page in the page vault becomes one too.
+_Avoid_: duplicate, fork, version
+
 **Linked record**:
 The one reminder, card, expense, or income a note shows. The note keeps no content of its own: it shows the record as it is now, and editing the note edits the record.
 _Avoid_: reference, embed

@@ -176,6 +176,13 @@ type NoteCard struct {
 	ArchivedAt pgtype.Timestamptz `json:"archived_at"`
 }
 
+type NoteConflict struct {
+	CopyID  uuid.UUID          `json:"copy_id"`
+	OfID    uuid.UUID          `json:"of_id"`
+	OwnerID uuid.UUID          `json:"owner_id"`
+	MadeAt  pgtype.Timestamptz `json:"made_at"`
+}
+
 type NoteReminder struct {
 	OwnerID           uuid.UUID          `json:"owner_id"`
 	ID                uuid.UUID          `json:"id"`
@@ -264,4 +271,5 @@ type VaultPage struct {
 	Hash          string             `json:"hash"`
 	NoteUpdatedAt pgtype.Timestamptz `json:"note_updated_at"`
 	NamedFor      string             `json:"named_for"`
+	Base          pgtype.Text        `json:"base"`
 }
