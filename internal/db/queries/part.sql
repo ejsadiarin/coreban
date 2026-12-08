@@ -132,10 +132,10 @@ ON CONFLICT DO NOTHING;
 -- name: PartImportCard :execrows
 -- A card that was planned (or sent to the Backlog) carries a "week" edit
 -- time, so switching its board to weekly won't plan it again (ADR-0008).
-INSERT INTO cards (id, board_id, column_id, title, description, position, due_date, due_at, archived_at,
+INSERT INTO cards (id, board_id, column_id, title, description, position, due_date, due_at, due_start, archived_at,
                    week, weeks, slipped, field_edited_at, created_at, updated_at)
 VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(column_id), sqlc.arg(title), sqlc.arg(description),
-        sqlc.arg(position), sqlc.narg(due_date), sqlc.narg(due_at), sqlc.narg(archived_at),
+        sqlc.arg(position), sqlc.narg(due_date), sqlc.narg(due_at), sqlc.narg(due_start), sqlc.narg(archived_at),
         sqlc.narg(week), sqlc.arg(weeks)::date[], sqlc.arg(slipped)::date[], sqlc.arg(field_edited_at),
         COALESCE(sqlc.narg(created_at)::timestamptz, now()), COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
 ON CONFLICT DO NOTHING;

@@ -133,7 +133,7 @@ func (q *Queries) DeleteCard(ctx context.Context, arg DeleteCardParams) (int64, 
 }
 
 const getCard = `-- name: GetCard :one
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped, k.due_start
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -162,6 +162,7 @@ type GetCardRow struct {
 	Week        pgtype.Date        `json:"week"`
 	Weeks       []pgtype.Date      `json:"weeks"`
 	Slipped     []pgtype.Date      `json:"slipped"`
+	DueStart    pgtype.Date        `json:"due_start"`
 }
 
 func (q *Queries) GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error) {
@@ -183,12 +184,13 @@ func (q *Queries) GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, e
 		&i.Week,
 		&i.Weeks,
 		&i.Slipped,
+		&i.DueStart,
 	)
 	return i, err
 }
 
 const listArchivedCards = `-- name: ListArchivedCards :many
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped, k.due_start
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -212,6 +214,7 @@ type ListArchivedCardsRow struct {
 	Week        pgtype.Date        `json:"week"`
 	Weeks       []pgtype.Date      `json:"weeks"`
 	Slipped     []pgtype.Date      `json:"slipped"`
+	DueStart    pgtype.Date        `json:"due_start"`
 }
 
 // Most recently archived first.
@@ -240,6 +243,7 @@ func (q *Queries) ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]L
 			&i.Week,
 			&i.Weeks,
 			&i.Slipped,
+			&i.DueStart,
 		); err != nil {
 			return nil, err
 		}
@@ -252,7 +256,7 @@ func (q *Queries) ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]L
 }
 
 const listBoardCards = `-- name: ListBoardCards :many
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped, k.due_start
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -276,6 +280,7 @@ type ListBoardCardsRow struct {
 	Week        pgtype.Date        `json:"week"`
 	Weeks       []pgtype.Date      `json:"weeks"`
 	Slipped     []pgtype.Date      `json:"slipped"`
+	DueStart    pgtype.Date        `json:"due_start"`
 }
 
 // The board's cards in priority order; archived cards are left out.
@@ -304,6 +309,7 @@ func (q *Queries) ListBoardCards(ctx context.Context, boardID uuid.UUID) ([]List
 			&i.Week,
 			&i.Weeks,
 			&i.Slipped,
+			&i.DueStart,
 		); err != nil {
 			return nil, err
 		}
@@ -532,11 +538,12 @@ SET title = COALESCE($1, k.title),
     description = COALESCE($2, k.description),
     due_date = CASE WHEN $3::boolean THEN $4::date ELSE k.due_date END,
     due_at = CASE WHEN $3::boolean THEN $5::timestamptz ELSE k.due_at END,
-    field_edited_at = $6,
+    due_start = CASE WHEN $3::boolean THEN $6::date ELSE k.due_start END,
+    field_edited_at = $7,
     updated_at = now()
 FROM boards b
-WHERE k.id = $7 AND k.board_id = $8
-  AND b.id = k.board_id AND b.owner_id = $9
+WHERE k.id = $8 AND k.board_id = $9
+  AND b.id = k.board_id AND b.owner_id = $10
 `
 
 type UpdateCardParams struct {
@@ -545,13 +552,15 @@ type UpdateCardParams struct {
 	SetDue        bool               `json:"set_due"`
 	DueDate       pgtype.Date        `json:"due_date"`
 	DueAt         pgtype.Timestamptz `json:"due_at"`
+	DueStart      pgtype.Date        `json:"due_start"`
 	FieldEditedAt []byte             `json:"field_edited_at"`
 	ID            uuid.UUID          `json:"id"`
 	BoardID       uuid.UUID          `json:"board_id"`
 	OwnerID       uuid.UUID          `json:"owner_id"`
 }
 
-// set_due replaces the due (both fields; NULLs clear it), else it's kept.
+// set_due replaces the due (all three fields, its start too; NULLs clear
+// it), else it's kept.
 func (q *Queries) UpdateCard(ctx context.Context, arg UpdateCardParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateCard,
 		arg.Title,
@@ -559,6 +568,7 @@ func (q *Queries) UpdateCard(ctx context.Context, arg UpdateCardParams) (int64, 
 		arg.SetDue,
 		arg.DueDate,
 		arg.DueAt,
+		arg.DueStart,
 		arg.FieldEditedAt,
 		arg.ID,
 		arg.BoardID,

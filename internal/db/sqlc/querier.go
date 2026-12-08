@@ -476,7 +476,8 @@ type Querier interface {
 	// The caller has merged the edit by field_edited_at under LockBoardWeek.
 	UpdateBoardWeek(ctx context.Context, arg UpdateBoardWeekParams) error
 	UpdateCalendarFeed(ctx context.Context, arg UpdateCalendarFeedParams) (int64, error)
-	// set_due replaces the due (both fields; NULLs clear it), else it's kept.
+	// set_due replaces the due (all three fields, its start too; NULLs clear
+	// it), else it's kept.
 	UpdateCard(ctx context.Context, arg UpdateCardParams) (int64, error)
 	UpdateColumn(ctx context.Context, arg UpdateColumnParams) error
 	// The caller has merged the edit by field_edited_at under LockLabel.

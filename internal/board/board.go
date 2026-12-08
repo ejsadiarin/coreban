@@ -172,10 +172,13 @@ const (
 )
 
 // Due is a calendar date ("2026-11-14") or an instant, exactly one of
-// them, so it reads back as whichever the owner set.
+// them, so it reads back as whichever the owner set. Start, when set, is
+// an earlier day the card runs from (coreban#62): the card spans Start to
+// its due. It is part of the due, never without one.
 type Due struct {
-	Date string     `json:"date,omitempty"`
-	At   *time.Time `json:"at,omitempty"`
+	Date  string     `json:"date,omitempty"`
+	At    *time.Time `json:"at,omitempty"`
+	Start string     `json:"start,omitempty"`
 }
 
 // dateLayout is how a date-only due is written.
@@ -185,7 +188,7 @@ const dateLayout = "2006-01-02"
 func (c Card) inZone(loc *time.Location) Card {
 	if c.Due != nil && c.Due.At != nil {
 		at := c.Due.At.In(loc)
-		c.Due = &Due{At: &at}
+		c.Due = &Due{At: &at, Start: c.Due.Start}
 	}
 	return c
 }

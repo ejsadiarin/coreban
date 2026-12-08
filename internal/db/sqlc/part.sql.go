@@ -226,7 +226,7 @@ func (q *Queries) PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]Card
 }
 
 const partCards = `-- name: PartCards :many
-SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at, k.week, k.weeks, k.slipped FROM cards k JOIN boards b ON b.id = k.board_id
+SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at, k.week, k.weeks, k.slipped, k.due_start FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE b.owner_id = $1 ORDER BY k.board_id, k.column_id, k.position, k.id
 `
 
@@ -255,6 +255,7 @@ func (q *Queries) PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, err
 			&i.Week,
 			&i.Weeks,
 			&i.Slipped,
+			&i.DueStart,
 		); err != nil {
 			return nil, err
 		}
@@ -548,12 +549,12 @@ func (q *Queries) PartImportCalendarFeed(ctx context.Context, arg PartImportCale
 }
 
 const partImportCard = `-- name: PartImportCard :execrows
-INSERT INTO cards (id, board_id, column_id, title, description, position, due_date, due_at, archived_at,
+INSERT INTO cards (id, board_id, column_id, title, description, position, due_date, due_at, due_start, archived_at,
                    week, weeks, slipped, field_edited_at, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9,
-        $10, $11::date[], $12::date[], $13,
-        COALESCE($14::timestamptz, now()), COALESCE($15::timestamptz, now()))
+        $6, $7, $8, $9, $10,
+        $11, $12::date[], $13::date[], $14,
+        COALESCE($15::timestamptz, now()), COALESCE($16::timestamptz, now()))
 ON CONFLICT DO NOTHING
 `
 
@@ -566,6 +567,7 @@ type PartImportCardParams struct {
 	Position      float64            `json:"position"`
 	DueDate       pgtype.Date        `json:"due_date"`
 	DueAt         pgtype.Timestamptz `json:"due_at"`
+	DueStart      pgtype.Date        `json:"due_start"`
 	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
 	Week          pgtype.Date        `json:"week"`
 	Weeks         []pgtype.Date      `json:"weeks"`
@@ -587,6 +589,7 @@ func (q *Queries) PartImportCard(ctx context.Context, arg PartImportCardParams) 
 		arg.Position,
 		arg.DueDate,
 		arg.DueAt,
+		arg.DueStart,
 		arg.ArchivedAt,
 		arg.Week,
 		arg.Weeks,

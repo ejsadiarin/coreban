@@ -42,6 +42,9 @@ func cardFromRow(r dbgen.GetCardRow) Card {
 		at := r.DueAt.Time
 		c.Due = &Due{At: &at}
 	}
+	if c.Due != nil && r.DueStart.Valid {
+		c.Due.Start = r.DueStart.Time.Format(dateLayout)
+	}
 	if r.ArchivedAt.Valid {
 		at := r.ArchivedAt.Time
 		c.ArchivedAt = &at
@@ -251,6 +254,13 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 						return fmt.Errorf("due %q is not a date: %w", e.Due.Date, err)
 					}
 					p.DueDate = pgtype.Date{Time: d, Valid: true}
+				}
+				if e.Due.Start != "" {
+					d, err := time.Parse(dateLayout, e.Due.Start)
+					if err != nil {
+						return fmt.Errorf("due start %q is not a date: %w", e.Due.Start, err)
+					}
+					p.DueStart = pgtype.Date{Time: d, Valid: true}
 				}
 			}
 		}

@@ -20,7 +20,7 @@ WHERE board_id = $1 AND week = $2;
 -- name: ListWeekCards :many
 -- Every card a week of the board holds or that slipped out of it,
 -- archived ones too, in priority order (a Week review).
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped, k.due_start
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id

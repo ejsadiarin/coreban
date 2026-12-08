@@ -168,7 +168,8 @@ func (h *Handler) deleteCard(w http.ResponseWriter, r *http.Request) {
 
 // editCardRequest is a partial edit: absent fields are left unchanged.
 // Due is null to clear it, else {"date": "2026-11-14"} or {"at": …} (an
-// RFC 3339 instant, or a wall-clock time read in the owner's timezone).
+// RFC 3339 instant, or a wall-clock time read in the owner's timezone),
+// either with an optional "start": an earlier day the card runs from.
 type editCardRequest struct {
 	offlineWrite
 	Title       *string         `json:"title"`
@@ -180,8 +181,9 @@ type editCardRequest struct {
 }
 
 type dueRequest struct {
-	Date *string `json:"date"`
-	At   *string `json:"at"`
+	Date  *string `json:"date"`
+	At    *string `json:"at"`
+	Start *string `json:"start"`
 }
 
 // parseDue reads a requested due for an owner in loc; nil clears it. Its
@@ -194,18 +196,39 @@ func parseDue(raw json.RawMessage, loc *time.Location) (*Due, error) {
 	if err := json.Unmarshal(raw, &req); err != nil || (req.Date == nil) == (req.At == nil) {
 		return nil, errors.New("due must have a date or an at, not both")
 	}
+	var due Due
 	if req.Date != nil {
 		d := strings.TrimSpace(*req.Date)
 		if _, err := time.Parse(dateLayout, d); err != nil {
 			return nil, errors.New("due.date must be a date such as 2026-11-14")
 		}
-		return &Due{Date: d}, nil
+		due.Date = d
+	} else {
+		at, ok := moment.Parse(strings.TrimSpace(*req.At), loc)
+		if !ok {
+			return nil, errors.New("due.at must be a date and time such as 2026-11-14T17:00")
+		}
+		due.At = &at
 	}
-	at, ok := moment.Parse(strings.TrimSpace(*req.At), loc)
-	if !ok {
-		return nil, errors.New("due.at must be a date and time such as 2026-11-14T17:00")
+	if req.Start != nil {
+		start := strings.TrimSpace(*req.Start)
+		if _, err := time.Parse(dateLayout, start); err != nil {
+			return nil, errors.New("due.start must be a date such as 2026-11-12")
+		}
+		// The due's own day, its instant's in the owner's zone.
+		day := due.Date
+		if due.At != nil {
+			day = due.At.In(loc).Format(dateLayout)
+		}
+		if start > day {
+			return nil, errors.New("due.start must be on or before the due's day")
+		}
+		// Starting on the due's day is no span at all.
+		if start < day {
+			due.Start = start
+		}
 	}
-	return &Due{At: &at}, nil
+	return &due, nil
 }
 
 func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {

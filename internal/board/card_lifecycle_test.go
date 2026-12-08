@@ -89,6 +89,40 @@ func TestADueIsADateOrAMomentAndComesBackAsWhichItWas(t *testing.T) {
 	}
 }
 
+func TestADueCanStartEarlierAndGoesWithIt(t *testing.T) {
+	o, _ := newOwner(t)
+	o = o.inZone("Asia/Manila")
+	b := o.create("Trips")
+	k := o.createCard(b, b.Columns[0], "La Union")
+
+	got := o.patchCard(b, k, map[string]any{"due": map[string]string{"date": "2026-12-19", "start": "2026-12-17"}})
+	if got.Due["date"] != "2026-12-19" || got.Due["start"] != "2026-12-17" {
+		t.Errorf("due = %v, want 17 to 19 Dec", got.Due)
+	}
+	// A moment's day is its day in the owner's zone: 01:00 on the 19th
+	// there is still the 18th in UTC.
+	got = o.patchCard(b, k, map[string]any{"due": map[string]string{"at": "2026-12-19T01:00", "start": "2026-12-19"}})
+	if _, ok := got.Due["start"]; ok || got.Due["at"] != "2026-12-19T01:00:00+08:00" {
+		t.Errorf("due starting on its own day = %v, want no start", got.Due)
+	}
+	got = o.patchCard(b, k, map[string]any{"due": map[string]string{"at": "2026-12-19T01:00", "start": "2026-12-18"}})
+	if got.Due["start"] != "2026-12-18" {
+		t.Errorf("due = %v, want it to start on the 18th", got.Due)
+	}
+	// An edit that leaves due out keeps the start; a new due without one drops it.
+	got = o.patchCard(b, k, map[string]any{"title": "Elyu"})
+	if got.Due["start"] != "2026-12-18" {
+		t.Errorf("due after a title edit = %v, want the start kept", got.Due)
+	}
+	got = o.patchCard(b, k, map[string]any{"due": map[string]string{"date": "2026-12-20"}})
+	if _, ok := got.Due["start"]; ok {
+		t.Errorf("due set without a start = %v, want none", got.Due)
+	}
+	if got = o.patchCard(b, k, map[string]any{"due": nil}); got.Due != nil {
+		t.Errorf("cleared due = %v, want null", got.Due)
+	}
+}
+
 func TestABadDueIsRejectedWithAReason(t *testing.T) {
 	o, _ := newOwner(t)
 	b := o.create("Homelab")
@@ -101,6 +135,9 @@ func TestABadDueIsRejectedWithAReason(t *testing.T) {
 		{map[string]string{"date": "2026-11-14", "at": "2026-11-14T17:00"}, "due must have a date or an at, not both"},
 		{map[string]string{"date": "14/11/2026"}, "due.date must be a date such as 2026-11-14"},
 		{map[string]string{"at": "soon"}, "due.at must be a date and time such as 2026-11-14T17:00"},
+		{map[string]string{"date": "2026-11-14", "start": "12 Nov"}, "due.start must be a date such as 2026-11-12"},
+		{map[string]string{"date": "2026-11-14", "start": "2026-11-15"}, "due.start must be on or before the due's day"},
+		{map[string]string{"start": "2026-11-12"}, "due must have a date or an at, not both"},
 	} {
 		refusal(t, o.do(http.MethodPatch, cardPath(b, k), map[string]any{"due": c.due}), http.StatusBadRequest, c.want)
 	}

@@ -198,6 +198,10 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID, secrets bool) (*Par
 			d := dateOf(k.DueDate)
 			card.DueDate = &d
 		}
+		if k.DueStart.Valid {
+			d := dateOf(k.DueStart)
+			card.DueStart = &d
+		}
 		times, err := offline.ParseEditTimes(k.FieldEditedAt)
 		if err != nil {
 			return nil, fmt.Errorf("card %s: %w", k.ID, err)
@@ -754,6 +758,13 @@ func (in *importer) boards(ctx context.Context) error {
 					return fail("card", k.ID, "due_date is not a date")
 				}
 				p.DueDate = pgtype.Date{Time: d, Valid: true}
+			}
+			if k.DueStart != nil {
+				d, err := time.Parse(time.DateOnly, *k.DueStart)
+				if err != nil || (k.DueDate == nil && k.DueAt == nil) {
+					return fail("card", k.ID, "due_start is not a date, or has no due")
+				}
+				p.DueStart = pgtype.Date{Time: d, Valid: true}
 			}
 			if err := in.cardWeeks(&p, k); err != nil {
 				return err

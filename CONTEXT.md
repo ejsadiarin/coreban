@@ -65,7 +65,7 @@ A single piece of work on a board, sitting in exactly one column.
 _Avoid_: task, todo, item, ticket, issue
 
 **Due**:
-When a card is expected to be finished: a calendar date, or a date and time. Independent of any reminder on the card.
+When a card is expected to be finished: a calendar date, or a date and time, optionally with a **start**, an earlier day the card runs from, making it a span. A card has no due, a due, or a start and a due; never a start alone. Independent of any reminder on the card.
 _Avoid_: deadline, due date, end
 
 **Label**:

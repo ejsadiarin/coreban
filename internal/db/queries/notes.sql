@@ -151,7 +151,7 @@ WHERE owner_id = $1 AND id = ANY(@ids::uuid[]);
 
 -- name: ListNoteCardDetails :many
 -- What a card's note shows beyond where it is: its due and description.
-SELECT k.id, k.due_date, k.due_at, k.description
+SELECT k.id, k.due_date, k.due_at, k.due_start, k.description
 FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE b.owner_id = $1 AND k.id = ANY(@ids::uuid[]);
 

@@ -166,6 +166,8 @@ type CardLabel struct {
 type CardDue struct {
 	Date string     `json:"date,omitempty"`
 	At   *time.Time `json:"at,omitempty"`
+	// Start is an earlier day the card runs from (coreban#62).
+	Start string `json:"start,omitempty"`
 }
 
 // Page is one screen of the feed, oldest first. Older is the cursor for

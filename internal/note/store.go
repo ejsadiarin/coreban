@@ -881,6 +881,9 @@ func noteCardDetails(ctx context.Context, q *dbgen.Queries, owner uuid.UUID, ids
 		case r.DueDate.Valid:
 			d.due = &CardDue{Date: r.DueDate.Time.Format("2006-01-02")}
 		}
+		if d.due != nil && r.DueStart.Valid {
+			d.due.Start = r.DueStart.Time.Format("2006-01-02")
+		}
 		out[r.ID] = d
 	}
 	labels, err := q.ListNoteCardLabels(ctx, dbgen.ListNoteCardLabelsParams{OwnerID: owner, Ids: ids})

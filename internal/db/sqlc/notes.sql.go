@@ -466,7 +466,7 @@ func (q *Queries) LinkNote(ctx context.Context, arg LinkNoteParams) (int64, erro
 }
 
 const listNoteCardDetails = `-- name: ListNoteCardDetails :many
-SELECT k.id, k.due_date, k.due_at, k.description
+SELECT k.id, k.due_date, k.due_at, k.due_start, k.description
 FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE b.owner_id = $1 AND k.id = ANY($2::uuid[])
 `
@@ -480,6 +480,7 @@ type ListNoteCardDetailsRow struct {
 	ID          uuid.UUID          `json:"id"`
 	DueDate     pgtype.Date        `json:"due_date"`
 	DueAt       pgtype.Timestamptz `json:"due_at"`
+	DueStart    pgtype.Date        `json:"due_start"`
 	Description string             `json:"description"`
 }
 
@@ -497,6 +498,7 @@ func (q *Queries) ListNoteCardDetails(ctx context.Context, arg ListNoteCardDetai
 			&i.ID,
 			&i.DueDate,
 			&i.DueAt,
+			&i.DueStart,
 			&i.Description,
 		); err != nil {
 			return nil, err

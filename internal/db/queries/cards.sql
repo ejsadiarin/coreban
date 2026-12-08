@@ -21,7 +21,7 @@ VALUES ($1, $2, $3, $4,
 ON CONFLICT (id) DO NOTHING;
 
 -- name: GetCard :one
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped, k.due_start
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -29,7 +29,7 @@ WHERE k.id = $1 AND k.board_id = $2 AND b.owner_id = $3;
 
 -- name: ListBoardCards :many
 -- The board's cards in priority order; archived cards are left out.
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped, k.due_start
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -38,7 +38,7 @@ ORDER BY k.position, k.id;
 
 -- name: ListArchivedCards :many
 -- Most recently archived first.
-SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped
+SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped, k.due_start
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 JOIN boards b ON b.id = k.board_id
@@ -46,12 +46,14 @@ WHERE k.board_id = $1 AND k.archived_at IS NOT NULL
 ORDER BY k.archived_at DESC, k.id;
 
 -- name: UpdateCard :execrows
--- set_due replaces the due (both fields; NULLs clear it), else it's kept.
+-- set_due replaces the due (all three fields, its start too; NULLs clear
+-- it), else it's kept.
 UPDATE cards k
 SET title = COALESCE(sqlc.narg(title), k.title),
     description = COALESCE(sqlc.narg(description), k.description),
     due_date = CASE WHEN sqlc.arg(set_due)::boolean THEN sqlc.narg(due_date)::date ELSE k.due_date END,
     due_at = CASE WHEN sqlc.arg(set_due)::boolean THEN sqlc.narg(due_at)::timestamptz ELSE k.due_at END,
+    due_start = CASE WHEN sqlc.arg(set_due)::boolean THEN sqlc.narg(due_start)::date ELSE k.due_start END,
     field_edited_at = sqlc.arg(field_edited_at),
     updated_at = now()
 FROM boards b

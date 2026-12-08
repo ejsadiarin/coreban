@@ -134,20 +134,23 @@ func (p *Plan) UnmarshalJSON(raw []byte) error {
 // plan, Weeks every week it was planned into and Slipped those it slipped
 // out of (coreban ADR-0008).
 type Card struct {
-	ID          uuid.UUID   `json:"id"`
-	ColumnID    uuid.UUID   `json:"column_id"`
-	Title       string      `json:"title"`
-	Description string      `json:"description"`
-	Position    float64     `json:"position"`
-	DueDate     *string     `json:"due_date"`
-	DueAt       *time.Time  `json:"due_at"`
-	ArchivedAt  *time.Time  `json:"archived_at"`
-	Labels      []uuid.UUID `json:"labels"`
-	Week        Plan        `json:"week,omitzero"`
-	Weeks       []string    `json:"weeks"`
-	Slipped     []string    `json:"slipped"`
-	CreatedAt   *time.Time  `json:"created_at,omitempty"`
-	UpdatedAt   *time.Time  `json:"updated_at,omitempty"`
+	ID          uuid.UUID  `json:"id"`
+	ColumnID    uuid.UUID  `json:"column_id"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	Position    float64    `json:"position"`
+	DueDate     *string    `json:"due_date"`
+	DueAt       *time.Time `json:"due_at"`
+	// DueStart is the day the card runs from to its due (coreban#62);
+	// left out when it has none.
+	DueStart   *string     `json:"due_start,omitempty"`
+	ArchivedAt *time.Time  `json:"archived_at"`
+	Labels     []uuid.UUID `json:"labels"`
+	Week       Plan        `json:"week,omitzero"`
+	Weeks      []string    `json:"weeks"`
+	Slipped    []string    `json:"slipped"`
+	CreatedAt  *time.Time  `json:"created_at,omitempty"`
+	UpdatedAt  *time.Time  `json:"updated_at,omitempty"`
 }
 
 // Reminder carries its schedule and how far it has got: NextAt and
