@@ -1247,7 +1247,8 @@ func (in *importer) stream(ctx context.Context) error {
 	}
 }
 
-// check refuses a file the Feed wouldn't take as an upload.
+// check refuses a file Core wouldn't keep: one the Feed wouldn't take as
+// an upload, or the page vault wouldn't (attachment.Request.CheckKept).
 func (w want) check() error {
 	if w.poster {
 		if w.size <= 0 || w.size > attachment.MaxPosterBytes {
@@ -1256,7 +1257,7 @@ func (w want) check() error {
 		return nil
 	}
 	req := attachment.Request{Kind: w.att.Kind, ContentType: w.att.ContentType, Size: w.size, Width: w.att.Width, Height: w.att.Height, Name: w.att.Name}
-	if refused := req.Check(); refused != nil {
+	if refused := req.CheckKept(); refused != nil {
 		return fail("attachment", w.att.ID, refused.Reason)
 	}
 	return nil

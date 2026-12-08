@@ -86,3 +86,17 @@ WHERE key = sqlc.arg(key);
 -- name: NextDeletion :one
 -- When the next queued file is due, if any is queued.
 SELECT MIN(next_attempt_at)::timestamptz FROM attachment_deletions;
+
+-- name: AddToNote :execrows
+-- Gives an admin's page more uploads after it was posted (coreban#60),
+-- after the ones it holds (from), in the order the ids were given.
+UPDATE attachments a
+SET note_id = sqlc.arg(note_id), position = (sqlc.arg(from_position)::int + o.ord - 1)::smallint
+FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY AS o(id, ord)
+WHERE a.id = o.id AND a.owner_id = sqlc.arg(owner_id) AND a.note_id IS NULL;
+
+-- name: CountNoteAttachments :exec
+-- Counts a page's attachments again once AddToNote gave it more.
+UPDATE notes n
+SET attachment_count = (SELECT count(*) FROM attachments a WHERE a.note_id = n.id)::smallint, updated_at = now()
+WHERE n.id = $1 AND n.owner_id = $2;

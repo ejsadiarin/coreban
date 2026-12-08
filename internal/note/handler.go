@@ -46,6 +46,7 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Delete("/records/{kind}/{recordID}", h.removeRecord)
 	r.Get("/{id}", h.get)
 	r.Patch("/{id}", h.edit)
+	r.Post("/{id}/attachments", h.addAttachments)
 	r.Delete("/{id}", h.remove)
 }
 
@@ -519,6 +520,46 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// addAttachments gives one of an admin's pages more uploads, as many as
+// it needs (coreban#60). Everyone else's notes keep what they were posted
+// with.
+func (h *Handler) addAttachments(w http.ResponseWriter, r *http.Request) {
+	owner, ok := helper.GetUserID(w, r)
+	if !ok {
+		return
+	}
+	if !auth.HasScope(r.Context(), "admin") {
+		helper.RespondErrorJSON(w, http.StatusForbidden, "only an admin's page takes attachments after it is posted")
+		return
+	}
+	id, ok := noteID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Attachments []uuid.UUID `json:"attachments"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if len(req.Attachments) == 0 {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "attachments must name at least one upload")
+		return
+	}
+	seen := map[uuid.UUID]bool{}
+	for _, a := range req.Attachments {
+		if seen[a] {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "attachments must be distinct")
+			return
+		}
+		seen[a] = true
+	}
+	n, err := h.Store.AddAttachments(r.Context(), owner, id, req.Attachments)
+	if !respondStoreError(w, err, "failed to add attachments") {
+		helper.RespondJSON(w, http.StatusOK, n)
+	}
+}
+
 // get answers one note as the Feed shows it, archived or not: what the web
 // reads to open a note's page.
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -592,6 +633,8 @@ func respondStoreError(w http.ResponseWriter, err error, msg string) bool {
 		helper.RespondErrorJSON(w, http.StatusConflict, "an attachment hasn't finished uploading; try again once it has")
 	case errors.Is(err, attachment.ErrNoBucket):
 		helper.RespondErrorJSON(w, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, ErrNotAPage):
+		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrPostedFromFeed):
 		helper.RespondErrorJSON(w, http.StatusConflict, "the note was posted from the Feed; it keeps the record's snapshot")
 	case errors.Is(err, ErrTakesNoSnapshot):

@@ -121,6 +121,49 @@ func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, e
 	return i, err
 }
 
+const createPageNote = `-- name: CreatePageNote :one
+INSERT INTO notes (id, owner_id, body, attachment_count, page_made_at)
+VALUES ($1, $2, $3, 0, now())
+RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at, page_made_at
+`
+
+type CreatePageNoteParams struct {
+	ID      uuid.UUID   `json:"id"`
+	OwnerID uuid.UUID   `json:"owner_id"`
+	Body    pgtype.Text `json:"body"`
+}
+
+// A page made from a new file in the page vault (coreban#60): a plain
+// note that is a page from the start, so it may hold a page's length.
+func (q *Queries) CreatePageNote(ctx context.Context, arg CreatePageNoteParams) (Note, error) {
+	row := q.db.QueryRow(ctx, createPageNote, arg.ID, arg.OwnerID, arg.Body)
+	var i Note
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Seq,
+		&i.Body,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LinkKind,
+		&i.ReminderID,
+		&i.CardID,
+		&i.Snapshot,
+		&i.ArchivedCard,
+		&i.RecordID,
+		&i.AttachmentCount,
+		&i.PostedAt,
+		&i.Origin,
+		&i.ReplyToID,
+		&i.IsReply,
+		&i.FieldEditedAt,
+		&i.PinnedAt,
+		&i.PageMadeAt,
+	)
+	return i, err
+}
+
 const createRecordNote = `-- name: CreateRecordNote :one
 INSERT INTO notes (id, owner_id, link_kind, record_id, posted_at)
 VALUES ($1, $2, $3, $4,
@@ -807,6 +850,19 @@ func (q *Queries) MoveTimedRecordNotes(ctx context.Context, arg MoveTimedRecordN
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const noteOwner = `-- name: NoteOwner :one
+SELECT owner_id FROM notes WHERE id = $1
+`
+
+// Who holds a note, across owners: only the vault worker asks, to leave
+// alone a file naming another account's page.
+func (q *Queries) NoteOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, noteOwner, id)
+	var owner_id uuid.UUID
+	err := row.Scan(&owner_id)
+	return owner_id, err
 }
 
 const saveRecordSnapshot = `-- name: SaveRecordSnapshot :exec

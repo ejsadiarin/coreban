@@ -12,6 +12,35 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addToNote = `-- name: AddToNote :execrows
+UPDATE attachments a
+SET note_id = $1, position = ($2::int + o.ord - 1)::smallint
+FROM unnest($4::uuid[]) WITH ORDINALITY AS o(id, ord)
+WHERE a.id = o.id AND a.owner_id = $3 AND a.note_id IS NULL
+`
+
+type AddToNoteParams struct {
+	NoteID       pgtype.UUID `json:"note_id"`
+	FromPosition int32       `json:"from_position"`
+	OwnerID      uuid.UUID   `json:"owner_id"`
+	Ids          []uuid.UUID `json:"ids"`
+}
+
+// Gives an admin's page more uploads after it was posted (coreban#60),
+// after the ones it holds (from), in the order the ids were given.
+func (q *Queries) AddToNote(ctx context.Context, arg AddToNoteParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addToNote,
+		arg.NoteID,
+		arg.FromPosition,
+		arg.OwnerID,
+		arg.Ids,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const attachToNote = `-- name: AttachToNote :execrows
 UPDATE attachments a
 SET note_id = $1, position = (o.ord - 1)::smallint
@@ -108,6 +137,23 @@ func (q *Queries) ClaimDeletions(ctx context.Context, arg ClaimDeletionsParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const countNoteAttachments = `-- name: CountNoteAttachments :exec
+UPDATE notes n
+SET attachment_count = (SELECT count(*) FROM attachments a WHERE a.note_id = n.id)::smallint, updated_at = now()
+WHERE n.id = $1 AND n.owner_id = $2
+`
+
+type CountNoteAttachmentsParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+// Counts a page's attachments again once AddToNote gave it more.
+func (q *Queries) CountNoteAttachments(ctx context.Context, arg CountNoteAttachmentsParams) error {
+	_, err := q.db.Exec(ctx, countNoteAttachments, arg.ID, arg.OwnerID)
+	return err
 }
 
 const deletionFailed = `-- name: DeletionFailed :exec

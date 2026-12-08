@@ -239,3 +239,29 @@ type VapidKey struct {
 	PrivateKey string             `json:"private_key"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
+
+type Vault struct {
+	Singleton    bool               `json:"singleton"`
+	OwnerID      pgtype.UUID        `json:"owner_id"`
+	BoundAt      pgtype.Timestamptz `json:"bound_at"`
+	WorkerSeenAt pgtype.Timestamptz `json:"worker_seen_at"`
+	LastError    pgtype.Text        `json:"last_error"`
+	LastErrorAt  pgtype.Timestamptz `json:"last_error_at"`
+}
+
+type VaultAttachment struct {
+	AttachmentID uuid.UUID `json:"attachment_id"`
+	OwnerID      uuid.UUID `json:"owner_id"`
+	NoteID       uuid.UUID `json:"note_id"`
+	Path         string    `json:"path"`
+	Hash         string    `json:"hash"`
+}
+
+type VaultPage struct {
+	NoteID        uuid.UUID          `json:"note_id"`
+	OwnerID       uuid.UUID          `json:"owner_id"`
+	Path          string             `json:"path"`
+	Hash          string             `json:"hash"`
+	NoteUpdatedAt pgtype.Timestamptz `json:"note_updated_at"`
+	NamedFor      string             `json:"named_for"`
+}

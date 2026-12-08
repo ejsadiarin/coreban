@@ -1,5 +1,7 @@
 // Command coreban-api serves coreban's API behind the gateway. Run with the
-// argument `migrate` to apply pending migrations to MIGRATION_URL and exit.
+// argument `migrate` to apply pending migrations to MIGRATION_URL and exit,
+// or `vault` to run the coreban-vault-worker, which keeps an admin's pages
+// as Markdown files in VAULT_DIR (coreban#60).
 package main
 
 import (
@@ -25,6 +27,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/push"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 	"github.com/ejsadiarin/coreban/internal/server"
+	"github.com/ejsadiarin/coreban/internal/vault"
 )
 
 func main() {
@@ -32,8 +35,13 @@ func main() {
 	cfg := config.Load()
 
 	run := serve
-	if len(os.Args) > 1 && os.Args[1] == "migrate" {
-		run = migrate
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "migrate":
+			run = migrate
+		case "vault":
+			run = keepVault
+		}
 	}
 	if err := run(ctx, cfg); err != nil {
 		slog.Error("coreban-api: exiting", "error", err)
@@ -101,6 +109,35 @@ func serve(ctx context.Context, cfg *config.Config) error {
 	}
 	slog.Info("coreban-api listening", "port", cfg.Port)
 	return srv.ListenAndServe()
+}
+
+// keepVault runs the coreban-vault-worker: one replica, on the machine
+// whose disk holds VAULT_DIR, as the user who owns that folder.
+func keepVault(ctx context.Context, cfg *config.Config) error {
+	if cfg.DatabaseURL == "" {
+		return fmt.Errorf("DATABASE_URL is required")
+	}
+	pool, err := openPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	// The worker serves nothing: its stores come from the API's wiring,
+	// behind a door that lets nobody in.
+	api := server.New(pool, func(http.Handler) http.Handler { return http.NotFoundHandler() })
+	w := &vault.Worker{Pool: pool, Notes: api.Notes.Store, Attachments: api.Attachments.Store, Dir: cfg.VaultDir}
+	if cfg.Bucket.Endpoint == "" {
+		slog.Warn("coreban-vault-worker: S3_ENDPOINT is not set; attachments stay out of the vault")
+	} else {
+		bucket, err := attachment.NewBucket(cfg.Bucket)
+		if err != nil {
+			return err
+		}
+		api.UseAttachments(bucket, cfg.AttachmentQuota)
+		w.Bucket = bucket
+	}
+	slog.Info("coreban-vault-worker starting", "dir", cfg.VaultDir)
+	return w.Run(ctx)
 }
 
 func openPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {

@@ -185,14 +185,14 @@
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/id" },
-        "position": { "type": "integer", "minimum": 0, "maximum": 9 },
+        "position": { "description": "Its place in the note's album: at most 9, except on an admin's page, which may take more.", "type": "integer", "minimum": 0 },
         "kind": { "enum": ["image", "video", "file"] },
         "content_type": { "type": "string" },
         "size_bytes": { "type": "integer", "minimum": 1 },
         "width": { "type": ["integer", "null"], "minimum": 1 },
         "height": { "type": ["integer", "null"], "minimum": 1 },
         "poster_bytes": { "type": ["integer", "null"], "minimum": 1 },
-        "name": { "description": "What a file was picked as; only a file has one.", "type": ["string", "null"], "maxLength": 255 },
+        "name": { "description": "What a file was picked as; every file has one, and an image or video from the page vault keeps the name it had there.", "type": ["string", "null"], "maxLength": 255 },
         "created_at": { "$ref": "#/$defs/optionalTime" }
       }
     },

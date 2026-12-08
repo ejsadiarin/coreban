@@ -44,6 +44,10 @@ type Config struct {
 	// AttachmentQuota is how many bytes one owner may store
 	// (ATTACHMENT_QUOTA, e.g. 5GB); 0 means it could not be read.
 	AttachmentQuota int64
+
+	// VaultDir is the page vault's folder (VAULT_DIR, default /vault):
+	// only `coreban-api vault`, the coreban-vault-worker, uses it.
+	VaultDir string
 }
 
 // Load reads the environment, applying defaults for local development.
@@ -67,6 +71,7 @@ func Load() *Config {
 			Region:         getEnv("S3_REGION", "auto"),
 		},
 		AttachmentQuota: byteSize(getEnv("ATTACHMENT_QUOTA", "5GB")),
+		VaultDir:        getEnv("VAULT_DIR", "/vault"),
 	}
 }
 

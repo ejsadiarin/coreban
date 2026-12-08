@@ -252,3 +252,15 @@ WHERE owner_id = sqlc.arg(owner_id)
   AND posted_at >= sqlc.arg(from_at)::timestamptz
   AND posted_at < sqlc.arg(before_at)::timestamptz
 ORDER BY day;
+
+-- name: CreatePageNote :one
+-- A page made from a new file in the page vault (coreban#60): a plain
+-- note that is a page from the start, so it may hold a page's length.
+INSERT INTO notes (id, owner_id, body, attachment_count, page_made_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(body), 0, now())
+RETURNING *;
+
+-- name: NoteOwner :one
+-- Who holds a note, across owners: only the vault worker asks, to leave
+-- alone a file naming another account's page.
+SELECT owner_id FROM notes WHERE id = $1;

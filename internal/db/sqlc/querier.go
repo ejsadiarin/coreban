@@ -14,6 +14,9 @@ import (
 type Querier interface {
 	// Only the board's own labels; any other id is left out.
 	AddTemplateLabels(ctx context.Context, arg AddTemplateLabelsParams) error
+	// Gives an admin's page more uploads after it was posted (coreban#60),
+	// after the ones it holds (from), in the order the ids were given.
+	AddToNote(ctx context.Context, arg AddToNoteParams) (int64, error)
 	// Claiming an occurrence uses up a late send.
 	AdvanceReminder(ctx context.Context, arg AdvanceReminderParams) error
 	ApplyLabel(ctx context.Context, arg ApplyLabelParams) error
@@ -56,6 +59,8 @@ type Querier interface {
 	// skipped, not sent. done_column_id: the card's board's first Done column,
 	// which a notification's Done action moves the card to (coreban#57).
 	ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (ClaimOccurrenceRow, error)
+	// Makes owner the account that mirrors, unless another one does.
+	ClaimVault(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	ClearCalendarEvents(ctx context.Context, feedID uuid.UUID) error
 	// Takes the default off the owner's other boards, before SetBoardDefault
 	// makes id the default (one statement could trip the one-default index).
@@ -66,9 +71,12 @@ type Querier interface {
 	CountCalendarFeeds(ctx context.Context, ownerID uuid.UUID) (int32, error)
 	// Every card counts, archived or not.
 	CountColumnCards(ctx context.Context, columnID uuid.UUID) (int64, error)
+	// Counts a page's attachments again once AddToNote gave it more.
+	CountNoteAttachments(ctx context.Context, arg CountNoteAttachmentsParams) error
 	CountOwnerReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	CountPushSubscriptions(ctx context.Context, ownerID uuid.UUID) (int32, error)
 	CountStatusColumns(ctx context.Context, arg CountStatusColumnsParams) (int64, error)
+	CountVaultPages(ctx context.Context, ownerID uuid.UUID) (int32, error)
 	// Every board statement is scoped by owner_id, so an owner can never read
 	// or change another owner's board. Column statements take a board_id the
 	// caller has already resolved through an owner-scoped board query.
@@ -94,6 +102,9 @@ type Querier interface {
 	// was written, capped at now; NULL is now. An id already taken inserts
 	// nothing (no rows): the caller reads it back scoped to the owner.
 	CreateNote(ctx context.Context, arg CreateNoteParams) (Note, error)
+	// A page made from a new file in the page vault (coreban#60): a plain
+	// note that is a page from the start, so it may hold a page's length.
+	CreatePageNote(ctx context.Context, arg CreatePageNoteParams) (Note, error)
 	// A note for an expense or income just captured from the Feed in
 	// corefinance, at the end of the feed. record_id is not checked: coreban
 	// can't call corefinance.
@@ -123,6 +134,8 @@ type Querier interface {
 	DeleteRecordNote(ctx context.Context, arg DeleteRecordNoteParams) (string, error)
 	DeleteReminder(ctx context.Context, arg DeleteReminderParams) (int64, error)
 	DeleteTemplate(ctx context.Context, arg DeleteTemplateParams) (int64, error)
+	DeleteVaultAttachment(ctx context.Context, arg DeleteVaultAttachmentParams) error
+	DeleteVaultPage(ctx context.Context, arg DeleteVaultPageParams) error
 	DeletionFailed(ctx context.Context, arg DeletionFailedParams) error
 	DeletionsDone(ctx context.Context, keys []string) error
 	EarliestCalendarSync(ctx context.Context) (pgtype.Timestamptz, error)
@@ -133,6 +146,9 @@ type Querier interface {
 	EnsureOwnerSettings(ctx context.Context, arg EnsureOwnerSettingsParams) error
 	// The board's first column, where a card goes whose column is gone.
 	FirstColumn(ctx context.Context, boardID uuid.UUID) (uuid.UUID, error)
+	// A new holder starts from what is on disk: the files the previous one
+	// left are no longer kept for them.
+	ForgetOtherVaultOwners(ctx context.Context, ownerID uuid.UUID) error
 	GetAttachment(ctx context.Context, arg GetAttachmentParams) (Attachment, error)
 	GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow, error)
 	// A board's weeks (ADR-0008). Statements take a board_id the caller has
@@ -162,6 +178,10 @@ type Querier interface {
 	GetReminder(ctx context.Context, arg GetReminderParams) (GetReminderRow, error)
 	GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTemplateRow, error)
 	GetVAPIDKeys(ctx context.Context) (GetVAPIDKeysRow, error)
+	// The page vault (coreban#60): one admin's pages kept as Markdown files by
+	// the coreban-vault-worker. The vault row is shared by everyone, holding
+	// who mirrors; the rest is scoped by owner_id.
+	GetVault(ctx context.Context) (Vault, error)
 	InsertCalendarEvents(ctx context.Context, arg []InsertCalendarEventsParams) (int64, error)
 	// Two coreban processes making keys at once keep the first.
 	InsertVAPIDKeys(ctx context.Context, arg InsertVAPIDKeysParams) error
@@ -227,6 +247,10 @@ type Querier interface {
 	ListTemplates(ctx context.Context, boardID uuid.UUID) ([]ListTemplatesRow, error)
 	// The owner's uploads among ids that no note has taken yet.
 	ListUploads(ctx context.Context, arg ListUploadsParams) ([]Attachment, error)
+	ListVaultAttachments(ctx context.Context, ownerID uuid.UUID) ([]VaultAttachment, error)
+	// The owner's live pages: what the vault holds a file for.
+	ListVaultPageNotes(ctx context.Context, ownerID uuid.UUID) ([]ListVaultPageNotesRow, error)
+	ListVaultPages(ctx context.Context, ownerID uuid.UUID) ([]VaultPage, error)
 	// Every card a week of the board holds or that slipped out of it,
 	// archived ones too, in priority order (a Week review).
 	ListWeekCards(ctx context.Context, arg ListWeekCardsParams) ([]ListWeekCardsRow, error)
@@ -271,6 +295,7 @@ type Querier interface {
 	LockReplyTarget(ctx context.Context, arg LockReplyTargetParams) (interface{}, error)
 	// The template as an edit merges into it, held for the transaction.
 	LockTemplate(ctx context.Context, arg LockTemplateParams) (LockTemplateRow, error)
+	MarkVaultSeen(ctx context.Context) error
 	// Records times (an "archived" edit time, and "archived_since" when it was
 	// archived) on a card its note archived or restored, unless the card's
 	// own archived edit is newer.
@@ -282,6 +307,9 @@ type Querier interface {
 	NextColumnPosition(ctx context.Context, boardID uuid.UUID) (float64, error)
 	// When the next queued file is due, if any is queued.
 	NextDeletion(ctx context.Context) (pgtype.Timestamptz, error)
+	// Who holds a note, across owners: only the vault worker asks, to leave
+	// alone a file naming another account's page.
+	NoteOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	// One of the owner's posted attachments, for its file in a full export.
 	PartAttachment(ctx context.Context, arg PartAttachmentParams) (Attachment, error)
 	// Only attachments posted on a note: an upload still in flight isn't data.
@@ -365,6 +393,9 @@ type Querier interface {
 	// Records a zone a token carried for an owner who has settings; a row
 	// already in that zone is left untouched.
 	RecordOwnerTimezone(ctx context.Context, arg RecordOwnerTimezoneParams) (int64, error)
+	// The worker's last problem, for Settings to show; NULL clears it.
+	RecordVaultError(ctx context.Context, arg RecordVaultErrorParams) error
+	ReleaseVault(ctx context.Context, ownerID pgtype.UUID) (int64, error)
 	RemoveLabel(ctx context.Context, arg RemoveLabelParams) error
 	// The caller has merged the edit by field_edited_at under LockBoardEdits.
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (RenameBoardRow, error)
@@ -391,6 +422,8 @@ type Querier interface {
 	// Keeps what the web last showed of a cross-service record it found gone.
 	// The first snapshot wins.
 	SaveRecordSnapshot(ctx context.Context, arg SaveRecordSnapshotParams) error
+	SaveVaultAttachment(ctx context.Context, arg SaveVaultAttachmentParams) error
+	SaveVaultPage(ctx context.Context, arg SaveVaultPageParams) error
 	// One page of the notes matching a search, going back in time like
 	// ListNotes (same cursor, scope, with_archived, only_pinned and only_pages). A note matches when
 	// every one of words is in what it shows here, whatever its case, or when

@@ -134,12 +134,16 @@ _Avoid_: starred, favourite, bookmarked, saved
 A note the owner made into a page, to read and edit on its own screen; by default a note is not one. It stays in its place in the Feed, which shows its first line as a title with a way to open it. Only a note with text of its own can be a page: not one showing a linked record, nor a photo or video with no caption. A page holds up to 100,000 characters, where a note holds 4,000, so a page too long for a note stays a page. The web lists every page on a page of its own. Making a note a page applies by edit time like any note edit.
 _Avoid_: document, article, doc, post
 
+**Page vault**:
+A folder of Markdown files on the homelab's disk where one admin's pages are kept both ways (ADR-0009): each live page as a file, its attachments beside it, and each file changed, added, moved or deleted there changing its page. Only one account holds the vault at a time, and the setting is kept on the server. The `coreban-vault-worker` keeps it; a deleted file archives its page rather than deleting it.
+_Avoid_: export, backup, sync folder
+
 **Linked record**:
 The one reminder, card, expense, or income a note shows. The note keeps no content of its own: it shows the record as it is now, and editing the note edits the record.
 _Avoid_: reference, embed
 
 **Attachment**:
-An image, video or file (a PDF, Word, Excel or similar document) posted with a plain note and kept with it; a file keeps the name it was picked as: up to ten per note, fixed once posted, and gone only when the note is permanently deleted. Unlike a linked record, the note owns it.
+An image, video or file (a PDF, Word, Excel or similar document) posted with a plain note and kept with it; a file keeps the name it was picked as: up to ten per note, fixed once posted, and gone only when the note is permanently deleted. An admin's page is the exception: it takes more after it is posted, as many as it needs, such as an image saved in the page vault, which keeps the name it had there (ADR-0009). Unlike a linked record, the note owns it.
 _Avoid_: media, file, upload, linked record
 
 **Budget record**:

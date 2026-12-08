@@ -32,6 +32,10 @@ var contentTypes = map[string][]string{
 	KindFile:  fileTypes,
 }
 
+// vaultImages are the images a page in the page vault may embed beyond
+// those the web uploads: as they were saved there (coreban#60).
+var vaultImages = []string{"image/png", "image/jpeg"}
+
 // fileTypes are the files a note takes beyond images and videos. Nothing
 // a browser would run (HTML, SVG, scripts) is among them.
 var fileTypes = []string{
@@ -59,7 +63,9 @@ const (
 	MaxFileBytes   = 25 << 20
 	MaxNameLength  = 255
 	MaxPosterBytes = 1 << 20
-	MaxPerNote     = 10
+	// MaxPerNote holds for every note posted; an admin's page may take
+	// more afterwards, as many as it needs (coreban#60).
+	MaxPerNote = 10
 )
 
 // ErrNoBucket is returned when attachments are used on a server with no
@@ -100,9 +106,27 @@ func (r *Refusal) Error() string { return r.Reason }
 
 // Check refuses a request for a file the Feed doesn't take.
 func (r Request) Check() *Refusal {
-	allowed, ok := contentTypes[r.Kind]
+	if r.Kind != KindFile && r.Name != nil {
+		return &Refusal{Reason: "only a file has a name"}
+	}
+	return r.check(contentTypes[r.Kind])
+}
+
+// CheckKept is Check for a file Core keeps without the web uploading it:
+// one from the page vault, or one an import brings back (coreban#60). An
+// image may be a PNG or JPEG too, as saved in the vault, and an image or
+// video may keep the name it had there.
+func (r Request) CheckKept() *Refusal {
+	allowed := contentTypes[r.Kind]
+	if r.Kind == KindImage {
+		allowed = append(slices.Clone(allowed), vaultImages...)
+	}
+	return r.check(allowed)
+}
+
+func (r Request) check(allowed []string) *Refusal {
 	switch {
-	case !ok:
+	case allowed == nil:
 		return &Refusal{Reason: `kind must be "image", "video" or "file"`}
 	case !slices.Contains(allowed, r.ContentType):
 		return &Refusal{Reason: fmt.Sprintf("a %s must be one of %s", r.Kind, strings.Join(allowed, ", "))}
@@ -120,8 +144,6 @@ func (r Request) Check() *Refusal {
 		return &Refusal{Reason: "only an image or video has a width and height"}
 	case r.Kind == KindFile && r.Name == nil:
 		return &Refusal{Reason: "a file must have a name"}
-	case r.Kind != KindFile && r.Name != nil:
-		return &Refusal{Reason: "only a file has a name"}
 	}
 	if r.Name != nil {
 		if reason := checkName(*r.Name); reason != "" {
@@ -206,7 +228,7 @@ type View struct {
 }
 
 var extensions = map[string]string{
-	"image/webp": "webp", "image/gif": "gif",
+	"image/webp": "webp", "image/gif": "gif", "image/png": "png", "image/jpeg": "jpg",
 	"video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
 }
 
