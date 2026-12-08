@@ -138,6 +138,7 @@ type Querier interface {
 	// A board's weeks (ADR-0008). Statements take a board_id the caller has
 	// already resolved through an owner-scoped board query.
 	GetBoardWeek(ctx context.Context, arg GetBoardWeekParams) (GetBoardWeekRow, error)
+	GetCalendarAddress(ctx context.Context, arg GetCalendarAddressParams) (string, error)
 	GetCalendarFeed(ctx context.Context, arg GetCalendarFeedParams) (GetCalendarFeedRow, error)
 	GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error)
 	GetColumn(ctx context.Context, arg GetColumnParams) (GetColumnRow, error)
@@ -292,16 +293,22 @@ type Querier interface {
 	// another account's: a row the owner already has is skipped (ON CONFLICT
 	// DO NOTHING).
 	PartBoards(ctx context.Context, ownerID uuid.UUID) ([]Board, error)
+	// Calendar feeds go in an encrypted export only, with their secret
+	// addresses (coreban#59, coregateway ADR-0008).
+	PartCalendarFeeds(ctx context.Context, ownerID uuid.UUID) ([]PartCalendarFeedsRow, error)
 	PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]CardLabel, error)
 	PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, error)
 	PartColumnExists(ctx context.Context, id uuid.UUID) (bool, error)
 	PartColumns(ctx context.Context, ownerID uuid.UUID) ([]Column, error)
+	PartCountCalendarFeeds(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	PartCountReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	// Ids in the file that belong to someone other than the importing owner.
 	PartForeignIDs(ctx context.Context, arg PartForeignIDsParams) ([]PartForeignIDsRow, error)
 	PartImportAttachment(ctx context.Context, arg PartImportAttachmentParams) (int64, error)
 	PartImportBoard(ctx context.Context, arg PartImportBoardParams) (int64, error)
 	PartImportBoardWeek(ctx context.Context, arg PartImportBoardWeekParams) (int64, error)
+	// A feed is due for a fetch at once (next_sync_at's default).
+	PartImportCalendarFeed(ctx context.Context, arg PartImportCalendarFeedParams) (int64, error)
 	// A card that was planned (or sent to the Backlog) carries a "week" edit
 	// time, so switching its board to weekly won't plan it again (ADR-0008).
 	PartImportCard(ctx context.Context, arg PartImportCardParams) (int64, error)

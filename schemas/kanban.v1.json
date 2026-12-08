@@ -18,7 +18,12 @@
       "properties": {
         "boards": { "type": "array", "items": { "$ref": "#/$defs/board" } },
         "reminders": { "type": "array", "items": { "$ref": "#/$defs/reminder" } },
-        "notes": { "type": "array", "items": { "$ref": "#/$defs/note" } }
+        "notes": { "type": "array", "items": { "$ref": "#/$defs/note" } },
+        "calendars": {
+          "description": "The owner's calendar feeds with their secret iCal addresses (coreban#59). Only in an export the gateway encrypts; left out of any other.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/calendar" }
+        }
       }
     }
   },
@@ -144,6 +149,20 @@
         "next_at": { "$ref": "#/$defs/optionalTime" },
         "last_sent_at": { "$ref": "#/$defs/optionalTime" },
         "last_sent_late": { "type": "boolean" },
+        "created_at": { "$ref": "#/$defs/optionalTime" }
+      }
+    },
+    "calendar": {
+      "description": "A calendar feed: an external calendar read in by its secret iCal address, which anyone holding can read. Imported ones are fetched soon after.",
+      "type": "object",
+      "required": ["id", "name", "shown", "address"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "color": { "description": "A label colour, or null for automatic.", "type": ["string", "null"] },
+        "shown": { "type": "boolean" },
+        "address": { "type": "string", "pattern": "^https://" },
         "created_at": { "$ref": "#/$defs/optionalTime" }
       }
     },

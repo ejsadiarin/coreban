@@ -163,6 +163,15 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (addressC
 	return addressChanged, err
 }
 
+// Address is one of the owner's feeds' secret address.
+func (s *Store) Address(ctx context.Context, owner, id uuid.UUID) (string, error) {
+	address, err := dbgen.New(s.Pool).GetCalendarAddress(ctx, dbgen.GetCalendarAddressParams{ID: id, OwnerID: owner})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return address, err
+}
+
 // Delete removes one of the owner's feeds and its events.
 func (s *Store) Delete(ctx context.Context, owner, id uuid.UUID) error {
 	n, err := dbgen.New(s.Pool).DeleteCalendarFeed(ctx, dbgen.DeleteCalendarFeedParams{ID: id, OwnerID: owner})

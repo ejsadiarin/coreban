@@ -71,7 +71,10 @@ SELECT n.id, 'note'::text FROM notes n
 WHERE n.id = ANY(sqlc.arg(note_ids)::uuid[]) AND n.owner_id <> sqlc.arg(owner_id)::uuid
 UNION ALL
 SELECT a.id, 'attachment'::text FROM attachments a
-WHERE a.id = ANY(sqlc.arg(attachment_ids)::uuid[]) AND a.owner_id <> sqlc.arg(owner_id)::uuid;
+WHERE a.id = ANY(sqlc.arg(attachment_ids)::uuid[]) AND a.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT f.id, 'calendar'::text FROM calendar_feeds f
+WHERE f.id = ANY(sqlc.arg(calendar_ids)::uuid[]) AND f.owner_id <> sqlc.arg(owner_id)::uuid;
 
 -- Which of these ids the owner already has, of any kind.
 -- name: PartOwnIDs :many
@@ -93,7 +96,9 @@ SELECT r.id FROM reminders r WHERE r.id = ANY(sqlc.arg(ids)::uuid[]) AND r.owner
 UNION ALL
 SELECT n.id FROM notes n WHERE n.id = ANY(sqlc.arg(ids)::uuid[]) AND n.owner_id = sqlc.arg(owner_id)::uuid
 UNION ALL
-SELECT a.id FROM attachments a WHERE a.id = ANY(sqlc.arg(ids)::uuid[]) AND a.owner_id = sqlc.arg(owner_id)::uuid;
+SELECT a.id FROM attachments a WHERE a.id = ANY(sqlc.arg(ids)::uuid[]) AND a.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT f.id FROM calendar_feeds f WHERE f.id = ANY(sqlc.arg(ids)::uuid[]) AND f.owner_id = sqlc.arg(owner_id)::uuid;
 
 -- name: PartImportBoard :execrows
 INSERT INTO boards (id, owner_id, name, cadence, created_at, updated_at)
@@ -215,3 +220,19 @@ ON CONFLICT (key) DO UPDATE SET next_attempt_at = EXCLUDED.next_attempt_at, size
 
 -- name: PartKeepUploads :exec
 DELETE FROM attachment_deletions WHERE key = ANY(sqlc.arg(keys)::text[]);
+
+-- Calendar feeds go in an encrypted export only, with their secret
+-- addresses (coreban#59, coregateway ADR-0008).
+-- name: PartCalendarFeeds :many
+SELECT id, name, color, address, shown, created_at FROM calendar_feeds
+WHERE owner_id = $1 ORDER BY created_at, id;
+
+-- A feed is due for a fetch at once (next_sync_at's default).
+-- name: PartImportCalendarFeed :execrows
+INSERT INTO calendar_feeds (id, owner_id, name, color, address, shown, created_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(name), sqlc.narg(color), sqlc.arg(address), sqlc.arg(shown),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartCountCalendarFeeds :one
+SELECT count(*) FROM calendar_feeds WHERE owner_id = $1;

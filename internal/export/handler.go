@@ -99,13 +99,23 @@ func (h *Handler) media(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// export is the kanban part, for the owner or a targeted read.
+// export is the kanban part, for the owner or a targeted read. With
+// ?secrets=true, which the gateway sends only for an export it encrypts,
+// it carries the owner's calendar feeds and their secret addresses; never
+// on a targeted read.
 func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 	owner, ok := helper.ResolveTargetUser(w, r)
 	if !ok {
 		return
 	}
-	part, err := h.Store.Export(r.Context(), owner)
+	secrets := r.URL.Query().Get("secrets") == "true"
+	if secrets {
+		if caller, _ := auth.UserIDFromContext(r.Context()); caller != owner {
+			helper.RespondErrorJSON(w, http.StatusForbidden, "an export of another user never carries their calendars' addresses")
+			return
+		}
+	}
+	part, err := h.Store.Export(r.Context(), owner, secrets)
 	if err != nil {
 		slog.Error("export: failed", "error", err, "owner", owner)
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, "couldn't export your kanban data")

@@ -89,3 +89,6 @@ WHERE f.owner_id = sqlc.arg(owner_id) AND f.shown
         AND (e.ends_at > sqlc.arg(from_at)::timestamptz OR e.starts_at >= sqlc.arg(from_at)::timestamptz))
     OR (e.all_day AND e.start_date < sqlc.arg(to_date)::date AND e.end_date > sqlc.arg(from_date)::date))
 ORDER BY coalesce(e.start_date::timestamp AT TIME ZONE 'UTC', e.starts_at), e.all_day DESC, lower(e.title), e.uid;
+
+-- name: GetCalendarAddress :one
+SELECT address FROM calendar_feeds WHERE id = $1 AND owner_id = $2;

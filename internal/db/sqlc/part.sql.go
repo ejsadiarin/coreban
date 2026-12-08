@@ -156,6 +156,49 @@ func (q *Queries) PartBoards(ctx context.Context, ownerID uuid.UUID) ([]Board, e
 	return items, nil
 }
 
+const partCalendarFeeds = `-- name: PartCalendarFeeds :many
+SELECT id, name, color, address, shown, created_at FROM calendar_feeds
+WHERE owner_id = $1 ORDER BY created_at, id
+`
+
+type PartCalendarFeedsRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Name      string             `json:"name"`
+	Color     pgtype.Text        `json:"color"`
+	Address   string             `json:"address"`
+	Shown     bool               `json:"shown"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// Calendar feeds go in an encrypted export only, with their secret
+// addresses (coreban#59, coregateway ADR-0008).
+func (q *Queries) PartCalendarFeeds(ctx context.Context, ownerID uuid.UUID) ([]PartCalendarFeedsRow, error) {
+	rows, err := q.db.Query(ctx, partCalendarFeeds, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PartCalendarFeedsRow{}
+	for rows.Next() {
+		var i PartCalendarFeedsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Color,
+			&i.Address,
+			&i.Shown,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const partCardLabels = `-- name: PartCardLabels :many
 SELECT cl.card_id, cl.label_id FROM card_labels cl
 JOIN cards k ON k.id = cl.card_id JOIN boards b ON b.id = k.board_id
@@ -267,6 +310,17 @@ func (q *Queries) PartColumns(ctx context.Context, ownerID uuid.UUID) ([]Column,
 	return items, nil
 }
 
+const partCountCalendarFeeds = `-- name: PartCountCalendarFeeds :one
+SELECT count(*) FROM calendar_feeds WHERE owner_id = $1
+`
+
+func (q *Queries) PartCountCalendarFeeds(ctx context.Context, ownerID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, partCountCalendarFeeds, ownerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const partCountReminders = `-- name: PartCountReminders :one
 SELECT count(*) FROM reminders WHERE owner_id = $1
 `
@@ -302,6 +356,9 @@ WHERE n.id = ANY($8::uuid[]) AND n.owner_id <> $2::uuid
 UNION ALL
 SELECT a.id, 'attachment'::text FROM attachments a
 WHERE a.id = ANY($9::uuid[]) AND a.owner_id <> $2::uuid
+UNION ALL
+SELECT f.id, 'calendar'::text FROM calendar_feeds f
+WHERE f.id = ANY($10::uuid[]) AND f.owner_id <> $2::uuid
 `
 
 type PartForeignIDsParams struct {
@@ -314,6 +371,7 @@ type PartForeignIDsParams struct {
 	ReminderIds   []uuid.UUID `json:"reminder_ids"`
 	NoteIds       []uuid.UUID `json:"note_ids"`
 	AttachmentIds []uuid.UUID `json:"attachment_ids"`
+	CalendarIds   []uuid.UUID `json:"calendar_ids"`
 }
 
 type PartForeignIDsRow struct {
@@ -333,6 +391,7 @@ func (q *Queries) PartForeignIDs(ctx context.Context, arg PartForeignIDsParams) 
 		arg.ReminderIds,
 		arg.NoteIds,
 		arg.AttachmentIds,
+		arg.CalendarIds,
 	)
 	if err != nil {
 		return nil, err
@@ -447,6 +506,40 @@ func (q *Queries) PartImportBoardWeek(ctx context.Context, arg PartImportBoardWe
 		arg.Week,
 		arg.Goal,
 		arg.Retro,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const partImportCalendarFeed = `-- name: PartImportCalendarFeed :execrows
+INSERT INTO calendar_feeds (id, owner_id, name, color, address, shown, created_at)
+VALUES ($1, $2, $3, $4, $5, $6,
+        COALESCE($7::timestamptz, now()))
+ON CONFLICT DO NOTHING
+`
+
+type PartImportCalendarFeedParams struct {
+	ID        uuid.UUID          `json:"id"`
+	OwnerID   uuid.UUID          `json:"owner_id"`
+	Name      string             `json:"name"`
+	Color     pgtype.Text        `json:"color"`
+	Address   string             `json:"address"`
+	Shown     bool               `json:"shown"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// A feed is due for a fetch at once (next_sync_at's default).
+func (q *Queries) PartImportCalendarFeed(ctx context.Context, arg PartImportCalendarFeedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, partImportCalendarFeed,
+		arg.ID,
+		arg.OwnerID,
+		arg.Name,
+		arg.Color,
+		arg.Address,
+		arg.Shown,
+		arg.CreatedAt,
 	)
 	if err != nil {
 		return 0, err
@@ -869,6 +962,8 @@ UNION ALL
 SELECT n.id FROM notes n WHERE n.id = ANY($1::uuid[]) AND n.owner_id = $2::uuid
 UNION ALL
 SELECT a.id FROM attachments a WHERE a.id = ANY($1::uuid[]) AND a.owner_id = $2::uuid
+UNION ALL
+SELECT f.id FROM calendar_feeds f WHERE f.id = ANY($1::uuid[]) AND f.owner_id = $2::uuid
 `
 
 type PartOwnIDsParams struct {

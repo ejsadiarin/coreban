@@ -114,6 +114,22 @@ func (q *Queries) EarliestCalendarSync(ctx context.Context) (pgtype.Timestamptz,
 	return column_1, err
 }
 
+const getCalendarAddress = `-- name: GetCalendarAddress :one
+SELECT address FROM calendar_feeds WHERE id = $1 AND owner_id = $2
+`
+
+type GetCalendarAddressParams struct {
+	ID      uuid.UUID `json:"id"`
+	OwnerID uuid.UUID `json:"owner_id"`
+}
+
+func (q *Queries) GetCalendarAddress(ctx context.Context, arg GetCalendarAddressParams) (string, error) {
+	row := q.db.QueryRow(ctx, getCalendarAddress, arg.ID, arg.OwnerID)
+	var address string
+	err := row.Scan(&address)
+	return address, err
+}
+
 const getCalendarFeed = `-- name: GetCalendarFeed :one
 SELECT id, name, color, address, shown, last_synced_at, last_error,
        (SELECT count(*) FROM calendar_events e WHERE e.feed_id = f.id)::int AS events

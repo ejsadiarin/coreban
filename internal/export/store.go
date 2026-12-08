@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/ejsadiarin/coreban/internal/attachment"
 	"github.com/ejsadiarin/coreban/internal/board"
+	"github.com/ejsadiarin/coreban/internal/calfeed"
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/offline"
 	"github.com/ejsadiarin/coreban/internal/reminder"
@@ -96,7 +98,7 @@ func (s *Store) now() time.Time {
 }
 
 // Export is the owner's kanban part.
-func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
+func (s *Store) Export(ctx context.Context, owner uuid.UUID, secrets bool) (*Part, error) {
 	q := dbgen.New(s.Pool)
 	// Cards are read in the week they are in now (ADR-0008).
 	current, err := s.Weeks.Current(ctx, owner)
@@ -239,6 +241,21 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 		data.Notes = append(data.Notes, note)
 	}
 
+	if secrets {
+		feeds, err := q.PartCalendarFeeds(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		data.Calendars = []Calendar{}
+		for _, f := range feeds {
+			c := Calendar{ID: f.ID, Name: f.Name, Shown: f.Shown, Address: f.Address, CreatedAt: stamp(f.CreatedAt)}
+			if f.Color.Valid {
+				c.Color = &f.Color.String
+			}
+			data.Calendars = append(data.Calendars, c)
+		}
+	}
+
 	slog.Info("export.Store.Export: completed", "owner", owner, "boards", len(data.Boards),
 		"reminders", len(data.Reminders), "notes", len(data.Notes))
 	return &Part{Schema: PartSchema, Format: PartFormat, Version: PartVersion,
@@ -252,7 +269,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID) (*Part, error) {
 // failed result.
 func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version int, dryRun bool, opts ImportOptions) (*Result, error) {
 	res := &Result{Part: PartName, Format: PartFormat, Version: version, DryRun: dryRun, Status: StatusImported,
-		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "templates": {}, "weeks": {}, "reminders": {}, "notes": {}, "attachments": {}},
+		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "templates": {}, "weeks": {}, "reminders": {}, "notes": {}, "attachments": {}, "calendars": {}},
 		Errors: []Problem{}, Warnings: []Problem{}}
 
 	// The files stream to the bucket before the transaction opens, so a
@@ -399,6 +416,9 @@ func (in *importer) write(ctx context.Context) error {
 	if err := in.notes(ctx); err != nil {
 		return err
 	}
+	if err := in.calendars(ctx); err != nil {
+		return err
+	}
 	return in.keep(ctx)
 }
 
@@ -445,6 +465,11 @@ func (in *importer) checkIDs() error {
 			return err
 		}
 	}
+	for _, c := range in.data.Calendars {
+		if err := check("calendar", c.ID); err != nil {
+			return err
+		}
+	}
 	for _, n := range in.data.Notes {
 		if err := check("note", n.ID); err != nil {
 			return err
@@ -479,6 +504,9 @@ func (d *Data) ids() []uuid.UUID {
 	for _, r := range d.Reminders {
 		out = append(out, r.ID)
 	}
+	for _, c := range d.Calendars {
+		out = append(out, c.ID)
+	}
 	for _, n := range d.Notes {
 		out = append(out, n.ID)
 		for _, a := range n.Attachments {
@@ -501,7 +529,8 @@ func (in *importer) adopt(ctx context.Context) error {
 		return nil
 	}
 	foreign, err := in.q.PartForeignIDs(ctx, dbgen.PartForeignIDsParams{OwnerID: in.owner, BoardIds: ids,
-		ColumnIds: ids, LabelIds: ids, CardIds: ids, TemplateIds: ids, ReminderIds: ids, NoteIds: ids, AttachmentIds: ids})
+		ColumnIds: ids, LabelIds: ids, CardIds: ids, TemplateIds: ids, ReminderIds: ids, NoteIds: ids, AttachmentIds: ids,
+		CalendarIds: ids})
 	if err != nil {
 		return err
 	}
@@ -555,6 +584,9 @@ func (in *importer) adopt(ctx context.Context) error {
 		r := &in.data.Reminders[i]
 		r.ID, r.CardID = to(r.ID), toOpt(r.CardID)
 	}
+	for i := range in.data.Calendars {
+		in.data.Calendars[i].ID = to(in.data.Calendars[i].ID)
+	}
 	for i := range in.data.Notes {
 		n := &in.data.Notes[i]
 		n.ID, n.ReplyTo = to(n.ID), toOpt(n.ReplyTo)
@@ -585,7 +617,7 @@ func DeriveID(owner, id uuid.UUID) uuid.UUID {
 func (in *importer) checkForeign(ctx context.Context) error {
 	p := dbgen.PartForeignIDsParams{OwnerID: in.owner, BoardIds: []uuid.UUID{}, ColumnIds: []uuid.UUID{},
 		LabelIds: []uuid.UUID{}, CardIds: []uuid.UUID{}, TemplateIds: []uuid.UUID{}, ReminderIds: []uuid.UUID{}, NoteIds: []uuid.UUID{},
-		AttachmentIds: []uuid.UUID{}}
+		AttachmentIds: []uuid.UUID{}, CalendarIds: []uuid.UUID{}}
 	for _, b := range in.data.Boards {
 		p.BoardIds = append(p.BoardIds, b.ID)
 		for _, c := range b.Columns {
@@ -603,6 +635,9 @@ func (in *importer) checkForeign(ctx context.Context) error {
 	}
 	for _, r := range in.data.Reminders {
 		p.ReminderIds = append(p.ReminderIds, r.ID)
+	}
+	for _, c := range in.data.Calendars {
+		p.CalendarIds = append(p.CalendarIds, c.ID)
 	}
 	for _, n := range in.data.Notes {
 		p.NoteIds = append(p.NoteIds, n.ID)
@@ -916,6 +951,42 @@ func (in *importer) reminders(ctx context.Context) error {
 		if total > int64(limit) {
 			return &failure{problems: []Problem{{Entity: "reminder",
 				Reason: fmt.Sprintf("this would make %d reminders; each owner may have %d", total, limit)}}}
+		}
+	}
+	return nil
+}
+
+// calendars imports each calendar feed, checked as one the owner adds, and
+// holds the owner to the feed cap. The syncer fetches each new one soon
+// after the import commits.
+func (in *importer) calendars(ctx context.Context) error {
+	for _, c := range in.data.Calendars {
+		name := strings.TrimSpace(c.Name)
+		if name == "" || utf8.RuneCountInString(name) > 100 {
+			return fail("calendar", c.ID, "name must be 1 to 100 characters")
+		}
+		if c.Color != nil && !slices.Contains(board.LabelColors, *c.Color) {
+			return fail("calendar", c.ID, "color must be null or one of "+strings.Join(board.LabelColors, ", "))
+		}
+		address, err := calfeed.NormalizeAddress(c.Address)
+		if err != nil {
+			return fail("calendar", c.ID, err.Error())
+		}
+		n, err := in.q.PartImportCalendarFeed(ctx, dbgen.PartImportCalendarFeedParams{ID: c.ID, OwnerID: in.owner,
+			Name: name, Color: pgText(c.Color), Address: address, Shown: c.Shown, CreatedAt: ts(c.CreatedAt)})
+		if err != nil {
+			return rowFailure("calendar", c.ID, err)
+		}
+		in.count("calendars", n)
+	}
+	if in.res.Counts["calendars"].Created > 0 {
+		total, err := in.q.PartCountCalendarFeeds(ctx, in.owner)
+		if err != nil {
+			return err
+		}
+		if total > calfeed.MaxFeeds {
+			return &failure{problems: []Problem{{Entity: "calendar",
+				Reason: fmt.Sprintf("this would make %d calendars; each owner may have %d", total, calfeed.MaxFeeds)}}}
 		}
 	}
 	return nil

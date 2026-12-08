@@ -42,6 +42,21 @@ type Data struct {
 	Boards    []Board    `json:"boards"`
 	Reminders []Reminder `json:"reminders"`
 	Notes     []Note     `json:"notes"`
+	// Calendars are the owner's calendar feeds with their secret
+	// addresses (coreban#59). Only an export the gateway encrypts asks for
+	// them; any other leaves them out.
+	Calendars []Calendar `json:"calendars,omitempty"`
+}
+
+// Calendar is a calendar feed with its secret iCal address. An imported
+// one is fetched as soon as the syncer comes to it.
+type Calendar struct {
+	ID        uuid.UUID  `json:"id"`
+	Name      string     `json:"name"`
+	Color     *string    `json:"color"`
+	Shown     bool       `json:"shown"`
+	Address   string     `json:"address"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
 }
 
 // Board is a board with its cadence (coreban ADR-0008): continuous when a

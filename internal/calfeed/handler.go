@@ -35,6 +35,25 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Patch("/{id}", h.edit)
 	r.Delete("/{id}", h.remove)
 	r.Post("/{id}/sync", h.syncNow)
+	r.Get("/{id}/address", h.address)
+}
+
+// address reveals one of the caller's own feeds' secret address, when they
+// ask to see it. Never on a targeted read: only the caller's own feeds.
+func (h *Handler) address(w http.ResponseWriter, r *http.Request) {
+	owner, ok := helper.GetUserID(w, r)
+	if !ok {
+		return
+	}
+	id, ok := feedID(w, r)
+	if !ok {
+		return
+	}
+	address, err := h.Store.Address(r.Context(), owner, id)
+	if !respondError(w, err, "failed to read the address") {
+		w.Header().Set("Cache-Control", "no-store")
+		helper.RespondJSON(w, http.StatusOK, map[string]string{"address": address})
+	}
 }
 
 const (
