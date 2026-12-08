@@ -18,3 +18,19 @@ How the two sides stay apart:
 An admin's page may take attachments after it is posted, as many as it needs: an image saved into the vault and linked from a page becomes one of its attachments, under the name it had there, so the page's text embeds it the same way in the vault and in Core. Images from the vault may be PNG or JPEG as saved. Everyone else's notes keep the rule of ten attachments, fixed once posted (ADR-0004).
 
 **Consequences**: the vault's folder is a deploy concern. In compose it is a bind mount that must already exist; on k3s, a `hostPath` on one node, with the worker pinned there, one replica and the `Recreate` strategy. Removing an attachment's embed in the vault doesn't remove the attachment: Core writes the file back, and its embed goes in a part of the file below the text that Core keeps itself. The vault isn't part of an export: it is files on one machine, not account data.
+
+## Amendment (2026-12-08): the archive folder, limits, and leaving the admin role
+
+- **The archive folder:** `archive/` at the top of the vault holds archived pages.
+  - A page archived in Core moves its file there, and restoring it moves the file back.
+  - Moving a file in archives its page, and moving it out restores the page.
+  - A file deleted from there leaves its page archived in Core, and the vault stops keeping it. A file deleted anywhere else still archives its page.
+- **Staying inside the folder:** every file operation goes through `os.Root`, so a symbolic link can't lead the worker out of the folder.
+- **Upload limits:** a file is refused by its size before it is read. One pass uploads at most 256 MB. The vault stops uploading once the holder's attachments reach 10 GB, since every device the folder syncs to can add files.
+- **Leaving the admin role:** before an admin is demoted or deleted, the gateway turns their vault off as them. Anyone may turn their own vault off. If the release fails, the role change is refused.
+- **Bookkeeping stays in the database, not front matter:**
+  - Noticing a deleted file needs a record of what was there.
+  - A file can't carry the hash of itself.
+  - Anything that decides ownership or permission can't live in a file that any synced device can edit.
+  - Front matter keeps only the page's id, and `created` for people to read.
+- **Idempotent passes:** a new file gets its id before its page exists, and a renamed file is moved before it is rewritten, so a pass cut short never makes a page twice.

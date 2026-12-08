@@ -133,37 +133,32 @@ func (q *Queries) ListVaultAttachments(ctx context.Context, ownerID uuid.UUID) (
 	return items, nil
 }
 
-const listVaultPageNotes = `-- name: ListVaultPageNotes :many
-SELECT id, body, posted_at, updated_at
+const listVaultPageStamps = `-- name: ListVaultPageStamps :many
+SELECT id, updated_at
 FROM notes
 WHERE owner_id = $1 AND page_made_at IS NOT NULL AND archived_at IS NULL
   AND link_kind IS NULL AND body IS NOT NULL
 ORDER BY posted_at, seq
 `
 
-type ListVaultPageNotesRow struct {
+type ListVaultPageStampsRow struct {
 	ID        uuid.UUID          `json:"id"`
-	Body      pgtype.Text        `json:"body"`
-	PostedAt  pgtype.Timestamptz `json:"posted_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
-// The owner's live pages: what the vault holds a file for.
-func (q *Queries) ListVaultPageNotes(ctx context.Context, ownerID uuid.UUID) ([]ListVaultPageNotesRow, error) {
-	rows, err := q.db.Query(ctx, listVaultPageNotes, ownerID)
+// The owner's live pages, and when each last changed: what the vault holds
+// a file for. Only the stamps: a pass reads a page's text only when its
+// file must be written.
+func (q *Queries) ListVaultPageStamps(ctx context.Context, ownerID uuid.UUID) ([]ListVaultPageStampsRow, error) {
+	rows, err := q.db.Query(ctx, listVaultPageStamps, ownerID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListVaultPageNotesRow{}
+	items := []ListVaultPageStampsRow{}
 	for rows.Next() {
-		var i ListVaultPageNotesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Body,
-			&i.PostedAt,
-			&i.UpdatedAt,
-		); err != nil {
+		var i ListVaultPageStampsRow
+		if err := rows.Scan(&i.ID, &i.UpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -297,4 +292,55 @@ func (q *Queries) SaveVaultPage(ctx context.Context, arg SaveVaultPageParams) er
 		arg.NamedFor,
 	)
 	return err
+}
+
+const vaultNoteStates = `-- name: VaultNoteStates :many
+SELECT id, body, posted_at, updated_at,
+       (archived_at IS NOT NULL)::boolean AS archived,
+       (page_made_at IS NOT NULL AND link_kind IS NULL AND body IS NOT NULL)::boolean AS page
+FROM notes
+WHERE owner_id = $1 AND id = ANY($2::uuid[])
+`
+
+type VaultNoteStatesParams struct {
+	OwnerID uuid.UUID   `json:"owner_id"`
+	Ids     []uuid.UUID `json:"ids"`
+}
+
+type VaultNoteStatesRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Body      pgtype.Text        `json:"body"`
+	PostedAt  pgtype.Timestamptz `json:"posted_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	Archived  bool               `json:"archived"`
+	Page      bool               `json:"page"`
+}
+
+// Notes the vault keeps a file for that aren't live pages any more: what
+// became of each (missing: deleted for good).
+func (q *Queries) VaultNoteStates(ctx context.Context, arg VaultNoteStatesParams) ([]VaultNoteStatesRow, error) {
+	rows, err := q.db.Query(ctx, vaultNoteStates, arg.OwnerID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []VaultNoteStatesRow{}
+	for rows.Next() {
+		var i VaultNoteStatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Body,
+			&i.PostedAt,
+			&i.UpdatedAt,
+			&i.Archived,
+			&i.Page,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

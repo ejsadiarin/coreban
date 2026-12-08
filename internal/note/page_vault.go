@@ -15,13 +15,20 @@ import (
 // live page of the owner's: only a page takes them after it is posted.
 var ErrNotAPage = errors.New("only a page takes attachments after it is posted")
 
-// PostPage adds a page to the owner's feed straight away, posted now:
-// what a new file in the page vault becomes (coreban#60). text must
-// already be clean (CleanPageText).
-func (s *Store) PostPage(ctx context.Context, owner uuid.UUID, text string) (Note, error) {
+// PostPage adds a page to the owner's feed straight away under id, posted
+// now: what a new file in the page vault becomes (coreban#60). The worker
+// picks id and writes it into the file first, so a page is never made
+// twice for one file. text must already be clean (CleanPageText). An id
+// the owner already holds is that page as it is; another owner's is
+// offline.ErrIDTaken.
+func (s *Store) PostPage(ctx context.Context, owner, id uuid.UUID, text string) (Note, error) {
 	row, err := s.queries().CreatePageNote(ctx, dbgen.CreatePageNoteParams{
-		ID: uuid.New(), OwnerID: owner, Body: pgtype.Text{String: text, Valid: true},
+		ID: id, OwnerID: owner, Body: pgtype.Text{String: text, Valid: true},
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		out, _, err := s.taken(ctx, owner, NewNote{ID: id, IDGiven: true})
+		return out, err
+	}
 	if err != nil {
 		return Note{}, err
 	}

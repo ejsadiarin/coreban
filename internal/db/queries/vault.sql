@@ -34,13 +34,24 @@ SET last_error = sqlc.narg(last_error),
     last_error_at = CASE WHEN sqlc.narg(last_error)::text IS NULL THEN NULL ELSE now() END
 WHERE singleton AND owner_id = sqlc.arg(owner_id)::uuid;
 
--- name: ListVaultPageNotes :many
--- The owner's live pages: what the vault holds a file for.
-SELECT id, body, posted_at, updated_at
+-- name: ListVaultPageStamps :many
+-- The owner's live pages, and when each last changed: what the vault holds
+-- a file for. Only the stamps: a pass reads a page's text only when its
+-- file must be written.
+SELECT id, updated_at
 FROM notes
 WHERE owner_id = $1 AND page_made_at IS NOT NULL AND archived_at IS NULL
   AND link_kind IS NULL AND body IS NOT NULL
 ORDER BY posted_at, seq;
+
+-- name: VaultNoteStates :many
+-- Notes the vault keeps a file for that aren't live pages any more: what
+-- became of each (missing: deleted for good).
+SELECT id, body, posted_at, updated_at,
+       (archived_at IS NOT NULL)::boolean AS archived,
+       (page_made_at IS NOT NULL AND link_kind IS NULL AND body IS NOT NULL)::boolean AS page
+FROM notes
+WHERE owner_id = $1 AND id = ANY(@ids::uuid[]);
 
 -- name: CountVaultPages :one
 SELECT count(*)::int FROM vault_pages WHERE owner_id = $1;

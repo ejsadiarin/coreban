@@ -255,9 +255,12 @@ ORDER BY day;
 
 -- name: CreatePageNote :one
 -- A page made from a new file in the page vault (coreban#60): a plain
--- note that is a page from the start, so it may hold a page's length.
+-- note that is a page from the start, so it may hold a page's length. The
+-- worker picks the id and writes it into the file first; an id already
+-- taken inserts nothing (no rows).
 INSERT INTO notes (id, owner_id, body, attachment_count, page_made_at)
 VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(body), 0, now())
+ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
 -- name: NoteOwner :one

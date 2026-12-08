@@ -111,8 +111,11 @@ func (h *Handler) read(r *http.Request, owner uuid.UUID) (Status, error) {
 	return s, err
 }
 
+// set turns mirroring on, for an admin, or off. Anyone may turn their own
+// off: the gateway does it for an account that stops being an admin, or is
+// deleted, so the vault never keeps mirroring for them.
 func (h *Handler) set(w http.ResponseWriter, r *http.Request) {
-	owner, ok := admin(w, r)
+	owner, ok := helper.GetUserID(w, r)
 	if !ok {
 		return
 	}
@@ -126,6 +129,10 @@ func (h *Handler) set(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Mirror == nil {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "mirror must be true or false")
+		return
+	}
+	if *req.Mirror && !auth.HasScope(r.Context(), "admin") {
+		helper.RespondErrorJSON(w, http.StatusForbidden, "only an admin can mirror pages to the vault")
 		return
 	}
 	err := pgx.BeginFunc(r.Context(), h.Pool, func(tx pgx.Tx) error {
@@ -151,6 +158,10 @@ func (h *Handler) set(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to change the vault")
+		return
+	}
+	if !auth.HasScope(r.Context(), "admin") {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	s, err := h.read(r, owner)

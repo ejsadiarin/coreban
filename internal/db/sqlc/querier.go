@@ -103,7 +103,9 @@ type Querier interface {
 	// nothing (no rows): the caller reads it back scoped to the owner.
 	CreateNote(ctx context.Context, arg CreateNoteParams) (Note, error)
 	// A page made from a new file in the page vault (coreban#60): a plain
-	// note that is a page from the start, so it may hold a page's length.
+	// note that is a page from the start, so it may hold a page's length. The
+	// worker picks the id and writes it into the file first; an id already
+	// taken inserts nothing (no rows).
 	CreatePageNote(ctx context.Context, arg CreatePageNoteParams) (Note, error)
 	// A note for an expense or income just captured from the Feed in
 	// corefinance, at the end of the feed. record_id is not checked: coreban
@@ -248,8 +250,10 @@ type Querier interface {
 	// The owner's uploads among ids that no note has taken yet.
 	ListUploads(ctx context.Context, arg ListUploadsParams) ([]Attachment, error)
 	ListVaultAttachments(ctx context.Context, ownerID uuid.UUID) ([]VaultAttachment, error)
-	// The owner's live pages: what the vault holds a file for.
-	ListVaultPageNotes(ctx context.Context, ownerID uuid.UUID) ([]ListVaultPageNotesRow, error)
+	// The owner's live pages, and when each last changed: what the vault holds
+	// a file for. Only the stamps: a pass reads a page's text only when its
+	// file must be written.
+	ListVaultPageStamps(ctx context.Context, ownerID uuid.UUID) ([]ListVaultPageStampsRow, error)
 	ListVaultPages(ctx context.Context, ownerID uuid.UUID) ([]VaultPage, error)
 	// Every card a week of the board holds or that slipped out of it,
 	// archived ones too, in priority order (a Week review).
@@ -476,6 +480,9 @@ type Querier interface {
 	UpdateReminder(ctx context.Context, arg UpdateReminderParams) (int64, error)
 	// The caller has merged the edit by field_edited_at under LockTemplate.
 	UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) error
+	// Notes the vault keeps a file for that aren't live pages any more: what
+	// became of each (missing: deleted for good).
+	VaultNoteStates(ctx context.Context, arg VaultNoteStatesParams) ([]VaultNoteStatesRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

@@ -135,7 +135,7 @@ A note the owner made into a page, to read and edit on its own screen; by defaul
 _Avoid_: document, article, doc, post
 
 **Page vault**:
-A folder of Markdown files on the homelab's disk where one admin's pages are kept both ways (ADR-0009): each live page as a file, its attachments beside it, and each file changed, added, moved or deleted there changing its page. Only one account holds the vault at a time, and the setting is kept on the server. The `coreban-vault-worker` keeps it; a deleted file archives its page rather than deleting it.
+A folder of Markdown files on the homelab's disk where one admin's pages are kept both ways (ADR-0009): each live page as a file, its attachments beside it, and each file changed, added, moved or deleted there changing its page. Only one account holds the vault at a time, and the setting is kept on the server. The `coreban-vault-worker` keeps it; a deleted file archives its page rather than deleting it, and the vault's `archive/` folder holds archived pages, both ways.
 _Avoid_: export, backup, sync folder
 
 **Linked record**:

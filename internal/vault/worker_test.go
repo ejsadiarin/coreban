@@ -253,17 +253,164 @@ func TestPagesGoBothWaysBetweenCoreAndTheVault(t *testing.T) {
 		t.Fatal("the page of a deleted file is still live")
 	}
 
-	// Archived in Core, a page's file goes, and its attachments' with it.
+	// Archived in Core, a page's file moves to the archive folder, its
+	// attachments staying where its links find them.
 	r.admin.ok("PATCH", "/notes/"+trip.ID, map[string]any{"archived": true}, nil)
 	r.pass()
-	if r.exists("Trip notes.md") || r.exists("attachments/Pasted image 1.png") {
-		t.Fatal("the archived page's files stayed")
+	if r.exists("Trip notes.md") || !r.exists("archive/Trip notes.md") || !r.exists("attachments/Pasted image 1.png") {
+		t.Fatal("the archived page's file didn't move to the archive")
 	}
-	// Restored, it comes back, its image fetched from storage.
+	if got := r.read("archive/Trip notes.md"); !strings.Contains(got, "![](../attachments/Pasted%20image%201.png)") {
+		t.Fatalf("archive/Trip notes.md links its image wrongly:\n%s", got)
+	}
+	// Restored in Core, it comes back out.
 	r.admin.ok("PATCH", "/notes/"+trip.ID, map[string]any{"archived": false}, nil)
 	r.pass()
-	if !r.exists("Trip notes.md") || r.read("attachments/Pasted image 1.png") != string(pngBytes(t)) {
-		t.Fatal("the restored page's files didn't come back")
+	if !r.exists("Trip notes.md") || r.exists("archive/Trip notes.md") {
+		t.Fatal("the restored page's file didn't come back out")
+	}
+	// Deleted for good in Core, its files go.
+	r.admin.ok("DELETE", "/notes/"+trip.ID, nil, nil)
+	r.pass()
+	if r.exists("Trip notes.md") || r.exists("attachments/Pasted image 1.png") {
+		t.Fatal("the deleted page's files stayed")
+	}
+}
+
+func TestTheArchiveFolderArchivesAndRestores(t *testing.T) {
+	r := newRig(t)
+	n := r.page("Someday\nmaybe")
+	r.pass()
+	if err := os.MkdirAll(filepath.Join(r.dir, "archive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(r.dir, "Someday.md"), filepath.Join(r.dir, "archive", "Someday.md")); err != nil {
+		t.Fatal(err)
+	}
+	r.pass()
+	if got := r.note(n.ID); got.ArchivedAt == nil {
+		t.Fatal("moving the file into the archive didn't archive the page")
+	}
+	// An edit in the archive waits; moved out, the page is restored with it.
+	r.write("archive/Someday.md", strings.Replace(r.read("archive/Someday.md"), "maybe", "now", 1))
+	r.pass()
+	if got := r.note(n.ID); got.Text != "Someday\nmaybe" || got.ArchivedAt == nil {
+		t.Fatalf("an edit in the archive applied: %+v", got)
+	}
+	if err := os.Rename(filepath.Join(r.dir, "archive", "Someday.md"), filepath.Join(r.dir, "Someday.md")); err != nil {
+		t.Fatal(err)
+	}
+	r.pass()
+	if got := r.note(n.ID); got.ArchivedAt != nil || got.Text != "Someday\nnow" {
+		t.Fatalf("moved out of the archive: %+v", got)
+	}
+	// A file deleted from the archive leaves its page archived in Core.
+	r.admin.ok("PATCH", "/notes/"+n.ID, map[string]any{"archived": true}, nil)
+	r.pass()
+	if err := os.Remove(filepath.Join(r.dir, "archive", "Someday.md")); err != nil {
+		t.Fatal(err)
+	}
+	r.pass()
+	if got := r.note(n.ID); got.ArchivedAt == nil {
+		t.Fatal("the page came back")
+	}
+	if r.exists("archive/Someday.md") || r.exists("Someday.md") {
+		t.Fatal("the deleted archive file was written again")
+	}
+	// Passes over an unchanged vault change nothing.
+	before := r.status().Pages
+	r.pass()
+	r.pass()
+	if r.status().Pages != before {
+		t.Fatal("an idle pass changed the vault")
+	}
+}
+
+func TestTheVaultUploadsWithinItsLimits(t *testing.T) {
+	r := newRig(t)
+	img := pngBytes(t)
+	size := int64(len(img))
+	// Room for two images a pass, and three in all.
+	r.worker.UploadPerPass, r.worker.StorageLimit = 2*size, 3*size
+	for _, name := range []string{"a.png", "b.png", "c.png", "d.png"} {
+		r.write("attachments/"+name, string(img))
+	}
+	r.write("Album.md", "Album\n![[a.png]] ![[b.png]] ![[c.png]] ![[d.png]]")
+	r.pass()
+	var id string
+	for _, l := range strings.Split(r.read("Album.md"), "\n") {
+		if v, ok := strings.CutPrefix(l, "core_id: "); ok {
+			id = v
+		}
+	}
+	if n := r.note(id); len(n.Attachments) != 2 {
+		t.Fatalf("after one pass: %d attachments, want 2", len(n.Attachments))
+	}
+	r.pass()
+	if n := r.note(id); len(n.Attachments) != 3 {
+		t.Fatalf("after two passes: %d attachments, want 3", len(n.Attachments))
+	}
+	if s := r.status(); s.LastError == nil || !strings.Contains(*s.LastError, "stops uploading") {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+func TestAnOversizedFileIsRefusedUnread(t *testing.T) {
+	r := newRig(t)
+	// A sparse 6 GB "image": refused by its size, never read.
+	f, err := os.Create(filepath.Join(r.dir, "huge.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(6 << 30); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	r.write("Big.md", "Big\n![[huge.png]]")
+	r.pass()
+	if s := r.status(); s.LastError == nil || !strings.Contains(*s.LastError, "at most 5 MB") {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+func TestALinkOutOfTheVaultLeadsNowhere(t *testing.T) {
+	r := newRig(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.png"), pngBytes(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A page with an image of its own, kept in the vault.
+	r.write("attachments/mine.png", string(pngBytes(t)))
+	r.write("Leak.md", "Leak\n![[mine.png]]")
+	r.pass()
+	var id string
+	for _, l := range strings.Split(r.read("Leak.md"), "\n") {
+		if v, ok := strings.CutPrefix(l, "core_id: "); ok {
+			id = v
+		}
+	}
+	if n := r.note(id); len(n.Attachments) != 1 {
+		t.Fatalf("attachments = %+v", n.Attachments)
+	}
+	// The attachments folder becomes a link out of the vault, and the page
+	// links a file only reachable through it.
+	if err := os.RemoveAll(filepath.Join(r.dir, "attachments")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(r.dir, "attachments")); err != nil {
+		t.Fatal(err)
+	}
+	r.write("Leak.md", strings.Replace(r.read("Leak.md"), "![[mine.png]]", "![[mine.png]]\n![](attachments/secret.png)", 1))
+	r.admin.ok("PATCH", "/notes/"+id, map[string]any{"text": "Leak\n![[mine.png]]\nedited in Core"}, nil)
+	r.pass()
+	r.pass()
+	// Nothing was read from it, and nothing written into it.
+	if n := r.note(id); len(n.Attachments) != 1 {
+		t.Fatalf("a file outside the vault was attached: %+v", n.Attachments)
+	}
+	entries, _ := os.ReadDir(outside)
+	if len(entries) != 1 {
+		t.Fatalf("the worker wrote outside the vault: %v", entries)
 	}
 }
 
@@ -295,6 +442,22 @@ func TestOnlyAnAdminMirrorsAndOnlyOneAtATime(t *testing.T) {
 	if code, _ := user.do("PUT", "/vault", map[string]any{"mirror": true}); code != http.StatusForbidden {
 		t.Fatalf("a user's PUT /vault = %d", code)
 	}
+	// Anyone may turn their own off: what the gateway does for an admin
+	// who stops being one. It leaves another holder's vault alone.
+	if code, b := user.do("PUT", "/vault", map[string]any{"mirror": false}); code != http.StatusNoContent {
+		t.Fatalf("a user turning theirs off = %d %s", code, b)
+	}
+	if s := r.status(); !s.Mirroring {
+		t.Fatal("another account's release let go of the holder's vault")
+	}
+	demoted := client{t, testharness.Router(t, testharness.Identity{Owner: r.owner})}
+	if code, b := demoted.do("PUT", "/vault", map[string]any{"mirror": false}); code != http.StatusNoContent {
+		t.Fatalf("the holder, no longer an admin, turning it off = %d %s", code, b)
+	}
+	if s := r.status(); s.Mirroring {
+		t.Fatal("the holder's release didn't let go")
+	}
+	r.admin.ok("PUT", "/vault", map[string]any{"mirror": true}, nil)
 	other := client{t, testharness.Router(t, testharness.Identity{Owner: uuid.New(), Scopes: []string{"admin"}})}
 	if code, b := other.do("PUT", "/vault", map[string]any{"mirror": true}); code != http.StatusConflict {
 		t.Fatalf("a second admin's claim = %d %s", code, b)

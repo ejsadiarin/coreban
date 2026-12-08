@@ -124,6 +124,7 @@ func (q *Queries) CreateNote(ctx context.Context, arg CreateNoteParams) (Note, e
 const createPageNote = `-- name: CreatePageNote :one
 INSERT INTO notes (id, owner_id, body, attachment_count, page_made_at)
 VALUES ($1, $2, $3, 0, now())
+ON CONFLICT (id) DO NOTHING
 RETURNING id, owner_id, seq, body, archived_at, created_at, updated_at, link_kind, reminder_id, card_id, snapshot, archived_card, record_id, attachment_count, posted_at, origin, reply_to_id, is_reply, field_edited_at, pinned_at, page_made_at
 `
 
@@ -134,7 +135,9 @@ type CreatePageNoteParams struct {
 }
 
 // A page made from a new file in the page vault (coreban#60): a plain
-// note that is a page from the start, so it may hold a page's length.
+// note that is a page from the start, so it may hold a page's length. The
+// worker picks the id and writes it into the file first; an id already
+// taken inserts nothing (no rows).
 func (q *Queries) CreatePageNote(ctx context.Context, arg CreatePageNoteParams) (Note, error) {
 	row := q.db.QueryRow(ctx, createPageNote, arg.ID, arg.OwnerID, arg.Body)
 	var i Note
