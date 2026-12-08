@@ -40,6 +40,9 @@ type Querier interface {
 	// however late it runs. It isn't an edit: the card's "week" edit time
 	// stays that of the owner's last plan.
 	CarryOverCards(ctx context.Context, arg CarryOverCardsParams) error
+	// The feed most overdue for a fetch, put off by sqlc.arg(retry_after) so
+	// no other syncer takes it meanwhile.
+	ClaimCalendarFeed(ctx context.Context, arg ClaimCalendarFeedParams) (ClaimCalendarFeedRow, error)
 	// Leases up to max_rows queued files due by now until lease_until, so no
 	// other cleaner takes them meanwhile; the bucket is called after this
 	// commits.
@@ -53,12 +56,14 @@ type Querier interface {
 	// skipped, not sent. done_column_id: the card's board's first Done column,
 	// which a notification's Done action moves the card to (coreban#57).
 	ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (ClaimOccurrenceRow, error)
+	ClearCalendarEvents(ctx context.Context, feedID uuid.UUID) error
 	// Takes the default off the owner's other boards, before SetBoardDefault
 	// makes id the default (one statement could trip the one-default index).
 	ClearOtherDefaultBoards(ctx context.Context, arg ClearOtherDefaultBoardsParams) error
 	ClearTemplateLabels(ctx context.Context, templateID uuid.UUID) error
 	// How many of these ids are the board's labels.
 	CountBoardLabels(ctx context.Context, arg CountBoardLabelsParams) (int32, error)
+	CountCalendarFeeds(ctx context.Context, ownerID uuid.UUID) (int32, error)
 	// Every card counts, archived or not.
 	CountColumnCards(ctx context.Context, columnID uuid.UUID) (int64, error)
 	CountOwnerReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
@@ -70,6 +75,7 @@ type Querier interface {
 	// An id already taken inserts nothing (no rows): the caller reads it back
 	// scoped to the owner. field_edited_at is the create's edit times.
 	CreateBoard(ctx context.Context, arg CreateBoardParams) (CreateBoardRow, error)
+	CreateCalendarFeed(ctx context.Context, arg CreateCalendarFeedParams) error
 	// An id already taken inserts nothing (0 rows).
 	// week is NULL (the Backlog, or a continuous board's card) or a Monday.
 	CreateCard(ctx context.Context, arg CreateCardParams) (int64, error)
@@ -98,6 +104,7 @@ type Querier interface {
 	// An id already taken inserts nothing (0 rows).
 	CreateTemplate(ctx context.Context, arg CreateTemplateParams) (int64, error)
 	DeleteBoard(ctx context.Context, arg DeleteBoardParams) (int64, error)
+	DeleteCalendarFeed(ctx context.Context, arg DeleteCalendarFeedParams) (int64, error)
 	DeleteCard(ctx context.Context, arg DeleteCardParams) (int64, error)
 	DeleteColumn(ctx context.Context, arg DeleteColumnParams) error
 	DeleteLabel(ctx context.Context, arg DeleteLabelParams) (int64, error)
@@ -118,6 +125,7 @@ type Querier interface {
 	DeleteTemplate(ctx context.Context, arg DeleteTemplateParams) (int64, error)
 	DeletionFailed(ctx context.Context, arg DeletionFailedParams) error
 	DeletionsDone(ctx context.Context, keys []string) error
+	EarliestCalendarSync(ctx context.Context) (pgtype.Timestamptz, error)
 	// When the dispatcher next has something to send.
 	EarliestFireAt(ctx context.Context) (pgtype.Timestamptz, error)
 	// Gives an owner a settings row (no ntfy topic) if they have none, so the
@@ -130,6 +138,7 @@ type Querier interface {
 	// A board's weeks (ADR-0008). Statements take a board_id the caller has
 	// already resolved through an owner-scoped board query.
 	GetBoardWeek(ctx context.Context, arg GetBoardWeekParams) (GetBoardWeekRow, error)
+	GetCalendarFeed(ctx context.Context, arg GetCalendarFeedParams) (GetCalendarFeedRow, error)
 	GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error)
 	GetColumn(ctx context.Context, arg GetColumnParams) (GetColumnRow, error)
 	// The board's label with this name, ignoring case.
@@ -152,6 +161,7 @@ type Querier interface {
 	GetReminder(ctx context.Context, arg GetReminderParams) (GetReminderRow, error)
 	GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTemplateRow, error)
 	GetVAPIDKeys(ctx context.Context) (GetVAPIDKeysRow, error)
+	InsertCalendarEvents(ctx context.Context, arg []InsertCalendarEventsParams) (int64, error)
 	// Two coreban processes making keys at once keep the first.
 	InsertVAPIDKeys(ctx context.Context, arg InsertVAPIDKeysParams) error
 	LabelOnBoard(ctx context.Context, arg LabelOnBoardParams) (uuid.UUID, error)
@@ -171,6 +181,12 @@ type Querier interface {
 	// Every template's labels on the board, each template's by name.
 	ListBoardTemplateLabels(ctx context.Context, boardID uuid.UUID) ([]ListBoardTemplateLabelsRow, error)
 	ListBoards(ctx context.Context, ownerID uuid.UUID) ([]ListBoardsRow, error)
+	// The owner's shown feeds' events that overlap [from_at, to_at) (timed)
+	// or [from_date, to_date) (all-day), by start.
+	ListCalendarEvents(ctx context.Context, arg ListCalendarEventsParams) ([]CalendarEvent, error)
+	// Calendar feeds (coreban#59). Every owner-facing statement is scoped by
+	// owner_id; the syncer's work by feed id.
+	ListCalendarFeeds(ctx context.Context, ownerID uuid.UUID) ([]ListCalendarFeedsRow, error)
 	// The column's cards in order, leaving out the card being placed and
 	// archived cards (a restored card returns to the bottom).
 	ListColumnPositions(ctx context.Context, arg ListColumnPositionsParams) ([]ListColumnPositionsRow, error)
@@ -222,6 +238,8 @@ type Querier interface {
 	// The week as an edit merges into it, held for the transaction; a week
 	// never written gets its row first.
 	LockBoardWeek(ctx context.Context, arg LockBoardWeekParams) (LockBoardWeekRow, error)
+	// The feed held for a fetch's result, if it still reads this address.
+	LockCalendarFeedAddress(ctx context.Context, arg LockCalendarFeedAddressParams) (uuid.UUID, error)
 	// The card's edit times as a change to its labels merges into them, held
 	// for the transaction.
 	LockCardLabels(ctx context.Context, arg LockCardLabelsParams) ([]byte, error)
@@ -334,6 +352,8 @@ type Querier interface {
 	// A browser subscribed again (new keys) or by another account takes the
 	// row over.
 	PutPushSubscription(ctx context.Context, arg PutPushSubscriptionParams) error
+	RecordCalendarError(ctx context.Context, arg RecordCalendarErrorParams) error
+	RecordCalendarSync(ctx context.Context, arg RecordCalendarSyncParams) error
 	RecordDelivery(ctx context.Context, arg RecordDeliveryParams) error
 	// Records a zone a token carried for an owner who has settings; a row
 	// already in that zone is left untouched.
@@ -341,6 +361,7 @@ type Querier interface {
 	RemoveLabel(ctx context.Context, arg RemoveLabelParams) error
 	// The caller has merged the edit by field_edited_at under LockBoardEdits.
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (RenameBoardRow, error)
+	RenameCalendarFeed(ctx context.Context, arg RenameCalendarFeedParams) error
 	// Spreads the column's cards (except the one being placed) back to 1..n
 	// in their current order. Only needed when repeated inserts between the
 	// same neighbours exhaust the gap between them.
@@ -349,6 +370,9 @@ type Querier interface {
 	// 1..n in their current order. Only needed when repeated moves between
 	// the same neighbours exhaust the gap between them.
 	RenumberColumns(ctx context.Context, arg RenumberColumnsParams) error
+	// A new address drops the old one's events and sync state, and is due
+	// for a fetch now.
+	ReplaceCalendarAddress(ctx context.Context, arg ReplaceCalendarAddressParams) (int64, error)
 	// An id already taken inserts nothing (no rows): the caller reads it back
 	// scoped to the owner.
 	ReserveAttachment(ctx context.Context, arg ReserveAttachmentParams) (Attachment, error)
@@ -399,6 +423,7 @@ type Querier interface {
 	TemplateLabels(ctx context.Context, templateID uuid.UUID) ([]TemplateLabelsRow, error)
 	// The caller has merged the edit by field_edited_at under LockBoardWeek.
 	UpdateBoardWeek(ctx context.Context, arg UpdateBoardWeekParams) error
+	UpdateCalendarFeed(ctx context.Context, arg UpdateCalendarFeedParams) (int64, error)
 	// set_due replaces the due (both fields; NULLs clear it), else it's kept.
 	UpdateCard(ctx context.Context, arg UpdateCardParams) (int64, error)
 	UpdateColumn(ctx context.Context, arg UpdateColumnParams) error

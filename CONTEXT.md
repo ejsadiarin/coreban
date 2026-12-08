@@ -106,6 +106,16 @@ _Avoid_: delay, postpone, remind later
 Where an owner's reminders are delivered: their own ntfy topic, and each device (browser) they turned Web Push on for, where a reminder shows as a CORE notification. Every reminder goes to all of them; one taken by any target counts as sent (ADR-0002).
 _Avoid_: channel, subscription, topic
 
+### Calendars
+
+**Calendar feed**:
+An external calendar the owner reads into Core by its iCal address, such as a Google calendar's secret address; any number, from any accounts, each with a name and colour and shown or hidden. The address is a secret: anyone holding it can read that calendar, so coreban never logs it or sends it back, naming it only by its host (and a Google calendar's id). Fetched every 15 minutes, and at once when added, given a new address, or synced by hand; a failed fetch keeps the last good events and says why. Only public addresses are fetched, never the homelab's own network. Read-only: nothing is written back (coreban#59).
+_Avoid_: subscription, sync, integration, linked calendar
+
+**Calendar event**:
+One occurrence read from a calendar feed: timed, or all-day over whole dates. A repeating event is expanded into its occurrences, from a year back to two years ahead. Not a card or reminder, and it never sends a notification.
+_Avoid_: appointment, meeting, entry
+
 ### Capture
 
 **Note**:

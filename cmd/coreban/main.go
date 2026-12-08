@@ -19,6 +19,7 @@ import (
 
 	"github.com/ejsadiarin/coreban/internal/attachment"
 	"github.com/ejsadiarin/coreban/internal/auth"
+	"github.com/ejsadiarin/coreban/internal/calfeed"
 	"github.com/ejsadiarin/coreban/internal/config"
 	"github.com/ejsadiarin/coreban/internal/db"
 	"github.com/ejsadiarin/coreban/internal/push"
@@ -89,6 +90,8 @@ func serve(ctx context.Context, cfg *config.Config) error {
 	api.Settings.Changed = dispatcher.Wake
 	api.Push.Changed = dispatcher.Wake
 	go dispatcher.Run(ctx)
+	// Calendar feeds are fetched in the background as they come due.
+	go calfeed.NewSyncer(api.Calendars.Store).Run(ctx)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

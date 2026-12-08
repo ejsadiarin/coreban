@@ -8,6 +8,7 @@ import (
 
 	"github.com/ejsadiarin/coreban/internal/attachment"
 	"github.com/ejsadiarin/coreban/internal/board"
+	"github.com/ejsadiarin/coreban/internal/calfeed"
 	"github.com/ejsadiarin/coreban/internal/export"
 	"github.com/ejsadiarin/coreban/internal/note"
 	"github.com/ejsadiarin/coreban/internal/push"
@@ -30,6 +31,8 @@ type Server struct {
 	Notes        *note.Handler
 	Attachments  *attachment.Handler
 	Export       *export.Handler
+	// Calendars reads the owner's external calendars (coreban#59).
+	Calendars *calfeed.Handler
 	// Weeks is the clock weekly boards plan and carry over by (ADR-0008),
 	// shared by every part that touches cards. Tests may move it.
 	Weeks *weeks.Clock
@@ -63,7 +66,8 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		Attachments: &attachment.Handler{Store: &attachment.Store{Pool: pool}, Quota: attachment.DefaultQuota},
 		// The kanban part of the official export (coregateway ADR-0008),
 		// held to the same reminder cap.
-		Export: &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }, Weeks: clock}},
+		Calendars: &calfeed.Handler{Store: &calfeed.Store{Pool: pool, Fetcher: &calfeed.Fetcher{}, Now: time.Now}, Zones: settingsStore},
+		Export:    &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }, Weeks: clock}},
 	}
 }
 

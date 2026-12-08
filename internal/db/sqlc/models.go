@@ -55,6 +55,33 @@ type BoardWeek struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
+type CalendarEvent struct {
+	FeedID      uuid.UUID          `json:"feed_id"`
+	Uid         string             `json:"uid"`
+	Title       string             `json:"title"`
+	Location    string             `json:"location"`
+	Description string             `json:"description"`
+	AllDay      bool               `json:"all_day"`
+	StartsAt    pgtype.Timestamptz `json:"starts_at"`
+	EndsAt      pgtype.Timestamptz `json:"ends_at"`
+	StartDate   pgtype.Date        `json:"start_date"`
+	EndDate     pgtype.Date        `json:"end_date"`
+}
+
+type CalendarFeed struct {
+	ID           uuid.UUID          `json:"id"`
+	OwnerID      uuid.UUID          `json:"owner_id"`
+	Name         string             `json:"name"`
+	Color        pgtype.Text        `json:"color"`
+	Address      string             `json:"address"`
+	Shown        bool               `json:"shown"`
+	LastSyncedAt pgtype.Timestamptz `json:"last_synced_at"`
+	LastError    pgtype.Text        `json:"last_error"`
+	NextSyncAt   pgtype.Timestamptz `json:"next_sync_at"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Card struct {
 	ID            uuid.UUID          `json:"id"`
 	BoardID       uuid.UUID          `json:"board_id"`
