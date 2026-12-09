@@ -24,8 +24,10 @@ type Occurrence struct {
 	Title       string
 	Location    string
 	Description string
-	AllDay      bool
-	Start, End  time.Time
+	// Link is the link to join it online, empty without one.
+	Link       string
+	AllDay     bool
+	Start, End time.Time
 }
 
 // Parsed is what one fetch of a feed read.
@@ -247,11 +249,14 @@ func single(ev ical.Event, uid string, floating *time.Location) (Occurrence, boo
 	if err != nil {
 		return Occurrence{}, false
 	}
+	location := strings.TrimSpace(textProp(ev.Props, ical.PropLocation))
+	description := strings.TrimSpace(textProp(ev.Props, ical.PropDescription))
 	o := Occurrence{
 		UID:         clip(uid, 500),
 		Title:       clip(strings.TrimSpace(textProp(ev.Props, ical.PropSummary)), maxTitle),
-		Location:    clip(strings.TrimSpace(textProp(ev.Props, ical.PropLocation)), maxLocation),
-		Description: clip(strings.TrimSpace(textProp(ev.Props, ical.PropDescription)), maxDescription),
+		Location:    clip(location, maxLocation),
+		Description: clip(description, maxDescription),
+		Link:        joinLink(ev.Props, location, description),
 		AllDay:      allDay,
 		Start:       start,
 	}

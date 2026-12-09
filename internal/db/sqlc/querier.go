@@ -211,7 +211,7 @@ type Querier interface {
 	ListBoards(ctx context.Context, ownerID uuid.UUID) ([]ListBoardsRow, error)
 	// The owner's shown feeds' events that overlap [from_at, to_at) (timed)
 	// or [from_date, to_date) (all-day), by start.
-	ListCalendarEvents(ctx context.Context, arg ListCalendarEventsParams) ([]CalendarEvent, error)
+	ListCalendarEvents(ctx context.Context, arg ListCalendarEventsParams) ([]ListCalendarEventsRow, error)
 	// Calendar feeds (coreban#59). Every owner-facing statement is scoped by
 	// owner_id; the syncer's work by feed id.
 	ListCalendarFeeds(ctx context.Context, ownerID uuid.UUID) ([]ListCalendarFeedsRow, error)

@@ -74,13 +74,13 @@ WHERE id = sqlc.arg(id);
 UPDATE calendar_feeds SET name = $2 WHERE id = $1;
 
 -- name: InsertCalendarEvents :copyfrom
-INSERT INTO calendar_events (feed_id, uid, title, location, description, all_day, starts_at, ends_at, start_date, end_date)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+INSERT INTO calendar_events (feed_id, uid, title, location, description, link, all_day, starts_at, ends_at, start_date, end_date)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
 
 -- name: ListCalendarEvents :many
 -- The owner's shown feeds' events that overlap [from_at, to_at) (timed)
 -- or [from_date, to_date) (all-day), by start.
-SELECT e.feed_id, e.uid, e.title, e.location, e.description, e.all_day,
+SELECT e.feed_id, e.uid, e.title, e.location, e.description, e.link, e.all_day,
        e.starts_at, e.ends_at, e.start_date, e.end_date
 FROM calendar_events e
 JOIN calendar_feeds f ON f.id = e.feed_id

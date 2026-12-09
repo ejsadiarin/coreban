@@ -113,7 +113,7 @@ An external calendar the owner reads into Core by its iCal address, such as a Go
 _Avoid_: subscription, sync, integration, linked calendar
 
 **Calendar event**:
-One occurrence read from a calendar feed: timed, or all-day over whole dates. A repeating event is expanded into its occurrences, from a year back to two years ahead. Not a card or reminder, and it never sends a notification.
+One occurrence read from a calendar feed: timed, or all-day over whole dates. It keeps its title, place and description, and the link to join it online when it has one: Google's conference link, its URL, or a meeting link found in its place or description (coreban#63). A repeating event is expanded into its occurrences, from a year back to two years ahead. Not a card or reminder, and it never sends a notification.
 _Avoid_: appointment, meeting, entry
 
 ### Capture

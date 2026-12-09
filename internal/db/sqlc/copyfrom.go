@@ -34,6 +34,7 @@ func (r iteratorForInsertCalendarEvents) Values() ([]interface{}, error) {
 		r.rows[0].Title,
 		r.rows[0].Location,
 		r.rows[0].Description,
+		r.rows[0].Link,
 		r.rows[0].AllDay,
 		r.rows[0].StartsAt,
 		r.rows[0].EndsAt,
@@ -47,5 +48,5 @@ func (r iteratorForInsertCalendarEvents) Err() error {
 }
 
 func (q *Queries) InsertCalendarEvents(ctx context.Context, arg []InsertCalendarEventsParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"calendar_events"}, []string{"feed_id", "uid", "title", "location", "description", "all_day", "starts_at", "ends_at", "start_date", "end_date"}, &iteratorForInsertCalendarEvents{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"calendar_events"}, []string{"feed_id", "uid", "title", "location", "description", "link", "all_day", "starts_at", "ends_at", "start_date", "end_date"}, &iteratorForInsertCalendarEvents{rows: arg})
 }

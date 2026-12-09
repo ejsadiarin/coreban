@@ -66,6 +66,7 @@ type CalendarEvent struct {
 	EndsAt      pgtype.Timestamptz `json:"ends_at"`
 	StartDate   pgtype.Date        `json:"start_date"`
 	EndDate     pgtype.Date        `json:"end_date"`
+	Link        string             `json:"link"`
 }
 
 type CalendarFeed struct {

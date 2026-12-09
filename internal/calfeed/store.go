@@ -50,9 +50,11 @@ type Event struct {
 	Title       string    `json:"title"`
 	Location    string    `json:"location"`
 	Description string    `json:"description"`
-	AllDay      bool      `json:"all_day"`
-	Start       string    `json:"start"`
-	End         string    `json:"end"`
+	// Link is the link to join it online, empty without one (coreban#63).
+	Link   string `json:"link"`
+	AllDay bool   `json:"all_day"`
+	Start  string `json:"start"`
+	End    string `json:"end"`
 }
 
 // Edit is a partial change to a feed; a nil field stays as it is.
@@ -221,7 +223,7 @@ func (s *Store) sync(ctx context.Context, id uuid.UUID, address string, adoptNam
 		rows := make([]dbgen.InsertCalendarEventsParams, len(parsed.Occurrences))
 		for i, o := range parsed.Occurrences {
 			r := dbgen.InsertCalendarEventsParams{FeedID: id, Uid: o.UID, Title: o.Title, Location: o.Location,
-				Description: o.Description, AllDay: o.AllDay}
+				Description: o.Description, Link: o.Link, AllDay: o.AllDay}
 			if o.AllDay {
 				r.StartDate = pgtype.Date{Time: o.Start, Valid: true}
 				r.EndDate = pgtype.Date{Time: o.End, Valid: true}
@@ -262,7 +264,7 @@ func (s *Store) Events(ctx context.Context, owner uuid.UUID, from, to time.Time,
 	}
 	out := make([]Event, len(rows))
 	for i, r := range rows {
-		e := Event{FeedID: r.FeedID, UID: r.Uid, Title: r.Title, Location: r.Location, Description: r.Description, AllDay: r.AllDay}
+		e := Event{FeedID: r.FeedID, UID: r.Uid, Title: r.Title, Location: r.Location, Description: r.Description, Link: r.Link, AllDay: r.AllDay}
 		if r.AllDay {
 			e.Start, e.End = r.StartDate.Time.Format(time.DateOnly), r.EndDate.Time.Format(time.DateOnly)
 		} else {

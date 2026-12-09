@@ -175,6 +175,7 @@ type InsertCalendarEventsParams struct {
 	Title       string             `json:"title"`
 	Location    string             `json:"location"`
 	Description string             `json:"description"`
+	Link        string             `json:"link"`
 	AllDay      bool               `json:"all_day"`
 	StartsAt    pgtype.Timestamptz `json:"starts_at"`
 	EndsAt      pgtype.Timestamptz `json:"ends_at"`
@@ -183,7 +184,7 @@ type InsertCalendarEventsParams struct {
 }
 
 const listCalendarEvents = `-- name: ListCalendarEvents :many
-SELECT e.feed_id, e.uid, e.title, e.location, e.description, e.all_day,
+SELECT e.feed_id, e.uid, e.title, e.location, e.description, e.link, e.all_day,
        e.starts_at, e.ends_at, e.start_date, e.end_date
 FROM calendar_events e
 JOIN calendar_feeds f ON f.id = e.feed_id
@@ -202,9 +203,23 @@ type ListCalendarEventsParams struct {
 	FromDate pgtype.Date        `json:"from_date"`
 }
 
+type ListCalendarEventsRow struct {
+	FeedID      uuid.UUID          `json:"feed_id"`
+	Uid         string             `json:"uid"`
+	Title       string             `json:"title"`
+	Location    string             `json:"location"`
+	Description string             `json:"description"`
+	Link        string             `json:"link"`
+	AllDay      bool               `json:"all_day"`
+	StartsAt    pgtype.Timestamptz `json:"starts_at"`
+	EndsAt      pgtype.Timestamptz `json:"ends_at"`
+	StartDate   pgtype.Date        `json:"start_date"`
+	EndDate     pgtype.Date        `json:"end_date"`
+}
+
 // The owner's shown feeds' events that overlap [from_at, to_at) (timed)
 // or [from_date, to_date) (all-day), by start.
-func (q *Queries) ListCalendarEvents(ctx context.Context, arg ListCalendarEventsParams) ([]CalendarEvent, error) {
+func (q *Queries) ListCalendarEvents(ctx context.Context, arg ListCalendarEventsParams) ([]ListCalendarEventsRow, error) {
 	rows, err := q.db.Query(ctx, listCalendarEvents,
 		arg.OwnerID,
 		arg.ToAt,
@@ -216,15 +231,16 @@ func (q *Queries) ListCalendarEvents(ctx context.Context, arg ListCalendarEvents
 		return nil, err
 	}
 	defer rows.Close()
-	items := []CalendarEvent{}
+	items := []ListCalendarEventsRow{}
 	for rows.Next() {
-		var i CalendarEvent
+		var i ListCalendarEventsRow
 		if err := rows.Scan(
 			&i.FeedID,
 			&i.Uid,
 			&i.Title,
 			&i.Location,
 			&i.Description,
+			&i.Link,
 			&i.AllDay,
 			&i.StartsAt,
 			&i.EndsAt,
