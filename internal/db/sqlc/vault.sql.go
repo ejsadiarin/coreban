@@ -12,6 +12,42 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const attachmentNamesFrom = `-- name: AttachmentNamesFrom :many
+SELECT lower(name)::text AS name FROM attachments
+WHERE attachments.owner_id = $1::uuid AND name IS NOT NULL AND starts_with(lower(name), lower($2::text))
+UNION
+SELECT lower(substr(path, length('attachments/') + 1))::text FROM vault_attachments
+WHERE starts_with(lower(path), lower('attachments/' || $2::text))
+`
+
+type AttachmentNamesFromParams struct {
+	Owner  uuid.UUID `json:"owner"`
+	Prefix string    `json:"prefix"`
+}
+
+// The names already taken in the vault's attachments folder that start
+// with prefix, lowercased: the owner's attachments' names (reserved ones
+// too) and the files the vault keeps there (coreban#64).
+func (q *Queries) AttachmentNamesFrom(ctx context.Context, arg AttachmentNamesFromParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, attachmentNamesFrom, arg.Owner, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimVault = `-- name: ClaimVault :execrows
 UPDATE vault
 SET owner_id = $1::uuid,

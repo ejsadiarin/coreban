@@ -3,8 +3,12 @@ package vault
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"path"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -29,6 +33,7 @@ type Handler struct {
 func (h *Handler) Mount(r chi.Router) {
 	r.Get("/", h.status)
 	r.Put("/", h.set)
+	r.Get("/free-name", h.freeName)
 }
 
 // workerGone is how long after it last marked the vault a worker counts
@@ -173,3 +178,37 @@ func (h *Handler) set(w http.ResponseWriter, r *http.Request) {
 }
 
 var errHeld = errors.New("the vault is held by another account")
+
+// freeName answers the first of name, "name 2", "name 3", … that nothing
+// in the vault's attachments folder holds yet, case aside: none of the
+// caller's attachments, reserved or attached, and no file the vault keeps
+// there. The worker numbers a clash the same way, so a page's text can
+// link an attachment by the name it gets on disk (coreban#64).
+func (h *Handler) freeName(w http.ResponseWriter, r *http.Request) {
+	owner, ok := admin(w, r)
+	if !ok {
+		return
+	}
+	name := r.URL.Query().Get("name")
+	if strings.TrimSpace(name) == "" || len(name) > 255 || strings.ContainsAny(name, `/\`) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "name must be a file name, without slashes")
+		return
+	}
+	ext := path.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	names, err := dbgen.New(h.Pool).AttachmentNamesFrom(r.Context(), dbgen.AttachmentNamesFromParams{Owner: owner, Prefix: base})
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to read the vault's names")
+		return
+	}
+	taken := make(map[string]bool, len(names))
+	for _, n := range names {
+		taken[n] = true
+	}
+	free := name
+	for i := 2; taken[strings.ToLower(free)]; i++ {
+		free = fmt.Sprintf("%s %d%s", base, i, ext)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	helper.RespondJSON(w, http.StatusOK, map[string]string{"name": free})
+}

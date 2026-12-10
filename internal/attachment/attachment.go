@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"unicode"
@@ -104,12 +105,23 @@ type Refusal struct {
 
 func (r *Refusal) Error() string { return r.Reason }
 
-// Check refuses a request for a file the Feed doesn't take.
+// Check refuses a request for a file the Feed doesn't take. An image or
+// video may be named too, as a page names what it embeds (coreban#64), by
+// a name ending in its type's extension, so the vault writes a file it
+// reads back as the same kind.
 func (r Request) Check() *Refusal {
-	if r.Kind != KindFile && r.Name != nil {
-		return &Refusal{Reason: "only a file has a name"}
+	if r.Kind != KindFile && r.Name != nil && !nameFits(*r.Name, r.ContentType) {
+		return &Refusal{Reason: fmt.Sprintf("an image or video's name must end in .%s", extensions[r.ContentType])}
 	}
 	return r.check(contentTypes[r.Kind])
+}
+
+// nameFits reports whether a media name ends in its content type's
+// extension (.jpg or .jpeg for a JPEG).
+func nameFits(name, contentType string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	want := extensions[contentType]
+	return want != "" && (ext == "."+want || (want == "jpg" && ext == ".jpeg"))
 }
 
 // CheckKept is Check for a file Core keeps without the web uploading it:

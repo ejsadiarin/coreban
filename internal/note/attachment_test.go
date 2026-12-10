@@ -156,7 +156,9 @@ func TestAnUploadLinkIsRefusedForAFileTheFeedDoesNotTake(t *testing.T) {
 		"a file named as a path":      {pdf(100, "../etc/report.pdf"), http.StatusBadRequest},
 		"a blank file name":           {pdf(100, "  "), http.StatusBadRequest},
 		"a file name over 255":        {pdf(100, strings.Repeat("a", 252)+".pdf"), http.StatusBadRequest},
-		"a name on an image":          {map[string]any{"kind": "image", "content_type": "image/webp", "size": 100, "name": "x.webp"}, http.StatusBadRequest},
+		"an image named off its type": {map[string]any{"kind": "image", "content_type": "image/webp", "size": 100, "name": "x.png"}, http.StatusBadRequest},
+		"a video named without one":   {map[string]any{"kind": "video", "content_type": "video/mp4", "size": 100, "name": "clip"}, http.StatusBadRequest},
+		"an image named as a path":    {map[string]any{"kind": "image", "content_type": "image/webp", "size": 100, "name": "a/x.webp"}, http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if rec := o.do(http.MethodPost, "/api/coreban/attachments", c.body); rec.Code != c.want {
@@ -169,6 +171,10 @@ func TestAnUploadLinkIsRefusedForAFileTheFeedDoesNotTake(t *testing.T) {
 	o.reserve(map[string]any{"kind": "image", "content_type": "image/gif", "size": 5 * mb})
 	o.reserve(map[string]any{"kind": "video", "content_type": "video/quicktime", "size": 25 * mb, "poster": map[string]any{"size": mb}})
 	o.reserve(pdf(25*mb, strings.Repeat("a", 251)+".pdf"))
+	// A page names what it embeds, an image or video too (coreban#64).
+	o.reserve(map[string]any{"kind": "image", "content_type": "image/webp", "size": 100, "name": "Trip plan 20261210-101500.webp"})
+	o.reserve(map[string]any{"kind": "image", "content_type": "image/gif", "size": 100, "name": "dance.GIF"})
+	o.reserve(map[string]any{"kind": "video", "content_type": "video/quicktime", "size": 100, "name": "Trip plan 20261210-101500.mov"})
 }
 
 func pdf(size int, name string) map[string]any {

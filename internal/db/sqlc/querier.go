@@ -28,6 +28,10 @@ type Querier interface {
 	AttachToNote(ctx context.Context, arg AttachToNoteParams) (int64, error)
 	// Whether any owner holds id. Says nothing more about it.
 	AttachmentIDTaken(ctx context.Context, id uuid.UUID) (bool, error)
+	// The names already taken in the vault's attachments folder that start
+	// with prefix, lowercased: the owner's attachments' names (reserved ones
+	// too) and the files the vault keeps there (coreban#64).
+	AttachmentNamesFrom(ctx context.Context, arg AttachmentNamesFromParams) ([]string, error)
 	// Bytes the owner stores or is uploading: posted attachments (archived
 	// notes included), unposted uploads, posters, and files queued for
 	// deletion that the bucket still holds.

@@ -79,3 +79,13 @@ ON CONFLICT (attachment_id) DO UPDATE SET path = EXCLUDED.path, hash = EXCLUDED.
 
 -- name: DeleteVaultAttachment :exec
 DELETE FROM vault_attachments WHERE attachment_id = $1 AND owner_id = $2;
+
+-- name: AttachmentNamesFrom :many
+-- The names already taken in the vault's attachments folder that start
+-- with prefix, lowercased: the owner's attachments' names (reserved ones
+-- too) and the files the vault keeps there (coreban#64).
+SELECT lower(name)::text AS name FROM attachments
+WHERE attachments.owner_id = @owner::uuid AND name IS NOT NULL AND starts_with(lower(name), lower(@prefix::text))
+UNION
+SELECT lower(substr(path, length('attachments/') + 1))::text FROM vault_attachments
+WHERE starts_with(lower(path), lower('attachments/' || @prefix::text));

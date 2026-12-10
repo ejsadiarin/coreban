@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -508,5 +509,109 @@ func TestOnlyAnAdminsPageTakesMoreAttachments(t *testing.T) {
 	r.admin.ok("POST", "/attachments", map[string]any{"kind": "image", "content_type": "image/webp", "size": 10}, &up)
 	if code, b := r.admin.do("POST", "/notes/"+plain.ID+"/attachments", map[string]any{"attachments": []string{up.ID}}); code != http.StatusConflict {
 		t.Fatalf("adding to a note that isn't a page = %d %s", code, b)
+	}
+}
+
+// attachAsTheWeb adds a file to a page as the web does when one is pasted
+// into it (coreban#64): reserved under the name the page gives it, put in
+// the bucket through its link, then added to the page.
+func (r *rig) attachAsTheWeb(id string, body map[string]any, data []byte) {
+	r.t.Helper()
+	body["size"] = len(data)
+	var up struct {
+		ID     string `json:"id"`
+		Upload struct {
+			URL     string            `json:"url"`
+			Method  string            `json:"method"`
+			Headers map[string]string `json:"headers"`
+		} `json:"upload"`
+	}
+	r.admin.ok("POST", "/attachments", body, &up)
+	req, err := http.NewRequest(up.Upload.Method, up.Upload.URL, bytes.NewReader(data))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for k, v := range up.Upload.Headers {
+		req.Header.Set(k, v)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		r.t.Fatalf("upload = %d", res.StatusCode)
+	}
+	r.admin.ok("POST", "/notes/"+id+"/attachments", map[string]any{"attachments": []string{up.ID}}, nil)
+}
+
+func (r *rig) freeName(name string) string {
+	r.t.Helper()
+	var got struct {
+		Name string `json:"name"`
+	}
+	r.admin.ok("GET", "/vault/free-name?name="+url.QueryEscape(name), nil, &got)
+	return got.Name
+}
+
+func TestAnAttachmentAPageLinksByNameStaysWhereTheTextPutsIt(t *testing.T) {
+	r := newRig(t)
+	n := r.page("# Trip plan\nDay one\nDay two")
+	name := "Trip plan 20261210-101500.webp"
+	if got := r.freeName(name); got != name {
+		t.Fatalf("free name = %q, want %q", got, name)
+	}
+	r.attachAsTheWeb(n.ID, map[string]any{"kind": "image", "content_type": "image/webp", "name": name}, pngBytes(t))
+	text := "# Trip plan\nDay one\n![](attachments/Trip%20plan%2020261210-101500.webp)\nDay two"
+	r.admin.ok("PATCH", "/notes/"+n.ID, map[string]any{"text": text}, nil)
+	r.pass()
+
+	if !r.exists("attachments/" + name) {
+		t.Fatalf("the attachment isn't in the vault under its name")
+	}
+	got := r.read("Trip plan.md")
+	if !strings.Contains(got, "\n"+text+"\n") || strings.Contains(got, "core:attachments") {
+		t.Fatalf("the link should stay in place, with no footer:\n%s", got)
+	}
+	// Read back, the file changes nothing: no second upload, the same text.
+	r.pass()
+	if a := r.note(n.ID); len(a.Attachments) != 1 || a.Attachments[0].Filename != name || a.Text != text {
+		t.Fatalf("after a second pass: %+v", a)
+	}
+	if got := r.freeName(name); got != "Trip plan 20261210-101500 2.webp" {
+		t.Fatalf("free name once taken = %q", got)
+	}
+}
+
+func TestAFreeNameIsNumberedPastTheVaultsAttachments(t *testing.T) {
+	r := newRig(t)
+	n := r.page("# Bills")
+	r.pass()
+	// A reserved upload holds its name, so two pasted at once don't clash.
+	r.admin.ok("POST", "/attachments", map[string]any{"kind": "file", "content_type": "application/pdf", "size": 10, "name": "invoice.pdf"}, nil)
+	if got := r.freeName("Invoice.pdf"); got != "Invoice 2.pdf" {
+		t.Fatalf("free name past a reserved upload = %q", got)
+	}
+	// A file the vault keeps holds its name too.
+	r.write("attachments/invoice 2.pdf", "%PDF-1.4")
+	r.write("Bills.md", strings.Replace(r.read("Bills.md"), "# Bills", "# Bills\n[invoice 2.pdf](attachments/invoice%202.pdf)", 1))
+	r.pass()
+	if a := r.note(n.ID); len(a.Attachments) != 1 {
+		t.Fatalf("the vault's file wasn't attached: %+v", a)
+	}
+	if got := r.freeName("invoice.pdf"); got != "invoice 3.pdf" {
+		t.Fatalf("free name past the vault's file = %q", got)
+	}
+	if got := r.freeName("report.pdf"); got != "report.pdf" {
+		t.Fatalf("a free name = %q", got)
+	}
+	for _, bad := range []string{"", "../x.pdf", "a/b.pdf"} {
+		if code, _ := r.admin.do("GET", "/vault/free-name?name="+url.QueryEscape(bad), nil); code != http.StatusBadRequest {
+			t.Errorf("free name of %q = %d", bad, code)
+		}
+	}
+	user := client{t, testharness.Router(t, testharness.Identity{Owner: uuid.New()})}
+	if code, _ := user.do("GET", "/vault/free-name?name=x.pdf", nil); code != http.StatusForbidden {
+		t.Errorf("a user's free name = %d", code)
 	}
 }
