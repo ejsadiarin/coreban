@@ -133,6 +133,12 @@ type Column struct {
 	FieldEditedAt []byte             `json:"field_edited_at"`
 }
 
+type Journal struct {
+	Singleton bool               `json:"singleton"`
+	OwnerID   pgtype.UUID        `json:"owner_id"`
+	BoundAt   pgtype.Timestamptz `json:"bound_at"`
+}
+
 type Label struct {
 	ID            uuid.UUID          `json:"id"`
 	BoardID       uuid.UUID          `json:"board_id"`

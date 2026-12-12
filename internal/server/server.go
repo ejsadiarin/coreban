@@ -10,6 +10,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/board"
 	"github.com/ejsadiarin/coreban/internal/calfeed"
 	"github.com/ejsadiarin/coreban/internal/export"
+	"github.com/ejsadiarin/coreban/internal/journal"
 	"github.com/ejsadiarin/coreban/internal/note"
 	"github.com/ejsadiarin/coreban/internal/push"
 	"github.com/ejsadiarin/coreban/internal/reminder"
@@ -36,6 +37,9 @@ type Server struct {
 	Calendars *calfeed.Handler
 	// Vault is an admin's setting for the page vault (coreban#60).
 	Vault *vault.Handler
+	// Journal is an admin's Obsidian journal, read from its folder
+	// (coregateway#177). Its folders are set by UseJournal.
+	Journal *journal.Handler
 	// Weeks is the clock weekly boards plan and carry over by (ADR-0008),
 	// shared by every part that touches cards. Tests may move it.
 	Weeks *weeks.Clock
@@ -71,8 +75,15 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		// held to the same reminder cap.
 		Calendars: &calfeed.Handler{Store: &calfeed.Store{Pool: pool, Fetcher: &calfeed.Fetcher{}, Now: time.Now}, Zones: settingsStore},
 		Vault:     &vault.Handler{Pool: pool, Now: time.Now},
+		Journal:   &journal.Handler{Pool: pool, Folder: &journal.Folder{Now: time.Now}},
 		Export:    &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }, Weeks: clock}},
 	}
+}
+
+// UseJournal reads the journal's entries from dir and its attachments
+// from assets.
+func (s *Server) UseJournal(dir, assets string) {
+	s.Journal.Folder.Dir, s.Journal.Folder.Assets = dir, assets
 }
 
 // UseAttachments keeps attachments in b, holding each owner (admins

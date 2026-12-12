@@ -55,6 +55,8 @@ type Querier interface {
 	// other cleaner takes them meanwhile; the bucket is called after this
 	// commits.
 	ClaimDeletions(ctx context.Context, arg ClaimDeletionsParams) ([]ClaimDeletionsRow, error)
+	// Makes owner the journal's holder, unless another account is.
+	ClaimJournal(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	// The earliest reminder of an owner with a notification target (an ntfy
 	// topic or a device subscribed to Web Push) whose
 	// moment has come, or (recurring) whose next occurrence was worked out in a
@@ -169,6 +171,8 @@ type Querier interface {
 	GetCalendarFeed(ctx context.Context, arg GetCalendarFeedParams) (GetCalendarFeedRow, error)
 	GetCard(ctx context.Context, arg GetCardParams) (GetCardRow, error)
 	GetColumn(ctx context.Context, arg GetColumnParams) (GetColumnRow, error)
+	// The journal's holder (coregateway#177): one account at a time.
+	GetJournalOwner(ctx context.Context) (pgtype.UUID, error)
 	// The board's label with this name, ignoring case.
 	GetLabelByName(ctx context.Context, arg GetLabelByNameParams) (GetLabelByNameRow, error)
 	GetNote(ctx context.Context, arg GetNoteParams) (Note, error)
@@ -411,6 +415,7 @@ type Querier interface {
 	RecordOwnerTimezone(ctx context.Context, arg RecordOwnerTimezoneParams) (int64, error)
 	// The worker's last problem, for Settings to show; NULL clears it.
 	RecordVaultError(ctx context.Context, arg RecordVaultErrorParams) error
+	ReleaseJournal(ctx context.Context, ownerID pgtype.UUID) (int64, error)
 	ReleaseVault(ctx context.Context, ownerID pgtype.UUID) (int64, error)
 	RemoveLabel(ctx context.Context, arg RemoveLabelParams) error
 	// The caller has merged the edit by field_edited_at under LockBoardEdits.

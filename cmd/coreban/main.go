@@ -73,6 +73,7 @@ func serve(ctx context.Context, cfg *config.Config) error {
 
 	api := server.New(pool, verifier.Middleware)
 	api.Reminders.Cap = cfg.ReminderCap
+	api.UseJournal(cfg.JournalDir, cfg.JournalAssetsDir)
 	if cfg.Bucket.Endpoint == "" {
 		slog.Warn("coreban-api: S3_ENDPOINT is not set; attachments are off")
 	} else {

@@ -1,0 +1,15 @@
+# The journal is read in place, not synced
+
+An admin keeps a journal in Obsidian: one Markdown file per entry, named `YYYYMMDD Title.md`, with Templater's `date` and `tags` front matter, and its images in the vault's shared assets folder, named after the entry by a rename plugin. They want to read and edit it in Pages (coregateway#177). Unlike pages, the journal already has a home, Obsidian, and a format that must not change. So coreban reads and writes the journal's folder directly, on every request: the entry's file name is its identity, its text is the whole file, and nothing about it is kept in the database but who holds it (the `journal` table, one account at a time, like the vault).
+
+The page vault (ADR-0009) syncs pages both ways because Core is their source of truth. Syncing the journal the same way would copy a personal journal into Postgres and its images into the attachment bucket, outside the homelab, and would write a `core_id` into every entry. Reading in place keeps one copy, in the owner's format, and Obsidian and Core always show the same file.
+
+- Edits carry the text they started from, as page edits do (ADR-0010). The same text applies; a file changed meanwhile merges line by line; a clash on the same lines leaves the file as Obsidian saved it and writes the edit beside it as a conflict copy file, so nothing is lost and nothing is decided for the owner.
+- New entries are named and dated as the Templater template does, in the owner's zone. The web picks the name, so a new entry can wait in the Outbox queue offline and repeat safely: making an entry that already holds the same text changes nothing.
+- A rename keeps the day and changes the title; attachments keep their names, which the text links. No `core_id` is written into entries: the name is the identity.
+- Attachments are served from disk to the holder only and saved there, named as the rename plugin names them. They never reach the bucket.
+- The holder must be an admin and must be the caller, never an account acted as.
+
+**Considered options**: syncing like the vault (a second copy of a personal journal, in the database and the bucket, and every file rewritten with a `core_id`); a one-time import (Obsidian's copy goes stale); a separate journal service (one more container and gateway route, for the same file code).
+
+**Consequences**: `coreban-api` needs the two folders mounted and runs as their owner; without them the journal says so and nothing else changes. Reads cost a directory listing and reading every entry for the list (well under a megabyte for a journal of hundreds of entries), with no cache to go stale. A rename made in Obsidian while an edit waits offline is found without an id in the file: the edit goes to the one entry whose file still holds the text it started from, and the web follows it to the new name. Renamed and edited there too, or matched by more than one file, the edit fails as gone and stays in the queue to copy from. The journal isn't part of the official export: it already lives as files.

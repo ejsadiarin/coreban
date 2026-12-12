@@ -48,6 +48,12 @@ type Config struct {
 	// VaultDir is the page vault's folder (VAULT_DIR, default /vault):
 	// only `coreban-api vault`, the coreban-vault-worker, uses it.
 	VaultDir string
+	// JournalDir and JournalAssetsDir are the journal's folders
+	// (JOURNAL_DIR, default /journal; JOURNAL_ASSETS_DIR, default /assets):
+	// coreban-api reads and writes them in place (coregateway#177). Without
+	// them mounted, the journal answers that its folder isn't there.
+	JournalDir       string
+	JournalAssetsDir string
 }
 
 // Load reads the environment, applying defaults for local development.
@@ -70,8 +76,10 @@ func Load() *Config {
 			SecretKey:      os.Getenv("S3_SECRET_ACCESS_KEY"),
 			Region:         getEnv("S3_REGION", "auto"),
 		},
-		AttachmentQuota: byteSize(getEnv("ATTACHMENT_QUOTA", "5GB")),
-		VaultDir:        getEnv("VAULT_DIR", "/vault"),
+		AttachmentQuota:  byteSize(getEnv("ATTACHMENT_QUOTA", "5GB")),
+		VaultDir:         getEnv("VAULT_DIR", "/vault"),
+		JournalDir:       getEnv("JOURNAL_DIR", "/journal"),
+		JournalAssetsDir: getEnv("JOURNAL_ASSETS_DIR", "/assets"),
 	}
 }
 
