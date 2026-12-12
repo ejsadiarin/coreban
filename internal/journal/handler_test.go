@@ -108,6 +108,14 @@ func TestOnlyTheHolderReadsAndWritesTheJournal(t *testing.T) {
 	alice.want("GET", base+"/assets/nope.png", "", http.StatusNotFound)
 	bob.want("GET", base+"/assets/"+url.PathEscape(asset), "", http.StatusForbidden)
 
+	bob.want("DELETE", base+"/entries/"+url.PathEscape("20261212 Sun"), "", http.StatusForbidden)
+	if rec := alice.do("DELETE", base+"/entries/"+url.PathEscape("20261212 Sun"), ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(filepath.Join(journalDir, ".trash", "20261212 Sun.md")); err != nil {
+		t.Fatalf("not in the trash: %v", err)
+	}
+
 	// Turned off, nobody reads it; bob may take it then.
 	alice.want("PUT", base, `{"on":false}`, http.StatusOK)
 	alice.want("GET", base+"/entries", "", http.StatusForbidden)

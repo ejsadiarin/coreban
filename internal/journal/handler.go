@@ -38,6 +38,7 @@ func (h *Handler) Mount(r chi.Router) {
 		r.Get("/entries/{name}", h.read)
 		r.Put("/entries/{name}", h.write)
 		r.Put("/entries/{name}/name", h.rename)
+		r.Delete("/entries/{name}", h.trash)
 		r.Get("/assets/{file}", h.asset)
 		r.Post("/assets", h.upload)
 	})
@@ -271,6 +272,15 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	helper.RespondJSON(w, status, done)
+}
+
+// trash deletes an entry: its file moves to the folder's .trash.
+func (h *Handler) trash(w http.ResponseWriter, r *http.Request) {
+	if err := h.Folder.Trash(param(r, "name")); err != nil {
+		h.refuse(w, err, "delete the entry")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {

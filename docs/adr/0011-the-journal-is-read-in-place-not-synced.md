@@ -7,6 +7,7 @@ The page vault (ADR-0009) syncs pages both ways because Core is their source of 
 - Edits carry the text they started from, as page edits do (ADR-0010). The same text applies; a file changed meanwhile merges line by line; a clash on the same lines leaves the file as Obsidian saved it and writes the edit beside it as a conflict copy file, so nothing is lost and nothing is decided for the owner.
 - New entries are named and dated as the Templater template does, in the owner's zone. The web picks the name, so a new entry can wait in the Outbox queue offline and repeat safely: making an entry that already holds the same text changes nothing.
 - A rename keeps the day and changes the title; attachments keep their names, which the text links. No `core_id` is written into entries: the name is the identity.
+- Deleting an entry moves its file into a hidden `.trash` folder inside the journal's folder, never erases it: neither Core nor Obsidian lists it there, and moving it back restores the entry. Obsidian's own vault-level trash is outside the folders coreban may reach. Attachments stay, as Obsidian leaves them.
 - Attachments are served from disk to the holder only and saved there, named as the rename plugin names them. They never reach the bucket.
 - The holder must be an admin and must be the caller, never an account acted as.
 

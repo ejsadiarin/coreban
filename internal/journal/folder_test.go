@@ -250,3 +250,31 @@ func TestAnEditFollowsAnEntryRenamedInTheFolder(t *testing.T) {
 		t.Errorf("ambiguous = %v", err)
 	}
 }
+
+func TestTrashMovesAnEntryAsideAndRepeatsQuietly(t *testing.T) {
+	f := folder(t)
+	put(t, f.Dir, "20261212 Gone.md", "first", time.Time{})
+	if err := f.Trash("20261212 Gone"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.Dir, ".trash", "20261212 Gone.md")); string(b) != "first" {
+		t.Fatalf("trashed = %q", b)
+	}
+	if err := f.Trash("20261212 Gone"); err != nil {
+		t.Errorf("repeat = %v", err)
+	}
+	// The same name deleted again keeps both.
+	put(t, f.Dir, "20261212 Gone.md", "second", time.Time{})
+	if err := f.Trash("20261212 Gone"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.Dir, ".trash", "20261212 Gone (deleted 20261212-010203).md")); string(b) != "second" {
+		t.Errorf("second trashed = %q", b)
+	}
+	if got, _ := f.List(nil); len(got) != 0 {
+		t.Errorf("trash listed: %+v", got)
+	}
+	if err := f.Trash("../x"); !errors.Is(err, ErrBadName) {
+		t.Errorf("bad name = %v", err)
+	}
+}

@@ -597,6 +597,43 @@ func (f *Folder) Rename(from, to string) (Full, error) {
 	return read(root, to)
 }
 
+// TrashDir is where a deleted entry goes, inside the journal's folder:
+// hidden, so neither Core nor Obsidian lists it, and kept, so moving the
+// file back restores the entry.
+const TrashDir = ".trash"
+
+// Trash deletes an entry by moving its file into TrashDir; a file of the
+// same name already there is kept, and the new one named with the time.
+// Its attachments stay, as Obsidian leaves them. Deleting an entry that
+// isn't there changes nothing, so the queue can send it again.
+func (f *Folder) Trash(name string) error {
+	if !ValidName(name) {
+		return ErrBadName
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	root, err := openRoot(f.Dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name + ".md")
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := root.Mkdir(TrashDir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	to := TrashDir + "/" + name + ".md"
+	if _, err := root.Lstat(to); err == nil {
+		to = fmt.Sprintf("%s/%s (deleted %s).md", TrashDir, name, f.now().UTC().Format("20060102-150405"))
+	}
+	return root.Rename(name+".md", to)
+}
+
 // writeFile writes b to name through a hidden file renamed over it, so
 // neither Obsidian nor Syncthing ever sees half a file.
 func writeFile(root *os.Root, name string, b []byte, mode fs.FileMode) error {
