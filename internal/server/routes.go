@@ -38,10 +38,33 @@ func (s *Server) Routes() chi.Router {
 		r.Route("/attachments", s.Attachments.Mount)
 		r.Route("/calendars", s.Calendars.Mount)
 		r.Route("/vault", s.Vault.Mount)
-		r.Route("/journal", s.Journal.Mount)
+		if s.journalForward != nil {
+			r.Mount("/journal", s.journalForward)
+		} else {
+			r.Route("/journal", s.Journal.Mount)
+		}
 		s.Export.Mount(r)
 	})
 
+	return r
+}
+
+// JournalRoutes builds the journal service's router (`coreban-api
+// journal`, coreban#71): the unauthenticated liveness check, and the
+// journal's routes under the same paths as the API's, behind the same
+// token check. coreban-api forwards them here unchanged.
+func (s *Server) JournalRoutes() chi.Router {
+	r := chi.NewRouter()
+	r.Use(requestIDMiddleware)
+	r.Use(slogMiddleware)
+	r.Use(middleware.Recoverer)
+	r.Use(middleware.GetHead)
+
+	r.Get("/health", s.liveness)
+	r.Route("/api/coreban/journal", func(r chi.Router) {
+		r.Use(s.authenticate)
+		s.Journal.Mount(r)
+	})
 	return r
 }
 

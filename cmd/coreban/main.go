@@ -1,7 +1,8 @@
 // Command coreban-api serves coreban's API behind the gateway. Run with the
 // argument `migrate` to apply pending migrations to MIGRATION_URL and exit,
-// or `vault` to run the coreban-vault-worker, which keeps an admin's pages
-// as Markdown files in VAULT_DIR (coreban#60).
+// `vault` to run the coreban-vault-worker, which keeps an admin's pages
+// as Markdown files in VAULT_DIR (coreban#60), or `journal` to serve the
+// journal from JOURNAL_DIR for coreban-api to forward to (coreban#71).
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"sync"
@@ -52,6 +54,8 @@ func main() {
 			run = migrate
 		case "vault":
 			run = keepVault
+		case "journal":
+			run = serveJournal
 		}
 	}
 	err := run(ctx, cfg)
@@ -97,7 +101,13 @@ func serve(ctx context.Context, cfg *config.Config) error {
 
 	api := server.New(pool, verifier.Middleware)
 	api.Reminders.Cap = cfg.ReminderCap
-	api.UseJournal(cfg.JournalDir, cfg.JournalAssetsDir)
+	if cfg.JournalURL != "" {
+		target, _ := url.Parse(cfg.JournalURL) // checked by ValidateServe
+		api.ForwardJournal(target)
+		slog.Info("coreban-api: the journal is served by the journal service", "url", cfg.JournalURL)
+	} else {
+		api.UseJournal(cfg.JournalDir, cfg.JournalAssetsDir)
+	}
 	if cfg.Bucket.Endpoint == "" {
 		slog.Warn("coreban-api: S3_ENDPOINT is not set; attachments are off")
 	} else {
@@ -134,6 +144,45 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		IdleTimeout:       time.Minute,
 	}
 	slog.Info("coreban-api listening", "port", cfg.Port)
+	return listen(ctx, srv)
+}
+
+// serveJournal runs the journal service (coreban#71): the only process
+// that reads and writes the journal's folders, so it runs on the node that
+// holds them, and coreban-api, holding none, can run anywhere. Several may
+// run on that node: each write takes the journal's database lock.
+func serveJournal(ctx context.Context, cfg *config.Config) error {
+	if err := cfg.ValidateJournal(); err != nil {
+		return err
+	}
+	verifier, err := auth.NewVerifier(auth.Config{
+		Issuer:   cfg.JWTIssuer,
+		Audience: cfg.JWTAudience,
+		JWKSURL:  cfg.JWTJWKSURL,
+	})
+	if err != nil {
+		return fmt.Errorf("establish JWT verification: %w", err)
+	}
+	pool, err := openPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	api := server.New(pool, verifier.Middleware)
+	api.UseJournal(cfg.JournalDir, cfg.JournalAssetsDir)
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           api.JournalRoutes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       time.Minute,
+	}
+	slog.Info("coreban-journal listening", "port", cfg.Port, "dir", cfg.JournalDir)
+	return listen(ctx, srv)
+}
+
+// listen serves srv until ctx ends, then lets requests under way finish
+// for up to shutdownGrace.
+func listen(ctx context.Context, srv *http.Server) error {
 	served := make(chan error, 1)
 	go func() { served <- srv.ListenAndServe() }()
 	select {
@@ -141,9 +190,9 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		return err // never listened
 	case <-ctx.Done():
 	}
-	// Stop taking requests and let those under way finish. Deferred calls
-	// then wait for the loops (already told to stop by ctx) and close the
-	// pool.
+	// Stop taking requests and let those under way finish. The caller's
+	// deferred calls then wait for its loops (already told to stop by ctx)
+	// and close the pool.
 	slog.Info("coreban-api: shutting down")
 	shut, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
 	defer cancel()

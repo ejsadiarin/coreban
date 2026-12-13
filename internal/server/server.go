@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,6 +41,9 @@ type Server struct {
 	// Journal is an admin's Obsidian journal, read from its folder
 	// (coregateway#177). Its folders are set by UseJournal.
 	Journal *journal.Handler
+	// journalForward, when set (ForwardJournal), serves the journal's
+	// routes from the journal service instead of Journal.
+	journalForward http.Handler
 	// Weeks is the clock weekly boards plan and carry over by (ADR-0008),
 	// shared by every part that touches cards. Tests may move it.
 	Weeks *weeks.Clock
@@ -84,6 +88,12 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 // from assets.
 func (s *Server) UseJournal(dir, assets string) {
 	s.Journal.Folder.Dir, s.Journal.Folder.Assets = dir, assets
+}
+
+// ForwardJournal serves the journal's routes from the journal service at
+// target instead of a folder of this process's own (coreban#71).
+func (s *Server) ForwardJournal(target *url.URL) {
+	s.journalForward = journal.Forward(target)
 }
 
 // UseAttachments keeps attachments in b, holding each owner (admins

@@ -54,6 +54,11 @@ type Config struct {
 	// them mounted, the journal answers that its folder isn't there.
 	JournalDir       string
 	JournalAssetsDir string
+	// JournalURL (JOURNAL_URL), when set, is the journal service
+	// (`coreban-api journal`, coreban#71): coreban-api then forwards the
+	// journal's routes to it and touches no folder itself, so it can run on
+	// any node. Unset, coreban-api reads JournalDir in place, as on Compose.
+	JournalURL string
 }
 
 // Load reads the environment, applying defaults for local development.
@@ -80,6 +85,7 @@ func Load() *Config {
 		VaultDir:         getEnv("VAULT_DIR", "/vault"),
 		JournalDir:       getEnv("JOURNAL_DIR", "/journal"),
 		JournalAssetsDir: getEnv("JOURNAL_ASSETS_DIR", "/assets"),
+		JournalURL:       os.Getenv("JOURNAL_URL"),
 	}
 }
 
@@ -87,6 +93,11 @@ func Load() *Config {
 func (c *Config) ValidateServe() error {
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("DATABASE_URL is required")
+	}
+	if c.JournalURL != "" {
+		if u, err := url.Parse(c.JournalURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("JOURNAL_URL must be an http(s) URL")
+		}
 	}
 	if c.ReminderCap == 0 {
 		return fmt.Errorf("REMINDER_CAP must be a positive whole number")
@@ -102,6 +113,16 @@ func (c *Config) ValidateServe() error {
 	}
 	if c.Bucket.Endpoint != "" && c.AttachmentQuota == 0 {
 		return fmt.Errorf("ATTACHMENT_QUOTA must be a size such as 5GB or 500MB")
+	}
+	return nil
+}
+
+// ValidateJournal reports settings `coreban-api journal` cannot run
+// without: it verifies the gateway's tokens and checks the journal's holder
+// in the database, like the API.
+func (c *Config) ValidateJournal() error {
+	if c.DatabaseURL == "" {
+		return fmt.Errorf("DATABASE_URL is required")
 	}
 	return nil
 }
