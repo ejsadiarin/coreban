@@ -90,7 +90,8 @@ type Querier interface {
 	// An id already taken inserts nothing (no rows): the caller reads it back
 	// scoped to the owner. field_edited_at is the create's edit times.
 	CreateBoard(ctx context.Context, arg CreateBoardParams) (CreateBoardRow, error)
-	CreateCalendarFeed(ctx context.Context, arg CreateCalendarFeedParams) error
+	// An id already taken inserts nothing (0 rows).
+	CreateCalendarFeed(ctx context.Context, arg CreateCalendarFeedParams) (int64, error)
 	// An id already taken inserts nothing (0 rows).
 	// week is NULL (the Backlog, or a continuous board's card) or a Monday.
 	CreateCard(ctx context.Context, arg CreateCardParams) (int64, error)

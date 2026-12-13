@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 // ErrNotFound is returned for a feed that is not the owner's.
@@ -107,13 +108,24 @@ func (s *Store) Get(ctx context.Context, owner, id uuid.UUID) (Feed, error) {
 	return feed(row), nil
 }
 
-// Create adds a feed for the owner, not yet fetched.
-func (s *Store) Create(ctx context.Context, owner uuid.UUID, name string, color *string, address string) (uuid.UUID, error) {
-	id := uuid.New()
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+// errIDTaken tells Create its insert found the id taken.
+var errIDTaken = errors.New("id taken")
+
+// Create adds a feed for the owner under id, not yet fetched. An id the
+// owner already holds is a resend (ADR-0007): nothing is created (created
+// false), so a retried request never adds a second feed. One another owner
+// holds is offline.ErrIDTaken.
+func (s *Store) Create(ctx context.Context, owner, id uuid.UUID, name string, color *string, address string) (created bool, err error) {
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		// Serialise an owner's creates so the cap holds.
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 59))", owner.String()); err != nil {
+			return err
+		}
+		// A resend counts once toward the cap.
+		if _, err := q.GetCalendarFeed(ctx, dbgen.GetCalendarFeedParams{ID: id, OwnerID: owner}); err == nil {
+			return errIDTaken
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		n, err := q.CountCalendarFeeds(ctx, owner)
@@ -123,9 +135,21 @@ func (s *Store) Create(ctx context.Context, owner uuid.UUID, name string, color 
 		if n >= MaxFeeds {
 			return ErrTooMany
 		}
-		return q.CreateCalendarFeed(ctx, dbgen.CreateCalendarFeedParams{ID: id, OwnerID: owner, Name: name, Color: text(color), Address: address})
+		k, err := q.CreateCalendarFeed(ctx, dbgen.CreateCalendarFeedParams{ID: id, OwnerID: owner, Name: name, Color: text(color), Address: address})
+		if err == nil && k == 0 {
+			return errIDTaken
+		}
+		return err
 	})
-	return id, err
+	if errors.Is(err, errIDTaken) {
+		// The owner's own resend, or another owner's id.
+		_, err = dbgen.New(s.Pool).GetCalendarFeed(ctx, dbgen.GetCalendarFeedParams{ID: id, OwnerID: owner})
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = offline.ErrIDTaken
+		}
+		return false, err
+	}
+	return err == nil, err
 }
 
 // Edit changes one of the owner's feeds and reports whether its address

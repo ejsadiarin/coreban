@@ -17,9 +17,11 @@ WHERE id = $1 AND owner_id = $2;
 -- name: CountCalendarFeeds :one
 SELECT count(*)::int FROM calendar_feeds WHERE owner_id = $1;
 
--- name: CreateCalendarFeed :exec
+-- name: CreateCalendarFeed :execrows
+-- An id already taken inserts nothing (0 rows).
 INSERT INTO calendar_feeds (id, owner_id, name, color, address)
-VALUES ($1, $2, $3, $4, $5);
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (id) DO NOTHING;
 
 -- name: UpdateCalendarFeed :execrows
 UPDATE calendar_feeds

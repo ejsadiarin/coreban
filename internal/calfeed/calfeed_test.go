@@ -271,3 +271,33 @@ func TestFeedsAreTheOwnersAndTheirRequestsAreChecked(t *testing.T) {
 		}
 	}
 }
+
+// A create resent with the same id (a cut request, the web's outbox, two
+// replicas) adds one feed; another owner's id is refused.
+func TestACreateResentWithItsIDAddsOneFeed(t *testing.T) {
+	cs := newCalendarServer(t, ics(dinner))
+	o, other := newOwner(t, cs, "UTC"), newOwner(t, cs, "UTC")
+	id := uuid.NewString()
+	body := map[string]any{"id": id, "address": cs.URL + "/a.ics"}
+
+	if rec := o.do(http.MethodPost, "/", body); rec.Code != http.StatusCreated || decode[feed](t, rec).ID != id {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	fetches := cs.fetches.Load()
+	rec := o.do(http.MethodPost, "/", body)
+	if rec.Code != http.StatusOK || decode[feed](t, rec).ID != id {
+		t.Fatalf("resend: %d %s, want 200 and the same feed", rec.Code, rec.Body)
+	}
+	if cs.fetches.Load() != fetches {
+		t.Errorf("a resend fetched the feed again")
+	}
+	if list := decode[[]feed](t, o.do(http.MethodGet, "/", nil)); len(list) != 1 {
+		t.Errorf("feeds = %d, want 1", len(list))
+	}
+	if rec := other.do(http.MethodPost, "/", body); rec.Code != http.StatusConflict {
+		t.Errorf("another owner's id: %d %s, want 409", rec.Code, rec.Body)
+	}
+	if rec := o.do(http.MethodPost, "/", map[string]any{"id": "nope", "address": cs.URL}); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad id: %d, want 400", rec.Code)
+	}
+}

@@ -62,9 +62,10 @@ func (q *Queries) CountCalendarFeeds(ctx context.Context, ownerID uuid.UUID) (in
 	return column_1, err
 }
 
-const createCalendarFeed = `-- name: CreateCalendarFeed :exec
+const createCalendarFeed = `-- name: CreateCalendarFeed :execrows
 INSERT INTO calendar_feeds (id, owner_id, name, color, address)
 VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (id) DO NOTHING
 `
 
 type CreateCalendarFeedParams struct {
@@ -75,15 +76,19 @@ type CreateCalendarFeedParams struct {
 	Address string      `json:"address"`
 }
 
-func (q *Queries) CreateCalendarFeed(ctx context.Context, arg CreateCalendarFeedParams) error {
-	_, err := q.db.Exec(ctx, createCalendarFeed,
+// An id already taken inserts nothing (0 rows).
+func (q *Queries) CreateCalendarFeed(ctx context.Context, arg CreateCalendarFeedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createCalendarFeed,
 		arg.ID,
 		arg.OwnerID,
 		arg.Name,
 		arg.Color,
 		arg.Address,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteCalendarFeed = `-- name: DeleteCalendarFeed :execrows

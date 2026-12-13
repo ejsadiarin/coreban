@@ -14,6 +14,7 @@ import (
 
 	"github.com/ejsadiarin/coreban/internal/board"
 	"github.com/ejsadiarin/coreban/internal/helper"
+	"github.com/ejsadiarin/coreban/internal/offline"
 )
 
 // Zones gives an owner's timezone, which events are read by day in.
@@ -87,6 +88,11 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "address is required")
 		return
 	}
+	id, _, err := offline.ParseID(req.ID)
+	if err != nil {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// Unnamed, a feed starts as its hint and takes the calendar's own
 	// name from its first fetch.
 	adopt := req.Name == nil
@@ -94,8 +100,17 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if req.Name != nil {
 		name = *req.Name
 	}
-	id, err := h.Store.Create(r.Context(), owner, name, req.Color, *req.Address)
+	created, err := h.Store.Create(r.Context(), owner, id, name, req.Color, *req.Address)
 	if respondError(w, err, "failed to add calendar") {
+		return
+	}
+	if !created {
+		// A resend of a create that already happened: answer with the
+		// feed as it stands, and leave its fetching to the syncer.
+		f, err := h.Store.Get(r.Context(), owner, id)
+		if !respondError(w, err, "failed to add calendar") {
+			helper.RespondJSON(w, http.StatusOK, f)
+		}
 		return
 	}
 	h.syncThenRespond(w, r, owner, id, adopt, http.StatusCreated)
@@ -200,6 +215,7 @@ func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
 // request is a feed create or edit: {"name", "color", "shown",
 // "address"}, each optional on an edit. color null is automatic.
 type request struct {
+	ID       *string // create only: the web's own id (ADR-0007)
 	Name     *string
 	SetColor bool
 	Color    *string
@@ -209,6 +225,7 @@ type request struct {
 
 func decode(w http.ResponseWriter, r *http.Request) (request, bool) {
 	var body struct {
+		ID      *string         `json:"id"`
 		Name    *string         `json:"name"`
 		Color   json.RawMessage `json:"color"`
 		Shown   *bool           `json:"shown"`
@@ -223,7 +240,7 @@ func decode(w http.ResponseWriter, r *http.Request) (request, bool) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, msg)
 		return request{}, false
 	}
-	req := request{Shown: body.Shown}
+	req := request{ID: body.ID, Shown: body.Shown}
 	if body.Name != nil {
 		name := strings.TrimSpace(*body.Name)
 		switch {
@@ -267,7 +284,7 @@ func respondError(w http.ResponseWriter, err error, msg string) bool {
 		return false
 	case errors.Is(err, ErrNotFound):
 		helper.RespondErrorJSON(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, ErrTooMany):
+	case errors.Is(err, ErrTooMany), errors.Is(err, offline.ErrIDTaken):
 		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	default:
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, msg)
