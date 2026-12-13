@@ -222,7 +222,12 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 // deliver sends a claimed occurrence and records how it went. A send that
 // may get through later is put back (and its error returned); any other
 // failure is recorded, not retried.
+//
+// The claim is already committed, so stopping half way would lose the
+// occurrence: deliver ignores ctx ending (SIGTERM) and finishes. Every
+// target's client has its own timeout, so it can't hold shutdown for long.
 func (d *Dispatcher) deliver(ctx context.Context, c claimed, now time.Time) error {
+	ctx = context.WithoutCancel(ctx)
 	late := now.Sub(c.at) > lateAfter
 	rec := dbgen.RecordDeliveryParams{ID: c.id, At: timestamptz(now), Late: late}
 	err := d.notifier.Notify(ctx, Notification{

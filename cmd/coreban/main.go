@@ -7,10 +7,14 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"sync"
+	"syscall"
 	"time"
 	// The runtime image ships without zoneinfo; embed it so every zone a
 	// token asserts loads the same everywhere.
@@ -30,8 +34,15 @@ import (
 	"github.com/ejsadiarin/coreban/internal/vault"
 )
 
+// shutdownGrace is how long serve waits, after SIGTERM, for requests under
+// way to finish. k3s sends SIGKILL 30 s after SIGTERM by default.
+const shutdownGrace = 20 * time.Second
+
 func main() {
-	ctx := context.Background()
+	// SIGTERM (a rolling update, `docker compose up` recreating the
+	// container) and Ctrl-C end ctx, so every loop stops where it safely can.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
 	cfg := config.Load()
 
 	run := serve
@@ -43,10 +54,16 @@ func main() {
 			run = keepVault
 		}
 	}
-	if err := run(ctx, cfg); err != nil {
+	err := run(ctx, cfg)
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		err = nil // asked to stop
+	}
+	if err != nil {
 		slog.Error("coreban-api: exiting", "error", err)
+		stop()
 		os.Exit(1)
 	}
+	slog.Info("coreban-api: stopped")
 }
 
 func serve(ctx context.Context, cfg *config.Config) error {
@@ -71,6 +88,13 @@ func serve(ctx context.Context, cfg *config.Config) error {
 	}
 	defer pool.Close()
 
+	// The background loops run until ctx ends; serve waits for them, so a
+	// reminder already claimed is sent and recorded before the process exits.
+	var loops sync.WaitGroup
+	defer loops.Wait()
+	ctx, stopLoops := context.WithCancel(ctx) // also when serve fails
+	defer stopLoops()
+
 	api := server.New(pool, verifier.Middleware)
 	api.Reminders.Cap = cfg.ReminderCap
 	api.UseJournal(cfg.JournalDir, cfg.JournalAssetsDir)
@@ -84,7 +108,7 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		api.UseAttachments(bucket, cfg.AttachmentQuota)
 		cleaner := attachment.NewCleaner(pool, bucket, time.Now)
 		api.UseCleaner(cleaner)
-		go cleaner.Run(ctx)
+		loops.Go(func() { cleaner.Run(ctx) })
 	}
 	// Reminders go to every target an owner has: their ntfy topic, when
 	// coreban has an ntfy server, and each device subscribed to Web Push.
@@ -98,9 +122,10 @@ func serve(ctx context.Context, cfg *config.Config) error {
 	api.Reminders.Changed = dispatcher.Wake
 	api.Settings.Changed = dispatcher.Wake
 	api.Push.Changed = dispatcher.Wake
-	go dispatcher.Run(ctx)
+	loops.Go(func() { dispatcher.Run(ctx) })
 	// Calendar feeds are fetched in the background as they come due.
-	go calfeed.NewSyncer(api.Calendars.Store).Run(ctx)
+	syncer := calfeed.NewSyncer(api.Calendars.Store)
+	loops.Go(func() { syncer.Run(ctx) })
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -109,7 +134,23 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		IdleTimeout:       time.Minute,
 	}
 	slog.Info("coreban-api listening", "port", cfg.Port)
-	return srv.ListenAndServe()
+	served := make(chan error, 1)
+	go func() { served <- srv.ListenAndServe() }()
+	select {
+	case err := <-served:
+		return err // never listened
+	case <-ctx.Done():
+	}
+	// Stop taking requests and let those under way finish. Deferred calls
+	// then wait for the loops (already told to stop by ctx) and close the
+	// pool.
+	slog.Info("coreban-api: shutting down")
+	shut, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+	defer cancel()
+	if err := srv.Shutdown(shut); err != nil {
+		return fmt.Errorf("shut down: %w", err)
+	}
+	return nil
 }
 
 // keepVault runs the coreban-vault-worker: one replica, on the machine
