@@ -281,4 +281,5 @@ type VaultPage struct {
 	NoteUpdatedAt pgtype.Timestamptz `json:"note_updated_at"`
 	NamedFor      string             `json:"named_for"`
 	Base          pgtype.Text        `json:"base"`
+	FileMtime     pgtype.Timestamptz `json:"file_mtime"`
 }

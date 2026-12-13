@@ -458,7 +458,11 @@ func (p *pass) inbound(ctx context.Context) error {
 				p.problem("%v", err)
 				continue
 			}
-			if h != row.Hash && !inArchive(rel) {
+			switch {
+			case h == row.Hash || inArchive(rel):
+			case p.older(row, rel):
+				p.keepStale(ctx, row, rel, b, h)
+			default:
 				p.edit(ctx, row, rel, b, h, p.editedAt(rel))
 			}
 			continue
@@ -528,6 +532,14 @@ func (p *pass) inbound(ctx context.Context) error {
 			kept++
 		}
 		if !found[r.NoteID] && !there {
+			if _, saw := p.w.cache[r.Path]; !saw && !inArchive(r.Path) {
+				// This process never saw the file, so it can't tell a file
+				// deleted from one a stale or partial folder never had
+				// (coreban#66): outbound writes it again rather than
+				// archiving its page. One deleted while no worker ran comes
+				// back once; delete it again, or archive the page in Core.
+				continue
+			}
 			missing = append(missing, r)
 			if !inArchive(r.Path) {
 				lost++
@@ -559,9 +571,55 @@ func (p *pass) inbound(ctx context.Context) error {
 	return nil
 }
 
+// save records what the vault holds for a page. The file's time, if it is
+// later than the one recorded, becomes the time a change must come after
+// to be read as an edit (older).
 func (p *pass) save(ctx context.Context, row dbgen.VaultPage) error {
 	row.OwnerID = p.owner
+	if info, ok := p.files[row.Path]; ok && (!row.FileMtime.Valid || info.ModTime().After(row.FileMtime.Time)) {
+		row.FileMtime = ts(info.ModTime())
+	}
 	return p.q.SaveVaultPage(ctx, dbgen.SaveVaultPageParams(row))
+}
+
+// older is whether a page's file, found changed, is older than the file
+// the worker last wrote or read there: a copy from before Core's last
+// write (a worker started on a folder that is out of date, coreban#66),
+// not an edit. Syncthing keeps a file's time, so an edit made on another
+// device after the worker's write is newer and passes.
+func (p *pass) older(row dbgen.VaultPage, rel string) bool {
+	return row.FileMtime.Valid && p.files[rel].ModTime().Before(row.FileMtime.Time)
+}
+
+// keepStale handles a page's file that changed but is older than what the
+// worker last saw there. Its text could be an old version (which would
+// revert the page, since the merge base is Core's current text) or an
+// edit from a device whose clock is behind, so it is neither applied nor
+// lost: it becomes a conflict copy of the page, and outbound writes the
+// page's text back over the file.
+func (p *pass) keepStale(ctx context.Context, row dbgen.VaultPage, rel string, b []byte, h string) {
+	if text, err := note.CleanPageText(parse(b).text); err == nil {
+		n, err := p.w.Notes.Get(ctx, p.owner, row.NoteID)
+		switch {
+		case errors.Is(err, note.ErrNotFound):
+			// Gone from Core: outbound removes the file's row.
+		case err != nil:
+			p.problem("%s: %v", rel, err)
+			return
+		case n.Text != text:
+			id := uuid.NewSHA1(conflictCopies, []byte(rel+"\x00"+h))
+			if err := p.w.Notes.KeepConflict(ctx, p.owner, row.NoteID, id, text, p.editedAt(rel)); err != nil {
+				p.problem("%s: %v", rel, err)
+				return
+			}
+			p.problem("%s was older than the file Core last wrote there, so it was kept as a conflict copy and the page's text written back", rel)
+		}
+	}
+	// A stamp that matches no page has outbound write the page again.
+	row.NoteUpdatedAt = ts(time.Unix(0, 0))
+	if err := p.save(ctx, row); err != nil {
+		p.problem("%s: %v", rel, err)
+	}
 }
 
 // edit applies a file to its page. Where the file is decides whether the
