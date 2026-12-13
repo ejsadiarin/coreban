@@ -1138,7 +1138,7 @@ func (q *Queries) PartQueuedKeys(ctx context.Context, keys []string) ([]string, 
 }
 
 const partReminders = `-- name: PartReminders :many
-SELECT id, owner_id, message, starts_at, next_fire_at, last_delivery_at, last_delivery_late, last_delivery_error, created_at, updated_at, rrule, local_start, next_tz, card_id, field_edited_at, send_late FROM reminders WHERE owner_id = $1 ORDER BY created_at, id
+SELECT id, owner_id, message, starts_at, next_fire_at, last_delivery_at, last_delivery_late, last_delivery_error, created_at, updated_at, rrule, local_start, next_tz, card_id, field_edited_at, send_late, last_claimed_at FROM reminders WHERE owner_id = $1 ORDER BY created_at, id
 `
 
 func (q *Queries) PartReminders(ctx context.Context, ownerID uuid.UUID) ([]Reminder, error) {
@@ -1167,6 +1167,7 @@ func (q *Queries) PartReminders(ctx context.Context, ownerID uuid.UUID) ([]Remin
 			&i.CardID,
 			&i.FieldEditedAt,
 			&i.SendLate,
+			&i.LastClaimedAt,
 		); err != nil {
 			return nil, err
 		}

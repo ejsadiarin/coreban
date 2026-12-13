@@ -18,7 +18,8 @@ type Querier interface {
 	// Gives an admin's page more uploads after it was posted (coreban#60),
 	// after the ones it holds (from), in the order the ids were given.
 	AddToNote(ctx context.Context, arg AddToNoteParams) (int64, error)
-	// Claiming an occurrence uses up a late send.
+	// Claiming an occurrence uses up a late send. claimed_at, when set, is the
+	// occurrence claimed for sending (or skipped as paused).
 	AdvanceReminder(ctx context.Context, arg AdvanceReminderParams) error
 	ApplyLabel(ctx context.Context, arg ApplyLabelParams) error
 	ArchiveCard(ctx context.Context, id uuid.UUID) error

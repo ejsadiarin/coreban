@@ -14,24 +14,32 @@ import (
 
 const advanceReminder = `-- name: AdvanceReminder :exec
 UPDATE reminders
-SET next_fire_at = $1, next_tz = $2, send_late = false
-WHERE id = $3
+SET next_fire_at = $1, next_tz = $2, send_late = false,
+    last_claimed_at = COALESCE($3, last_claimed_at)
+WHERE id = $4
 `
 
 type AdvanceReminderParams struct {
 	NextFireAt pgtype.Timestamptz `json:"next_fire_at"`
 	NextTz     pgtype.Text        `json:"next_tz"`
+	ClaimedAt  pgtype.Timestamptz `json:"claimed_at"`
 	ID         uuid.UUID          `json:"id"`
 }
 
-// Claiming an occurrence uses up a late send.
+// Claiming an occurrence uses up a late send. claimed_at, when set, is the
+// occurrence claimed for sending (or skipped as paused).
 func (q *Queries) AdvanceReminder(ctx context.Context, arg AdvanceReminderParams) error {
-	_, err := q.db.Exec(ctx, advanceReminder, arg.NextFireAt, arg.NextTz, arg.ID)
+	_, err := q.db.Exec(ctx, advanceReminder,
+		arg.NextFireAt,
+		arg.NextTz,
+		arg.ClaimedAt,
+		arg.ID,
+	)
 	return err
 }
 
 const claimOccurrence = `-- name: ClaimOccurrence :one
-SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
+SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.last_claimed_at, r.send_late,
        r.card_id, k.board_id AS card_board_id,
        (SELECT d.id FROM columns d WHERE d.board_id = k.board_id AND d.status = 'done'
         ORDER BY d.position, d.id LIMIT 1) AS done_column_id,
@@ -57,6 +65,7 @@ type ClaimOccurrenceRow struct {
 	NextFireAt     pgtype.Timestamptz `json:"next_fire_at"`
 	NextTz         pgtype.Text        `json:"next_tz"`
 	LastDeliveryAt pgtype.Timestamptz `json:"last_delivery_at"`
+	LastClaimedAt  pgtype.Timestamptz `json:"last_claimed_at"`
 	SendLate       bool               `json:"send_late"`
 	CardID         pgtype.UUID        `json:"card_id"`
 	CardBoardID    pgtype.UUID        `json:"card_board_id"`
@@ -86,6 +95,7 @@ func (q *Queries) ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (
 		&i.NextFireAt,
 		&i.NextTz,
 		&i.LastDeliveryAt,
+		&i.LastClaimedAt,
 		&i.SendLate,
 		&i.CardID,
 		&i.CardBoardID,

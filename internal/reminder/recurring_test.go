@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/ejsadiarin/coreban/internal/reminder"
 )
 
 func (o owner) createScheduled(message string, sched map[string]any) item {
@@ -305,5 +307,50 @@ func TestMovingToAZoneWithTheSameOffsetRightAfterASendDoesNotRepeatIt(t *testing
 	tickAt(t, context.Background(), n, at.Add(30*time.Second))
 	if got := sends(n, topic, manila); !slices.Equal(got, []string{"Mon 2027-05-03 07:00 PST"}) {
 		t.Errorf("sends = %v, want the 07:00 once", got)
+	}
+}
+
+// blocked is a notifier that holds each send until released, as a slow
+// ntfy server or device would.
+type blocked struct {
+	inbox
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blocked) Notify(ctx context.Context, msg reminder.Notification) error {
+	b.entered <- struct{}{}
+	<-b.release
+	return b.inbox.Notify(ctx, msg)
+}
+
+// coreban#68: one dispatcher is still sending an occurrence when the owner
+// moves to a zone with the same offset; another dispatcher re-anchoring
+// the reminder must not find that occurrence due and send it again.
+func TestAZoneMoveWhileAnotherDispatcherIsSendingDoesNotRepeatIt(t *testing.T) {
+	o, topic := subscribed(t, "Asia/Manila")
+	manila := mustLoad(t, "Asia/Manila")
+	o.createScheduled("once a day", daily("07:00"))
+	at := time.Date(2027, 5, 3, 7, 0, 0, 0, manila)
+
+	a := &blocked{entered: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tickAt(t, context.Background(), a, at)
+	}()
+	<-a.entered // A has claimed 07:00 and is sending it
+
+	o.inZone("Asia/Singapore").list() // also +08:00; coreban sees it
+	b := &inbox{}
+	tickAt(t, context.Background(), b, at.Add(30*time.Second))
+	close(a.release)
+	<-done
+
+	if got := sends(b, topic, manila); len(got) != 0 {
+		t.Errorf("the second dispatcher sent %v, want nothing", got)
+	}
+	if got := sends(&a.inbox, topic, manila); !slices.Equal(got, []string{"Mon 2027-05-03 07:00 PST"}) {
+		t.Errorf("the first dispatcher sent %v, want the 07:00 once", got)
 	}
 }

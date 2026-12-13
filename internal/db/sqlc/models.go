@@ -246,6 +246,7 @@ type Reminder struct {
 	CardID            pgtype.UUID        `json:"card_id"`
 	FieldEditedAt     []byte             `json:"field_edited_at"`
 	SendLate          bool               `json:"send_late"`
+	LastClaimedAt     pgtype.Timestamptz `json:"last_claimed_at"`
 }
 
 type VapidKey struct {

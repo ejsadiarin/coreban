@@ -86,7 +86,7 @@ DELETE FROM reminders WHERE id = $1 AND owner_id = $2;
 -- paused: its card is completed (Done) or archived, so this occurrence is
 -- skipped, not sent. done_column_id: the card's board's first Done column,
 -- which a notification's Done action moves the card to (coreban#57).
-SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.send_late,
+SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.last_claimed_at, r.send_late,
        r.card_id, k.board_id AS card_board_id,
        (SELECT d.id FROM columns d WHERE d.board_id = k.board_id AND d.status = 'done'
         ORDER BY d.position, d.id LIMIT 1) AS done_column_id,
@@ -103,9 +103,11 @@ LIMIT 1
 FOR UPDATE OF r SKIP LOCKED;
 
 -- name: AdvanceReminder :exec
--- Claiming an occurrence uses up a late send.
+-- Claiming an occurrence uses up a late send. claimed_at, when set, is the
+-- occurrence claimed for sending (or skipped as paused).
 UPDATE reminders
-SET next_fire_at = sqlc.narg(next_fire_at), next_tz = sqlc.narg(next_tz), send_late = false
+SET next_fire_at = sqlc.narg(next_fire_at), next_tz = sqlc.narg(next_tz), send_late = false,
+    last_claimed_at = COALESCE(sqlc.narg(claimed_at), last_claimed_at)
 WHERE id = sqlc.arg(id);
 
 -- name: RestoreReminder :exec

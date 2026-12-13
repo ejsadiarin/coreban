@@ -192,21 +192,27 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 			}
 			// From the stored occurrence, unless it was missed or worked out
 			// in a zone the owner has left; never at or before the last
-			// send, so moving zones can't repeat it.
+			// occurrence claimed or sent, so moving zones can't repeat it,
+			// even while another dispatcher is still sending that one
+			// (coreban#68: the claim commits before the send, the delivery
+			// record only after).
 			// A reminder made offline sends its stored time late, once
 			// (send_late, ADR-0007).
 			from := now.Add(-lateAfter)
 			if row.NextTz.String == row.Timezone && (row.NextFireAt.Time.After(from) || row.SendLate) {
 				from = row.NextFireAt.Time
 			}
-			if row.LastDeliveryAt.Valid && !from.After(row.LastDeliveryAt.Time) {
-				from = row.LastDeliveryAt.Time.Add(time.Second)
+			for _, last := range []pgtype.Timestamptz{row.LastDeliveryAt, row.LastClaimedAt} {
+				if last.Valid && !from.After(last.Time) {
+					from = last.Time.Add(time.Second)
+				}
 			}
 			c.at = r.next(from, loc)
 			next := c.at
 			if due := !c.at.After(now); due {
 				next = r.next(c.at.Add(time.Second), loc)
 				c.send = !row.Paused
+				advance.ClaimedAt = timestamptz(c.at)
 			}
 			advance.NextFireAt = timestamptz(next)
 			advance.NextTz = pgtype.Text{String: row.Timezone, Valid: true}
