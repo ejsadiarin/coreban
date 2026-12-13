@@ -86,18 +86,18 @@ func TestListReadsFrontMatterAndSortsNewestFirst(t *testing.T) {
 func TestWriteMakesAnEntryOnceAndRefusesAClash(t *testing.T) {
 	f := folder(t)
 	text := "---\ndate: 2026-12-12T9:05\ntags: []\n---\n\n"
-	w, err := f.Write("20261212 Today", text, nil)
+	w, err := f.Write(t.Context(), "20261212 Today", text, nil)
 	if err != nil || !w.Created || w.Entry.Text != text {
 		t.Fatalf("create = %+v, %v", w, err)
 	}
 	// The queue sending it again changes nothing.
-	if w, err = f.Write("20261212 Today", text, nil); err != nil || w.Created {
+	if w, err = f.Write(t.Context(), "20261212 Today", text, nil); err != nil || w.Created {
 		t.Fatalf("repeat = %+v, %v", w, err)
 	}
-	if _, err = f.Write("20261212 Today", "other", nil); !errors.Is(err, ErrExists) {
+	if _, err = f.Write(t.Context(), "20261212 Today", "other", nil); !errors.Is(err, ErrExists) {
 		t.Fatalf("clash = %v", err)
 	}
-	if _, err = f.Write("20261212 today", "other", nil); !errors.Is(err, ErrExists) {
+	if _, err = f.Write(t.Context(), "20261212 today", "other", nil); !errors.Is(err, ErrExists) {
 		t.Fatalf("clash by case = %v", err)
 	}
 	if left, _ := os.ReadDir(f.Dir); len(left) != 1 {
@@ -110,23 +110,23 @@ func TestWriteEditsMergesOrKeepsAConflictCopy(t *testing.T) {
 	base := "a\nb\nc\n"
 	put(t, f.Dir, "20261212 E.md", base, time.Time{})
 
-	if w, err := f.Write("20261212 E", "A\nb\nc\n", ptr(base)); err != nil || w.Merged || w.Entry.Text != "A\nb\nc\n" {
+	if w, err := f.Write(t.Context(), "20261212 E", "A\nb\nc\n", ptr(base)); err != nil || w.Merged || w.Entry.Text != "A\nb\nc\n" {
 		t.Fatalf("plain edit = %+v, %v", w, err)
 	}
 	// Edited in Obsidian meanwhile, on another line: both stay.
-	w, err := f.Write("20261212 E", "a\nb\nC\n", ptr(base))
+	w, err := f.Write(t.Context(), "20261212 E", "a\nb\nC\n", ptr(base))
 	if err != nil || !w.Merged || w.Entry.Text != "A\nb\nC\n" {
 		t.Fatalf("merge = %+v, %v", w, err)
 	}
 	// The same line both ways: the file keeps its text, the edit is a copy.
-	w, err = f.Write("20261212 E", "Z\nb\nc\n", ptr(base))
+	w, err = f.Write(t.Context(), "20261212 E", "Z\nb\nc\n", ptr(base))
 	if err != nil || w.ConflictCopy != "20261212 E (conflict copy 20261212-010203)" || w.Entry.Text != "A\nb\nC\n" {
 		t.Fatalf("clash = %+v, %v", w, err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(f.Dir, w.ConflictCopy+".md")); string(b) != "Z\nb\nc\n" {
 		t.Errorf("conflict copy = %q", b)
 	}
-	if _, err := f.Write("20261212 Gone", "x", ptr("y")); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Write(t.Context(), "20261212 Gone", "x", ptr("y")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("edit of a missing entry = %v", err)
 	}
 }
@@ -135,17 +135,17 @@ func TestRenameMovesTheFileAndRepeatsQuietly(t *testing.T) {
 	f := folder(t)
 	put(t, f.Dir, "20261212 Old.md", "x", time.Time{})
 	put(t, f.Dir, "20261211 Other.md", "y", time.Time{})
-	full, err := f.Rename("20261212 Old", "20261212 New")
+	full, err := f.Rename(t.Context(), "20261212 Old", "20261212 New")
 	if err != nil || full.Name != "20261212 New" || full.Text != "x" {
 		t.Fatalf("rename = %+v, %v", full, err)
 	}
-	if _, err := f.Rename("20261212 Old", "20261212 New"); err != nil {
+	if _, err := f.Rename(t.Context(), "20261212 Old", "20261212 New"); err != nil {
 		t.Errorf("repeat = %v", err)
 	}
-	if _, err := f.Rename("20261212 New", "20261211 other"); !errors.Is(err, ErrExists) {
+	if _, err := f.Rename(t.Context(), "20261212 New", "20261211 other"); !errors.Is(err, ErrExists) {
 		t.Errorf("onto another = %v", err)
 	}
-	if _, err := f.Rename("20261212 New", "../escape"); !errors.Is(err, ErrBadName) {
+	if _, err := f.Rename(t.Context(), "20261212 New", "../escape"); !errors.Is(err, ErrBadName) {
 		t.Errorf("bad name = %v", err)
 	}
 }
@@ -174,11 +174,11 @@ func TestNamesStayInsideTheFolder(t *testing.T) {
 func TestAddAssetNamesItAfterTheEntry(t *testing.T) {
 	f := folder(t)
 	manila, _ := time.LoadLocation("Asia/Manila")
-	name, err := f.AddAsset("20261212 Today", ".PNG", manila, strings.NewReader("png"))
+	name, err := f.AddAsset(t.Context(), "20261212 Today", ".PNG", manila, strings.NewReader("png"))
 	if err != nil || name != "20261212 Today-20261212090203456.png" {
 		t.Fatalf("add = %q, %v", name, err)
 	}
-	again, _ := f.AddAsset("20261212 Today", ".png", manila, strings.NewReader("png"))
+	again, _ := f.AddAsset(t.Context(), "20261212 Today", ".png", manila, strings.NewReader("png"))
 	if again != "20261212 Today-20261212090203457.png" {
 		t.Errorf("second = %q", again)
 	}
@@ -187,10 +187,10 @@ func TestAddAssetNamesItAfterTheEntry(t *testing.T) {
 		t.Fatalf("open = %v", err)
 	}
 	fh.Close()
-	if _, err := f.AddAsset("20261212 Today", ".exe", nil, strings.NewReader("x")); !errors.Is(err, ErrBadName) {
+	if _, err := f.AddAsset(t.Context(), "20261212 Today", ".exe", nil, strings.NewReader("x")); !errors.Is(err, ErrBadName) {
 		t.Errorf("exe = %v", err)
 	}
-	if _, err := f.AddAsset("20261212 Today", ".png", nil, strings.NewReader(strings.Repeat("x", MaxAssetBytes+1))); !errors.Is(err, ErrTooLarge) {
+	if _, err := f.AddAsset(t.Context(), "20261212 Today", ".png", nil, strings.NewReader(strings.Repeat("x", MaxAssetBytes+1))); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("too large = %v", err)
 	}
 }
@@ -225,12 +225,12 @@ func TestAnEditFollowsAnEntryRenamedInTheFolder(t *testing.T) {
 	put(t, f.Dir, "20261211 Other.md", "other\n", time.Time{})
 
 	// Renamed in Obsidian while the edit waited: it lands on the new name.
-	w, err := f.Write("20261212 Old name", base+"second\n", ptr(base))
+	w, err := f.Write(t.Context(), "20261212 Old name", base+"second\n", ptr(base))
 	if err != nil || w.MovedFrom != "20261212 Old name" || w.Entry.Name != "20261212 New name" || w.Entry.Text != base+"second\n" {
 		t.Fatalf("moved edit = %+v, %v", w, err)
 	}
 	// A second edit queued behind it, from the first's text, follows too.
-	w, err = f.Write("20261212 Old name", base+"second\nthird\n", ptr(base+"second\n"))
+	w, err = f.Write(t.Context(), "20261212 Old name", base+"second\nthird\n", ptr(base+"second\n"))
 	if err != nil || w.Entry.Name != "20261212 New name" || w.Entry.Text != base+"second\nthird\n" {
 		t.Fatalf("second moved edit = %+v, %v", w, err)
 	}
@@ -240,13 +240,13 @@ func TestAnEditFollowsAnEntryRenamedInTheFolder(t *testing.T) {
 
 	// Renamed and edited there too: no file holds the edit's start, so it
 	// is refused as gone, and stays in the queue to copy from.
-	if _, err := f.Write("20261212 Old name", "x", ptr(base)); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Write(t.Context(), "20261212 Old name", "x", ptr(base)); !errors.Is(err, ErrNotFound) {
 		t.Errorf("renamed and edited = %v", err)
 	}
 	// Two files holding the start: which one is meant can't be told.
 	put(t, f.Dir, "20261210 Copy a.md", "same\n", time.Time{})
 	put(t, f.Dir, "20261210 Copy b.md", "same\n", time.Time{})
-	if _, err := f.Write("20261210 Gone", "changed\n", ptr("same\n")); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Write(t.Context(), "20261210 Gone", "changed\n", ptr("same\n")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("ambiguous = %v", err)
 	}
 }
@@ -254,18 +254,18 @@ func TestAnEditFollowsAnEntryRenamedInTheFolder(t *testing.T) {
 func TestTrashMovesAnEntryAsideAndRepeatsQuietly(t *testing.T) {
 	f := folder(t)
 	put(t, f.Dir, "20261212 Gone.md", "first", time.Time{})
-	if err := f.Trash("20261212 Gone"); err != nil {
+	if err := f.Trash(t.Context(), "20261212 Gone"); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(f.Dir, ".trash", "20261212 Gone.md")); string(b) != "first" {
 		t.Fatalf("trashed = %q", b)
 	}
-	if err := f.Trash("20261212 Gone"); err != nil {
+	if err := f.Trash(t.Context(), "20261212 Gone"); err != nil {
 		t.Errorf("repeat = %v", err)
 	}
 	// The same name deleted again keeps both.
 	put(t, f.Dir, "20261212 Gone.md", "second", time.Time{})
-	if err := f.Trash("20261212 Gone"); err != nil {
+	if err := f.Trash(t.Context(), "20261212 Gone"); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(f.Dir, ".trash", "20261212 Gone (deleted 20261212-010203).md")); string(b) != "second" {
@@ -274,7 +274,7 @@ func TestTrashMovesAnEntryAsideAndRepeatsQuietly(t *testing.T) {
 	if got, _ := f.List(nil); len(got) != 0 {
 		t.Errorf("trash listed: %+v", got)
 	}
-	if err := f.Trash("../x"); !errors.Is(err, ErrBadName) {
+	if err := f.Trash(t.Context(), "../x"); !errors.Is(err, ErrBadName) {
 		t.Errorf("bad name = %v", err)
 	}
 }

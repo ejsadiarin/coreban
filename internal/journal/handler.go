@@ -262,7 +262,7 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	done, err := h.Folder.Write(param(r, "name"), *req.Text, req.Base)
+	done, err := h.Folder.Write(r.Context(), param(r, "name"), *req.Text, req.Base)
 	if err != nil {
 		h.refuse(w, err, "write the entry")
 		return
@@ -276,7 +276,7 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request) {
 
 // trash deletes an entry: its file moves to the folder's .trash.
 func (h *Handler) trash(w http.ResponseWriter, r *http.Request) {
-	if err := h.Folder.Trash(param(r, "name")); err != nil {
+	if err := h.Folder.Trash(r.Context(), param(r, "name")); err != nil {
 		h.refuse(w, err, "delete the entry")
 		return
 	}
@@ -292,7 +292,7 @@ func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "to is required")
 		return
 	}
-	full, err := h.Folder.Rename(param(r, "name"), strings.TrimSpace(req.To))
+	full, err := h.Folder.Rename(r.Context(), param(r, "name"), strings.TrimSpace(req.To))
 	if err != nil {
 		h.refuse(w, err, "rename the entry")
 		return
@@ -340,7 +340,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxAssetBytes+1)
-	name, err := h.Folder.AddAsset(q.Get("entry"), ext, zone, r.Body)
+	name, err := h.Folder.AddAsset(r.Context(), q.Get("entry"), ext, zone, r.Body)
 	if errors.Is(err, ErrBadName) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "the journal takes images, videos and PDFs, for an entry by its name")
 		return

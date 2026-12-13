@@ -75,7 +75,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		// held to the same reminder cap.
 		Calendars: &calfeed.Handler{Store: &calfeed.Store{Pool: pool, Fetcher: &calfeed.Fetcher{}, Now: time.Now}, Zones: settingsStore},
 		Vault:     &vault.Handler{Pool: pool, Now: time.Now},
-		Journal:   &journal.Handler{Pool: pool, Folder: &journal.Folder{Now: time.Now}},
+		Journal:   &journal.Handler{Pool: pool, Folder: &journal.Folder{Now: time.Now, Pool: pool}},
 		Export:    &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }, Weeks: clock}},
 	}
 }

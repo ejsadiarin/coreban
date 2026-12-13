@@ -7,6 +7,7 @@ package journal
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,6 +24,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ejsadiarin/coreban/internal/merge"
 )
@@ -49,8 +52,44 @@ type Folder struct {
 	Dir    string
 	Assets string
 	Now    func() time.Time
+	// Pool, when set, makes every write wait for any other coreban-api
+	// process writing the same journal (coreban#65), so two replicas on
+	// the node that holds the folder can't both compare against the same
+	// file and lose an edit. Reads never wait: a write renames a whole
+	// file into place, so a reader sees the old file or the new one.
+	Pool *pgxpool.Pool
 
 	mu sync.Mutex // one write at a time in this process
+}
+
+// writeLock names the Postgres advisory lock that one journal write at a
+// time holds, across every process on the database.
+const writeLock = "coreban.journal"
+
+// lock waits until this call is the journal's only writer, in this process
+// and (with Pool) in every other, and returns what ends that. The database
+// lock is a transaction's (pg_advisory_xact_lock), so it works through a
+// transaction-mode pooler and goes if the connection does; the transaction
+// writes nothing and is rolled back.
+func (f *Folder) lock(ctx context.Context) (unlock func(), err error) {
+	f.mu.Lock()
+	if f.Pool == nil {
+		return f.mu.Unlock, nil
+	}
+	tx, err := f.Pool.Begin(ctx)
+	if err != nil {
+		f.mu.Unlock()
+		return nil, fmt.Errorf("journal: lock: %w", err)
+	}
+	end := func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		f.mu.Unlock()
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", writeLock); err != nil {
+		end()
+		return nil, fmt.Errorf("journal: lock: %w", err)
+	}
+	return end, nil
 }
 
 // Entry is one journal entry as the list shows it.
@@ -407,15 +446,18 @@ type Written struct {
 //   - The file changed since base: the two merge line by line. Where both
 //     changed the same lines, the file keeps its text and the edit is kept
 //     as a conflict copy beside it, so nothing is lost.
-func (f *Folder) Write(name, text string, base *string) (Written, error) {
+func (f *Folder) Write(ctx context.Context, name, text string, base *string) (Written, error) {
 	if !ValidName(name) {
 		return Written{}, ErrBadName
 	}
 	if len(text) > MaxEntryBytes {
 		return Written{}, ErrTooLarge
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	unlock, err := f.lock(ctx)
+	if err != nil {
+		return Written{}, err
+	}
+	defer unlock()
 	root, err := openRoot(f.Dir)
 	if err != nil {
 		return Written{}, err
@@ -563,12 +605,15 @@ func nameTaken(root *os.Root, name, except string) (bool, error) {
 // Rename gives an entry a new name. Its attachments keep theirs: the text
 // links them by name, not by the entry's. A repeat of a rename that
 // already happened changes nothing.
-func (f *Folder) Rename(from, to string) (Full, error) {
+func (f *Folder) Rename(ctx context.Context, from, to string) (Full, error) {
 	if !ValidName(from) || !ValidName(to) {
 		return Full{}, ErrBadName
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	unlock, err := f.lock(ctx)
+	if err != nil {
+		return Full{}, err
+	}
+	defer unlock()
 	root, err := openRoot(f.Dir)
 	if err != nil {
 		return Full{}, err
@@ -606,12 +651,15 @@ const TrashDir = ".trash"
 // same name already there is kept, and the new one named with the time.
 // Its attachments stay, as Obsidian leaves them. Deleting an entry that
 // isn't there changes nothing, so the queue can send it again.
-func (f *Folder) Trash(name string) error {
+func (f *Folder) Trash(ctx context.Context, name string) error {
 	if !ValidName(name) {
 		return ErrBadName
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	unlock, err := f.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	root, err := openRoot(f.Dir)
 	if err != nil {
 		return err
@@ -687,7 +735,7 @@ var AssetExts = map[string]bool{
 
 // AddAsset saves an attachment for entry as Obsidian's rename plugin
 // names one: `<entry>-<YYYYMMDDHHmmssSSS><ext>`, the time in zone.
-func (f *Folder) AddAsset(entry, ext string, zone *time.Location, src io.Reader) (string, error) {
+func (f *Folder) AddAsset(ctx context.Context, entry, ext string, zone *time.Location, src io.Reader) (string, error) {
 	ext = strings.ToLower(ext)
 	if !ValidName(entry) || !AssetExts[ext] {
 		return "", ErrBadName
@@ -709,8 +757,11 @@ func (f *Folder) AddAsset(entry, ext string, zone *time.Location, src io.Reader)
 	if n > MaxAssetBytes {
 		return "", ErrTooLarge
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	unlock, err := f.lock(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	at := f.now().In(zone)
 	for range 50 {
 		name := fmt.Sprintf("%s-%s%03d%s", entry, at.Format("20060102150405"), at.Nanosecond()/1e6, ext)
