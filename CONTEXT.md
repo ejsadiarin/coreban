@@ -61,7 +61,7 @@ An ordered stage on one board that belongs to exactly one status; each board def
 _Avoid_: lane, stage, list
 
 **Card**:
-A single piece of work on a board, sitting in exactly one column.
+A single piece of work on a board, sitting in exactly one column. It can move to another of the owner's boards, its subtasks with it: each lands in a column of its status, keeps the labels the new board has by name, and on a weekly board goes into the current week (coreban#74).
 _Avoid_: task, todo, item, ticket, issue
 
 **Subtask**:

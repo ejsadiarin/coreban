@@ -28,6 +28,7 @@ func (h *Handler) mountCards(r chi.Router) {
 	r.Patch("/{cardID}", h.editCard)
 	r.Delete("/{cardID}", h.deleteCard)
 	r.Post("/{cardID}/move", h.moveCard)
+	r.Post("/{cardID}/transfer", h.transferCard)
 	r.Put("/{cardID}/labels/{labelID}", h.setCardLabel(true))
 	r.Delete("/{cardID}/labels/{labelID}", h.setCardLabel(false))
 }

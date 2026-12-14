@@ -77,6 +77,8 @@ type Querier interface {
 	// makes id the default (one statement could trip the one-default index).
 	ClearOtherDefaultBoards(ctx context.Context, arg ClearOtherDefaultBoardsParams) error
 	ClearTemplateLabels(ctx context.Context, templateID uuid.UUID) error
+	// The board's first column of status, else its first column.
+	ColumnForStatus(ctx context.Context, arg ColumnForStatusParams) (uuid.UUID, error)
 	// How many of these ids are the board's labels.
 	CountBoardLabels(ctx context.Context, arg CountBoardLabelsParams) (int32, error)
 	CountCalendarFeeds(ctx context.Context, ownerID uuid.UUID) (int32, error)
@@ -156,6 +158,8 @@ type Querier interface {
 	DeleteVaultPage(ctx context.Context, arg DeleteVaultPageParams) error
 	DeletionFailed(ctx context.Context, arg DeletionFailedParams) error
 	DeletionsDone(ctx context.Context, keys []string) error
+	// Takes off moved cards the labels of boards they are no longer on.
+	DropOtherBoardLabels(ctx context.Context, arg DropOtherBoardLabelsParams) error
 	EarliestCalendarSync(ctx context.Context) (pgtype.Timestamptz, error)
 	// When the dispatcher next has something to send.
 	EarliestFireAt(ctx context.Context) (pgtype.Timestamptz, error)
@@ -231,6 +235,9 @@ type Querier interface {
 	// Calendar feeds (coreban#59). Every owner-facing statement is scoped by
 	// owner_id; the syncer's work by feed id.
 	ListCalendarFeeds(ctx context.Context, ownerID uuid.UUID) ([]ListCalendarFeedsRow, error)
+	// A card and every card under it, at any depth, archived ones too
+	// (coreban#74), with each one's status.
+	ListCardTree(ctx context.Context, id uuid.UUID) ([]ListCardTreeRow, error)
 	// The column's cards in order, leaving out the card being placed and
 	// archived cards (a restored card returns to the bottom).
 	ListColumnPositions(ctx context.Context, arg ListColumnPositionsParams) ([]ListColumnPositionsRow, error)
@@ -329,6 +336,8 @@ type Querier interface {
 	LockReplyTarget(ctx context.Context, arg LockReplyTargetParams) (interface{}, error)
 	// The template as an edit merges into it, held for the transaction.
 	LockTemplate(ctx context.Context, arg LockTemplateParams) (LockTemplateRow, error)
+	// Gives moved cards the board's labels named as theirs were, ignoring case.
+	MapCardLabels(ctx context.Context, arg MapCardLabelsParams) error
 	MarkVaultSeen(ctx context.Context) error
 	// Records times (an "archived" edit time, and "archived_since" when it was
 	// archived) on a card its note archived or restored, unless the card's
@@ -501,6 +510,10 @@ type Querier interface {
 	// or moved; inserted tells which. The records must be distinct.
 	SyncRecordNotes(ctx context.Context, arg SyncRecordNotesParams) ([]bool, error)
 	TemplateLabels(ctx context.Context, templateID uuid.UUID) ([]TemplateLabelsRow, error)
+	// Moves one card to another board's column, at its bottom: its plan
+	// starts again there, and the card at the top of what moves leaves its
+	// parent (root).
+	TransferCard(ctx context.Context, arg TransferCardParams) error
 	// The caller has merged the edit by field_edited_at under LockBoardWeek.
 	UpdateBoardWeek(ctx context.Context, arg UpdateBoardWeekParams) error
 	UpdateCalendarFeed(ctx context.Context, arg UpdateCalendarFeedParams) (int64, error)

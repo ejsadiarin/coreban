@@ -99,6 +99,26 @@ func (q *Queries) CarryOverCards(ctx context.Context, arg CarryOverCardsParams) 
 	return err
 }
 
+const columnForStatus = `-- name: ColumnForStatus :one
+SELECT id FROM columns
+WHERE board_id = $1
+ORDER BY (status = $2) DESC, position, id
+LIMIT 1
+`
+
+type ColumnForStatusParams struct {
+	BoardID uuid.UUID `json:"board_id"`
+	Status  string    `json:"status"`
+}
+
+// The board's first column of status, else its first column.
+func (q *Queries) ColumnForStatus(ctx context.Context, arg ColumnForStatusParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, columnForStatus, arg.BoardID, arg.Status)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createCard = `-- name: CreateCard :execrows
 INSERT INTO cards (id, board_id, column_id, title, position, field_edited_at, week, weeks)
 VALUES ($1, $2, $3, $4,
@@ -153,6 +173,23 @@ func (q *Queries) DeleteCard(ctx context.Context, arg DeleteCardParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const dropOtherBoardLabels = `-- name: DropOtherBoardLabels :exec
+DELETE FROM card_labels cl
+USING labels l
+WHERE l.id = cl.label_id AND cl.card_id = ANY($1::uuid[]) AND l.board_id <> $2
+`
+
+type DropOtherBoardLabelsParams struct {
+	Ids     []uuid.UUID `json:"ids"`
+	BoardID uuid.UUID   `json:"board_id"`
+}
+
+// Takes off moved cards the labels of boards they are no longer on.
+func (q *Queries) DropOtherBoardLabels(ctx context.Context, arg DropOtherBoardLabelsParams) error {
+	_, err := q.db.Exec(ctx, dropOtherBoardLabels, arg.Ids, arg.BoardID)
+	return err
 }
 
 const getCard = `-- name: GetCard :one
@@ -391,6 +428,45 @@ func (q *Queries) ListBoardCards(ctx context.Context, boardID uuid.UUID) ([]List
 	return items, nil
 }
 
+const listCardTree = `-- name: ListCardTree :many
+WITH RECURSIVE tree(id) AS (
+    SELECT k.id FROM cards k WHERE k.id = $1
+    UNION
+    SELECT c.id FROM cards c JOIN tree ON c.parent_id = tree.id
+)
+SELECT k.id, c.status
+FROM cards k
+JOIN tree ON tree.id = k.id
+JOIN columns c ON c.id = k.column_id
+`
+
+type ListCardTreeRow struct {
+	ID     uuid.UUID `json:"id"`
+	Status string    `json:"status"`
+}
+
+// A card and every card under it, at any depth, archived ones too
+// (coreban#74), with each one's status.
+func (q *Queries) ListCardTree(ctx context.Context, id uuid.UUID) ([]ListCardTreeRow, error) {
+	rows, err := q.db.Query(ctx, listCardTree, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCardTreeRow{}
+	for rows.Next() {
+		var i ListCardTreeRow
+		if err := rows.Scan(&i.ID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listColumnPositions = `-- name: ListColumnPositions :many
 SELECT id, position
 FROM cards
@@ -554,6 +630,27 @@ func (q *Queries) LockOwnedColumn(ctx context.Context, arg LockOwnedColumnParams
 	return id, err
 }
 
+const mapCardLabels = `-- name: MapCardLabels :exec
+INSERT INTO card_labels (card_id, label_id)
+SELECT cl.card_id, t.id
+FROM card_labels cl
+JOIN labels l ON l.id = cl.label_id
+JOIN labels t ON t.board_id = $1 AND lower(t.name) = lower(l.name)
+WHERE cl.card_id = ANY($2::uuid[]) AND l.board_id <> $1
+ON CONFLICT DO NOTHING
+`
+
+type MapCardLabelsParams struct {
+	BoardID uuid.UUID   `json:"board_id"`
+	Ids     []uuid.UUID `json:"ids"`
+}
+
+// Gives moved cards the board's labels named as theirs were, ignoring case.
+func (q *Queries) MapCardLabels(ctx context.Context, arg MapCardLabelsParams) error {
+	_, err := q.db.Exec(ctx, mapCardLabels, arg.BoardID, arg.Ids)
+	return err
+}
+
 const mergeCardArchiveTimes = `-- name: MergeCardArchiveTimes :exec
 UPDATE cards
 SET field_edited_at = field_edited_at || $1::jsonb
@@ -674,6 +771,43 @@ func (q *Queries) SetCardWeek(ctx context.Context, arg SetCardWeekParams) error 
 		arg.Week,
 		arg.Weeks,
 		arg.FieldEditedAt,
+		arg.ID,
+	)
+	return err
+}
+
+const transferCard = `-- name: TransferCard :exec
+UPDATE cards k
+SET board_id = $1, column_id = $2,
+    position = COALESCE((SELECT max(o.position) FROM cards o WHERE o.column_id = $2 AND o.id <> k.id), 0) + 1,
+    parent_id = CASE WHEN $3::boolean THEN NULL ELSE k.parent_id END,
+    week = $4::date, weeks = $5::date[], slipped = '{}',
+    field_edited_at = k.field_edited_at || $6::jsonb,
+    updated_at = now()
+WHERE k.id = $7
+`
+
+type TransferCardParams struct {
+	BoardID  uuid.UUID     `json:"board_id"`
+	ColumnID uuid.UUID     `json:"column_id"`
+	Root     bool          `json:"root"`
+	Week     pgtype.Date   `json:"week"`
+	Weeks    []pgtype.Date `json:"weeks"`
+	Times    []byte        `json:"times"`
+	ID       uuid.UUID     `json:"id"`
+}
+
+// Moves one card to another board's column, at its bottom: its plan
+// starts again there, and the card at the top of what moves leaves its
+// parent (root).
+func (q *Queries) TransferCard(ctx context.Context, arg TransferCardParams) error {
+	_, err := q.db.Exec(ctx, transferCard,
+		arg.BoardID,
+		arg.ColumnID,
+		arg.Root,
+		arg.Week,
+		arg.Weeks,
+		arg.Times,
 		arg.ID,
 	)
 	return err

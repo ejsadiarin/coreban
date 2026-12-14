@@ -198,3 +198,52 @@ JOIN columns c ON c.id = k.column_id
 WHERE k.board_id = $1
   AND (k.parent_id IS NOT NULL OR EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id))
 ORDER BY c.position, c.id, k.position, k.id;
+
+-- name: ListCardTree :many
+-- A card and every card under it, at any depth, archived ones too
+-- (coreban#74), with each one's status.
+WITH RECURSIVE tree(id) AS (
+    SELECT k.id FROM cards k WHERE k.id = sqlc.arg(id)
+    UNION
+    SELECT c.id FROM cards c JOIN tree ON c.parent_id = tree.id
+)
+SELECT k.id, c.status
+FROM cards k
+JOIN tree ON tree.id = k.id
+JOIN columns c ON c.id = k.column_id;
+
+-- name: ColumnForStatus :one
+-- The board's first column of status, else its first column.
+SELECT id FROM columns
+WHERE board_id = sqlc.arg(board_id)
+ORDER BY (status = sqlc.arg(status)) DESC, position, id
+LIMIT 1;
+
+-- name: TransferCard :exec
+-- Moves one card to another board's column, at its bottom: its plan
+-- starts again there, and the card at the top of what moves leaves its
+-- parent (root).
+UPDATE cards k
+SET board_id = sqlc.arg(board_id), column_id = sqlc.arg(column_id),
+    position = COALESCE((SELECT max(o.position) FROM cards o WHERE o.column_id = sqlc.arg(column_id) AND o.id <> k.id), 0) + 1,
+    parent_id = CASE WHEN sqlc.arg(root)::boolean THEN NULL ELSE k.parent_id END,
+    week = sqlc.narg(week)::date, weeks = sqlc.arg(weeks)::date[], slipped = '{}',
+    field_edited_at = k.field_edited_at || sqlc.arg(times)::jsonb,
+    updated_at = now()
+WHERE k.id = sqlc.arg(id);
+
+-- name: MapCardLabels :exec
+-- Gives moved cards the board's labels named as theirs were, ignoring case.
+INSERT INTO card_labels (card_id, label_id)
+SELECT cl.card_id, t.id
+FROM card_labels cl
+JOIN labels l ON l.id = cl.label_id
+JOIN labels t ON t.board_id = sqlc.arg(board_id) AND lower(t.name) = lower(l.name)
+WHERE cl.card_id = ANY(sqlc.arg(ids)::uuid[]) AND l.board_id <> sqlc.arg(board_id)
+ON CONFLICT DO NOTHING;
+
+-- name: DropOtherBoardLabels :exec
+-- Takes off moved cards the labels of boards they are no longer on.
+DELETE FROM card_labels cl
+USING labels l
+WHERE l.id = cl.label_id AND cl.card_id = ANY(sqlc.arg(ids)::uuid[]) AND l.board_id <> sqlc.arg(board_id);
