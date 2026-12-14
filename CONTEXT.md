@@ -65,7 +65,7 @@ A single piece of work on a board, sitting in exactly one column.
 _Avoid_: task, todo, item, ticket, issue
 
 **Subtask**:
-A card that is one part of another card on the same board, its **parent**: a card in its own right, with its own column, due, labels, reminders and week, that its parent lists with where it stands. One level deep: a subtask has no subtasks, and a card with subtasks is no one's subtask. A new subtask on a weekly board goes into its parent's week. Archiving the parent leaves its subtasks as they are; deleting it makes them plain cards (coreban#72).
+A card that is one part of another card on the same board, its **parent**: a card in its own right, with its own column, due, labels, reminders and week, that its parent lists with where it stands. Subtasks nest: a subtask can have subtasks of its own, at any depth, but a card never sits under itself or one of its own subtasks (coreban#73). A new subtask on a weekly board goes into its parent's week. Archiving the parent leaves its subtasks as they are; deleting it makes them plain cards (coreban#72).
 _Avoid_: child, sub-card, checklist item, sub-issue
 
 **Due**:

@@ -41,6 +41,9 @@ type Querier interface {
 	// week, completed or archived, that the write reopened or restored (or a
 	// board switched back to weekly) comes into current_week without slipping.
 	BringBackReopenedCards(ctx context.Context, arg BringBackReopenedCardsParams) error
+	// Whether card is ancestor or any card above it (coreban#73): linking
+	// ancestor under card would then close a cycle.
+	CardUnder(ctx context.Context, arg CardUnderParams) (bool, error)
 	// Before any read or write of the owner's cards (ADR-0008): every card on
 	// their weekly boards still neither completed nor archived in a week that
 	// has ended moves into current_week, slipping out of each week it passes
@@ -285,6 +288,9 @@ type Querier interface {
 	LockAttachmentOwner(ctx context.Context, ownerID uuid.UUID) error
 	// The board as an edit merges into it, held for the transaction.
 	LockBoardEdits(ctx context.Context, arg LockBoardEditsParams) (LockBoardEditsRow, error)
+	// Serialises the links between the board's cards for the transaction
+	// (coreban#73): two links made at once can't close a cycle between them.
+	LockBoardLinks(ctx context.Context, boardID string) error
 	// The week as an edit merges into it, held for the transaction; a week
 	// never written gets its row first.
 	LockBoardWeek(ctx context.Context, arg LockBoardWeekParams) (LockBoardWeekRow, error)
@@ -294,8 +300,7 @@ type Querier interface {
 	// for the transaction.
 	LockCardLabels(ctx context.Context, arg LockCardLabelsParams) ([]byte, error)
 	// Holds a card and the card it is to sit under (coreban#72), in id order
-	// so two links between the same cards can't wait on each other. A card
-	// with subtasks keeps this lock while a subtask is added under it.
+	// so two links between the same cards can't wait on each other.
 	LockCardsForParent(ctx context.Context, arg LockCardsForParentParams) ([]LockCardsForParentRow, error)
 	// The label as an edit merges into it, held for the transaction.
 	LockLabel(ctx context.Context, arg LockLabelParams) (LockLabelRow, error)
@@ -371,8 +376,8 @@ type Querier interface {
 	PartImportCard(ctx context.Context, arg PartImportCardParams) (int64, error)
 	PartImportCardLabel(ctx context.Context, arg PartImportCardLabelParams) error
 	// After the board's cards are in (coreban#72): the card sits under its
-	// parent when the parent is on the same board and neither breaks the one
-	// level rule; otherwise it stays a plain card.
+	// parent when the parent is on the same board and the link closes no
+	// cycle (coreban#73); otherwise it stays a plain card.
 	PartImportCardParent(ctx context.Context, arg PartImportCardParentParams) error
 	PartImportColumn(ctx context.Context, arg PartImportColumnParams) (int64, error)
 	PartImportLabel(ctx context.Context, arg PartImportLabelParams) (int64, error)

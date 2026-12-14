@@ -156,13 +156,18 @@ INSERT INTO card_template_labels (template_id, label_id) VALUES ($1, $2) ON CONF
 
 -- name: PartImportCardParent :exec
 -- After the board's cards are in (coreban#72): the card sits under its
--- parent when the parent is on the same board and neither breaks the one
--- level rule; otherwise it stays a plain card.
+-- parent when the parent is on the same board and the link closes no
+-- cycle (coreban#73); otherwise it stays a plain card.
+WITH RECURSIVE up(id, parent_id) AS (
+    SELECT p.id, p.parent_id FROM cards p WHERE p.id = sqlc.arg(parent_id)
+    UNION
+    SELECT c.id, c.parent_id FROM cards c JOIN up ON c.id = up.parent_id
+)
 UPDATE cards k
 SET parent_id = sqlc.arg(parent_id)
 WHERE k.id = sqlc.arg(id) AND k.parent_id IS NULL AND k.id <> sqlc.arg(parent_id)
-  AND NOT EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id)
-  AND EXISTS (SELECT 1 FROM cards p WHERE p.id = sqlc.arg(parent_id) AND p.board_id = k.board_id AND p.parent_id IS NULL);
+  AND EXISTS (SELECT 1 FROM cards p WHERE p.id = sqlc.arg(parent_id) AND p.board_id = k.board_id)
+  AND k.id NOT IN (SELECT up.id FROM up);
 
 -- name: PartImportCardLabel :exec
 INSERT INTO card_labels (card_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;

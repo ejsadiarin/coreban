@@ -83,10 +83,10 @@ func lockColumn(ctx context.Context, q *dbgen.Queries, owner, boardID, column uu
 // week on a continuous board is ErrNotWeekly, one already ended
 // ErrPastWeek. With parent, the card is a subtask of that card on the board
 // (coreban#72) and, on a weekly board without a plan, goes into its
-// parent's week (the current week for one that has ended). A parent that
-// can't take it is ErrParentNotFound or ErrSubtaskDepth, except for a card
-// with a web-picked id, made while the parent could: that card is created
-// plain (ParentGone).
+// parent's week (the current week for one that has ended). A parent
+// that is gone is ErrParentNotFound, except for a card with a web-picked
+// id, made while the parent was there: that card is created plain
+// (ParentGone).
 func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target, plan PlanChoice, parent *uuid.UUID) (c Card, created bool, err error) {
 	if n.IDGiven {
 		if c, err = s.ownedCard(ctx, owner, n.ID); !errors.Is(err, ErrCardNotFound) {
@@ -254,7 +254,7 @@ type CardEdit struct {
 // or a later one (else ErrPastWeek), never out of a week that has ended
 // (ErrWeekEnded), and only on a weekly board (ErrNotWeekly). A parent
 // must be another card on the board (ErrParentSelf, ErrParentNotFound)
-// that is no subtask itself, for a card with no subtasks (ErrSubtaskDepth).
+// that isn't one of the card's own subtasks at any depth (ErrParentCycle).
 func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e CardEdit, at time.Time) (Card, error) {
 	var c Card
 	err := s.write(ctx, owner, func(q *dbgen.Queries, current time.Time) error {

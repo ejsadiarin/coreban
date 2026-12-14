@@ -620,11 +620,16 @@ func (q *Queries) PartImportCardLabel(ctx context.Context, arg PartImportCardLab
 }
 
 const partImportCardParent = `-- name: PartImportCardParent :exec
+WITH RECURSIVE up(id, parent_id) AS (
+    SELECT p.id, p.parent_id FROM cards p WHERE p.id = $1
+    UNION
+    SELECT c.id, c.parent_id FROM cards c JOIN up ON c.id = up.parent_id
+)
 UPDATE cards k
 SET parent_id = $1
 WHERE k.id = $2 AND k.parent_id IS NULL AND k.id <> $1
-  AND NOT EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id)
-  AND EXISTS (SELECT 1 FROM cards p WHERE p.id = $1 AND p.board_id = k.board_id AND p.parent_id IS NULL)
+  AND EXISTS (SELECT 1 FROM cards p WHERE p.id = $1 AND p.board_id = k.board_id)
+  AND k.id NOT IN (SELECT up.id FROM up)
 `
 
 type PartImportCardParentParams struct {
@@ -633,8 +638,8 @@ type PartImportCardParentParams struct {
 }
 
 // After the board's cards are in (coreban#72): the card sits under its
-// parent when the parent is on the same board and neither breaks the one
-// level rule; otherwise it stays a plain card.
+// parent when the parent is on the same board and the link closes no
+// cycle (coreban#73); otherwise it stays a plain card.
 func (q *Queries) PartImportCardParent(ctx context.Context, arg PartImportCardParentParams) error {
 	_, err := q.db.Exec(ctx, partImportCardParent, arg.ParentID, arg.ID)
 	return err

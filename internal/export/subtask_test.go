@@ -20,6 +20,10 @@ func TestKanbanImportKeepsSubtasksUnderTheirParents(t *testing.T) {
 	sub := uuid.New()
 	exec(t, pool, `INSERT INTO cards (id, board_id, column_id, title, position, parent_id) VALUES ($1, $2, $3, 'Check the disks', 0, $4)`,
 		sub, s.board, s.todo, s.card)
+	// And one under it, listed first (coreban#73).
+	deeper := uuid.New()
+	exec(t, pool, `INSERT INTO cards (id, board_id, column_id, title, position, parent_id) VALUES ($1, $2, $3, 'Disk 1', -1, $4)`,
+		deeper, s.board, s.todo, sub)
 	file := exportOf(t, router(t, source, nil))
 	clear(t, pool, source)
 
@@ -33,5 +37,11 @@ func TestKanbanImportKeepsSubtasksUnderTheirParents(t *testing.T) {
 	}
 	if parent == nil || *parent != s.card {
 		t.Errorf("imported subtask's parent = %v, want %s", parent, s.card)
+	}
+	if err := pool.QueryRow(context.Background(), `SELECT parent_id FROM cards WHERE id = $1`, deeper).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if parent == nil || *parent != sub {
+		t.Errorf("imported nested subtask's parent = %v, want %s", parent, sub)
 	}
 }

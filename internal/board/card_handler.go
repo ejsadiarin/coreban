@@ -361,7 +361,7 @@ func respondCardError(w http.ResponseWriter, err error, msg string) bool {
 		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrParentNotFound), errors.Is(err, ErrParentSelf):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrSubtaskDepth):
+	case errors.Is(err, ErrParentCycle):
 		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrPastWeek):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())

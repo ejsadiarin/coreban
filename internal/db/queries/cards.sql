@@ -159,12 +159,25 @@ WHERE b.owner_id = sqlc.arg(owner_id) AND b.cadence = 'weekly'
   AND k.week < sqlc.arg(current_week)::date
   AND k.archived_at IS NULL AND c.status <> 'done';
 
+-- name: LockBoardLinks :exec
+-- Serialises the links between the board's cards for the transaction
+-- (coreban#73): two links made at once can't close a cycle between them.
+SELECT pg_advisory_xact_lock(hashtextextended('coreban.card_links:' || sqlc.arg(board_id)::text, 0));
+
+-- name: CardUnder :one
+-- Whether card is ancestor or any card above it (coreban#73): linking
+-- ancestor under card would then close a cycle.
+WITH RECURSIVE up(id, parent_id) AS (
+    SELECT k.id, k.parent_id FROM cards k WHERE k.id = sqlc.arg(card)
+    UNION
+    SELECT c.id, c.parent_id FROM cards c JOIN up ON c.id = up.parent_id
+)
+SELECT (count(*) > 0)::boolean AS under FROM up WHERE up.id = sqlc.arg(ancestor)::uuid;
+
 -- name: LockCardsForParent :many
 -- Holds a card and the card it is to sit under (coreban#72), in id order
--- so two links between the same cards can't wait on each other. A card
--- with subtasks keeps this lock while a subtask is added under it.
-SELECT k.id, k.parent_id, k.week, k.archived_at,
-       EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id) AS has_subtasks
+-- so two links between the same cards can't wait on each other.
+SELECT k.id, k.parent_id, k.week, k.archived_at
 FROM cards k
 JOIN boards b ON b.id = k.board_id
 WHERE k.id = ANY(sqlc.arg(ids)::uuid[]) AND k.board_id = sqlc.arg(board_id) AND b.owner_id = sqlc.arg(owner_id)

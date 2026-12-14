@@ -45,6 +45,29 @@ func (q *Queries) BringBackReopenedCards(ctx context.Context, arg BringBackReope
 	return err
 }
 
+const cardUnder = `-- name: CardUnder :one
+WITH RECURSIVE up(id, parent_id) AS (
+    SELECT k.id, k.parent_id FROM cards k WHERE k.id = $2
+    UNION
+    SELECT c.id, c.parent_id FROM cards c JOIN up ON c.id = up.parent_id
+)
+SELECT (count(*) > 0)::boolean AS under FROM up WHERE up.id = $1::uuid
+`
+
+type CardUnderParams struct {
+	Ancestor uuid.UUID `json:"ancestor"`
+	Card     uuid.UUID `json:"card"`
+}
+
+// Whether card is ancestor or any card above it (coreban#73): linking
+// ancestor under card would then close a cycle.
+func (q *Queries) CardUnder(ctx context.Context, arg CardUnderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, cardUnder, arg.Ancestor, arg.Card)
+	var under bool
+	err := row.Scan(&under)
+	return under, err
+}
+
 const carryOverCards = `-- name: CarryOverCards :exec
 UPDATE cards k
 SET weeks = k.weeks || ARRAY(
@@ -407,9 +430,19 @@ func (q *Queries) ListColumnPositions(ctx context.Context, arg ListColumnPositio
 	return items, nil
 }
 
+const lockBoardLinks = `-- name: LockBoardLinks :exec
+SELECT pg_advisory_xact_lock(hashtextextended('coreban.card_links:' || $1::text, 0))
+`
+
+// Serialises the links between the board's cards for the transaction
+// (coreban#73): two links made at once can't close a cycle between them.
+func (q *Queries) LockBoardLinks(ctx context.Context, boardID string) error {
+	_, err := q.db.Exec(ctx, lockBoardLinks, boardID)
+	return err
+}
+
 const lockCardsForParent = `-- name: LockCardsForParent :many
-SELECT k.id, k.parent_id, k.week, k.archived_at,
-       EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id) AS has_subtasks
+SELECT k.id, k.parent_id, k.week, k.archived_at
 FROM cards k
 JOIN boards b ON b.id = k.board_id
 WHERE k.id = ANY($1::uuid[]) AND k.board_id = $2 AND b.owner_id = $3
@@ -424,16 +457,14 @@ type LockCardsForParentParams struct {
 }
 
 type LockCardsForParentRow struct {
-	ID          uuid.UUID          `json:"id"`
-	ParentID    pgtype.UUID        `json:"parent_id"`
-	Week        pgtype.Date        `json:"week"`
-	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
-	HasSubtasks bool               `json:"has_subtasks"`
+	ID         uuid.UUID          `json:"id"`
+	ParentID   pgtype.UUID        `json:"parent_id"`
+	Week       pgtype.Date        `json:"week"`
+	ArchivedAt pgtype.Timestamptz `json:"archived_at"`
 }
 
 // Holds a card and the card it is to sit under (coreban#72), in id order
-// so two links between the same cards can't wait on each other. A card
-// with subtasks keeps this lock while a subtask is added under it.
+// so two links between the same cards can't wait on each other.
 func (q *Queries) LockCardsForParent(ctx context.Context, arg LockCardsForParentParams) ([]LockCardsForParentRow, error) {
 	rows, err := q.db.Query(ctx, lockCardsForParent, arg.Ids, arg.BoardID, arg.OwnerID)
 	if err != nil {
@@ -448,7 +479,6 @@ func (q *Queries) LockCardsForParent(ctx context.Context, arg LockCardsForParent
 			&i.ParentID,
 			&i.Week,
 			&i.ArchivedAt,
-			&i.HasSubtasks,
 		); err != nil {
 			return nil, err
 		}

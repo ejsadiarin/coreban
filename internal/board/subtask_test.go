@@ -1,9 +1,12 @@
 package board_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -115,14 +118,31 @@ func TestACardHasSubtasksThatAreCardsOfTheirOwn(t *testing.T) {
 	}
 }
 
-func TestSubtasksAreOneLevelDeepOnTheSameBoard(t *testing.T) {
+func TestSubtasksNestButNeverUnderThemselves(t *testing.T) {
 	o, _ := newOwner(t)
 	b := o.create("Work")
 	other := o.create("Home")
-	epic := o.createCard(b, b.Columns[0], "Epic")
-	sub := o.subtask(b, epic.ID, "Sub")
-	plain := o.createCard(b, b.Columns[0], "Plain")
+	epic := o.createCard(b, b.Columns[0], "Internship documents")
+	ctp := o.subtask(b, epic.ID, "CTP")
+	sign := o.subtask(b, ctp.ID, "Sign it myself")
+	tim := o.subtask(b, ctp.ID, "Email Tim")
+	o.subtask(b, sign.ID, "Find a pen")
 	away := o.createCard(other, other.Columns[0], "Away")
+
+	// The parent shows the whole tree.
+	type node struct {
+		Title    string `json:"title"`
+		Subtasks []node `json:"subtasks"`
+	}
+	type treeCard struct {
+		Subtasks []node `json:"subtasks"`
+	}
+	rec := o.do(http.MethodGet, cardsPath(b)+"/"+epic.ID, nil)
+	got := decode[treeCard](t, rec)
+	if len(got.Subtasks) != 1 || got.Subtasks[0].Title != "CTP" || len(got.Subtasks[0].Subtasks) != 2 ||
+		got.Subtasks[0].Subtasks[0].Title != "Sign it myself" || len(got.Subtasks[0].Subtasks[0].Subtasks) != 1 {
+		t.Errorf("tree = %+v, want CTP > (Sign it myself > Find a pen, Email Tim)", got.Subtasks)
+	}
 
 	cases := []struct {
 		name   string
@@ -130,25 +150,23 @@ func TestSubtasksAreOneLevelDeepOnTheSameBoard(t *testing.T) {
 		parent any
 		want   int
 	}{
-		{"under a subtask", plain.ID, sub.ID, http.StatusConflict},
-		{"a card with subtasks under another", epic.ID, plain.ID, http.StatusConflict},
-		{"its own parent", plain.ID, plain.ID, http.StatusBadRequest},
-		{"a card on another board", plain.ID, away.ID, http.StatusBadRequest},
-		{"a card that isn't there", plain.ID, uuid.NewString(), http.StatusBadRequest},
-		{"not an id", plain.ID, "nope", http.StatusBadRequest},
+		{"under its own subtask", epic.ID, ctp.ID, http.StatusConflict},
+		{"under a subtask two levels down", epic.ID, sign.ID, http.StatusConflict},
+		{"its own parent", ctp.ID, ctp.ID, http.StatusBadRequest},
+		{"a card on another board", ctp.ID, away.ID, http.StatusBadRequest},
+		{"a card that isn't there", ctp.ID, uuid.NewString(), http.StatusBadRequest},
+		{"not an id", ctp.ID, "nope", http.StatusBadRequest},
+		// Moving within the tree is fine.
+		{"a subtask under its sibling", tim.ID, sign.ID, http.StatusOK},
 	}
 	for _, c := range cases {
 		if rec := o.setParent(b, c.id, c.parent); rec.Code != c.want {
 			t.Errorf("%s: status = %d, want %d (%s)", c.name, rec.Code, c.want, rec.Body)
 		}
 	}
-	rec := o.do(http.MethodPost, cardsPath(b), map[string]any{"column_id": b.Columns[0].ID, "title": "Deeper", "parent_id": sub.ID})
-	if rec.Code != http.StatusConflict {
-		t.Errorf("create under a subtask: status = %d, want 409", rec.Code)
-	}
 
-	// From the Outbox (with its id), a parent that can't take it makes a
-	// plain card rather than losing it (ADR-0007).
+	// From the Outbox (with its id), a parent that is gone makes a plain
+	// card rather than losing it (ADR-0007).
 	rec = o.do(http.MethodPost, cardsPath(b), map[string]any{"id": uuid.NewString(), "column_id": b.Columns[0].ID, "title": "Queued", "parent_id": uuid.NewString()})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("queued create under a gone parent: status = %d, body %s", rec.Code, rec.Body)
@@ -195,5 +213,43 @@ func TestASubtaskGoesIntoItsParentsWeek(t *testing.T) {
 	sub = o.newCard(b, map[string]any{"title": "Now sub", "parent_id": epic.ID, "week": thisWeek()})
 	if got := sub.plannedWeek(); got != thisWeek() {
 		t.Errorf("subtask planned on purpose week = %q, want %q", got, thisWeek())
+	}
+}
+
+// Links made at once around a ring of cards never all land: the last
+// would close a cycle (coreban#73).
+func TestLinksMadeAtOnceCloseNoCycle(t *testing.T) {
+	o, _ := newOwner(t)
+	b := o.create("Work")
+	ring := make([]card, 4)
+	for i := range ring {
+		ring[i] = o.createCard(b, b.Columns[0], fmt.Sprintf("card %d", i))
+	}
+	for round := 0; round < 5; round++ {
+		for _, k := range ring {
+			o.setParent(b, k.ID, nil)
+		}
+		codes := make([]int, len(ring))
+		var wg sync.WaitGroup
+		for i := range ring {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec := httptest.NewRecorder()
+				body := strings.NewReader(fmt.Sprintf(`{"parent_id": %q}`, ring[(i+1)%len(ring)].ID))
+				o.h.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, cardsPath(b)+"/"+ring[i].ID, body))
+				codes[i] = rec.Code
+			}()
+		}
+		wg.Wait()
+		ok := 0
+		for _, c := range codes {
+			if c == http.StatusOK {
+				ok++
+			}
+		}
+		if ok != len(ring)-1 {
+			t.Fatalf("round %d: %d of %d links landed (%v), want all but one", round, ok, len(ring), codes)
+		}
 	}
 }
