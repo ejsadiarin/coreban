@@ -217,7 +217,8 @@ type Querier interface {
 	// Most recently archived first.
 	ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]ListArchivedCardsRow, error)
 	// The board's cards that have a parent or subtasks (coreban#72), archived
-	// ones too, in board order: by column, then priority.
+	// ones too, oldest first at every level: a card's subtasks list in the
+	// order they were made, wherever they sit on the board.
 	ListBoardCardFamilies(ctx context.Context, boardID uuid.UUID) ([]ListBoardCardFamiliesRow, error)
 	// Every card's labels on the board, each card's by name.
 	ListBoardCardLabels(ctx context.Context, boardID uuid.UUID) ([]ListBoardCardLabelsRow, error)

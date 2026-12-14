@@ -253,3 +253,23 @@ func TestLinksMadeAtOnceCloseNoCycle(t *testing.T) {
 		}
 	}
 }
+
+func TestSubtasksListInTheOrderTheyWereMade(t *testing.T) {
+	o, _ := newOwner(t)
+	b := o.create("Order")
+	top := o.createCard(b, b.Columns[0], "Internship")
+	first := o.subtask(b, top.ID, "CTP")
+	o.subtask(b, top.ID, "MOA")
+	under := o.subtask(b, first.ID, "Sign")
+	o.subtask(b, first.ID, "Email Tim")
+	// Moving the first ones to a later column leaves them first.
+	o.mustMove(b, card{ID: first.ID}, b.Columns[1], 0)
+	o.mustMove(b, card{ID: under.ID}, b.Columns[2], 0)
+	got := o.family(b, top.ID)
+	if titles := got.subtaskTitles(); len(titles) != 2 || titles[0] != "CTP:in_progress" || titles[1] != "MOA:todo" {
+		t.Fatalf("subtasks = %v, want CTP then MOA", titles)
+	}
+	if titles := o.family(b, first.ID).subtaskTitles(); len(titles) != 2 || titles[0] != "Sign:done" || titles[1] != "Email Tim:todo" {
+		t.Errorf("CTP's subtasks = %v, want Sign then Email Tim", titles)
+	}
+}

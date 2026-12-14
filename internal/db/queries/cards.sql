@@ -191,13 +191,14 @@ WHERE id = sqlc.arg(id);
 
 -- name: ListBoardCardFamilies :many
 -- The board's cards that have a parent or subtasks (coreban#72), archived
--- ones too, in board order: by column, then priority.
+-- ones too, oldest first at every level: a card's subtasks list in the
+-- order they were made, wherever they sit on the board.
 SELECT k.id, k.parent_id, k.column_id, c.status, k.title, k.archived_at
 FROM cards k
 JOIN columns c ON c.id = k.column_id
 WHERE k.board_id = $1
   AND (k.parent_id IS NOT NULL OR EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id))
-ORDER BY c.position, c.id, k.position, k.id;
+ORDER BY k.created_at, k.id;
 
 -- name: ListCardTree :many
 -- A card and every card under it, at any depth, archived ones too
