@@ -40,8 +40,12 @@ type createCardRequest struct {
 	// a plain note's id converts that note (ADR-0003).
 	Note *string `json:"note"`
 	// Week, on a weekly board, is the week's Monday the card goes into or
-	// null for the Backlog; absent is the current week (ADR-0008).
+	// null for the Backlog; absent is the current week (ADR-0008), or a
+	// subtask's parent's.
 	Week json.RawMessage `json:"week"`
+	// ParentID, when set, makes the card a subtask of that card on the
+	// board (coreban#72).
+	ParentID *uuid.UUID `json:"parent_id"`
 }
 
 // decodeBody reads a bounded JSON body into v, writing 400 on failure.
@@ -97,7 +101,10 @@ func (h *Handler) createCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan.Queued = n.IDGiven || req.EditedAt != nil
-	c, created, err := h.Store.CreateCard(r.Context(), owner, boardID, req.ColumnID, n, title, link, plan)
+	if req.ParentID != nil && *req.ParentID == uuid.Nil {
+		req.ParentID = nil
+	}
+	c, created, err := h.Store.CreateCard(r.Context(), owner, boardID, req.ColumnID, n, title, link, plan, req.ParentID)
 	if !respondCardError(w, err, "failed to create card") {
 		respondZoned(h, w, r, owner, createdStatus(created), c)
 	}
@@ -178,6 +185,9 @@ type editCardRequest struct {
 	Archived    *bool           `json:"archived"`
 	// Week plans the card into a week's Monday, or null for the Backlog.
 	Week json.RawMessage `json:"week"`
+	// ParentID makes the card a subtask of that card on the board, or a
+	// plain card when null (coreban#72).
+	ParentID json.RawMessage `json:"parent_id"`
 }
 
 type dueRequest struct {
@@ -263,6 +273,13 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 	}
 	plan.Queued = req.EditedAt != nil
 	e := CardEdit{Title: req.Title, Description: req.Description, Archived: req.Archived, Plan: plan}
+	if len(req.ParentID) > 0 {
+		if err := json.Unmarshal(req.ParentID, &e.Parent); err != nil {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, "parent_id must be a card id or null")
+			return
+		}
+		e.SetParent = true
+	}
 	if len(req.Due) > 0 {
 		loc, err := h.Settings.Zone(r.Context(), owner)
 		if err != nil {
@@ -341,6 +358,10 @@ func respondCardError(w http.ResponseWriter, err error, msg string) bool {
 	case errors.Is(err, ErrColumnNotFound):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "column_id is not a column on this board")
 	case errors.Is(err, ErrNotWeekly), errors.Is(err, ErrWeekEnded):
+		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrParentNotFound), errors.Is(err, ErrParentSelf):
+		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrSubtaskDepth):
 		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrPastWeek):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())

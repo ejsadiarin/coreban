@@ -209,6 +209,9 @@ type Querier interface {
 	LinkNote(ctx context.Context, arg LinkNoteParams) (int64, error)
 	// Most recently archived first.
 	ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]ListArchivedCardsRow, error)
+	// The board's cards that have a parent or subtasks (coreban#72), archived
+	// ones too, in board order: by column, then priority.
+	ListBoardCardFamilies(ctx context.Context, boardID uuid.UUID) ([]ListBoardCardFamiliesRow, error)
 	// Every card's labels on the board, each card's by name.
 	ListBoardCardLabels(ctx context.Context, boardID uuid.UUID) ([]ListBoardCardLabelsRow, error)
 	// The board's cards in priority order; archived cards are left out.
@@ -290,6 +293,10 @@ type Querier interface {
 	// The card's edit times as a change to its labels merges into them, held
 	// for the transaction.
 	LockCardLabels(ctx context.Context, arg LockCardLabelsParams) ([]byte, error)
+	// Holds a card and the card it is to sit under (coreban#72), in id order
+	// so two links between the same cards can't wait on each other. A card
+	// with subtasks keeps this lock while a subtask is added under it.
+	LockCardsForParent(ctx context.Context, arg LockCardsForParentParams) ([]LockCardsForParentRow, error)
 	// The label as an edit merges into it, held for the transaction.
 	LockLabel(ctx context.Context, arg LockLabelParams) (LockLabelRow, error)
 	// Confirms the board is the owner's and serialises changes to its set of
@@ -363,6 +370,10 @@ type Querier interface {
 	// time, so switching its board to weekly won't plan it again (ADR-0008).
 	PartImportCard(ctx context.Context, arg PartImportCardParams) (int64, error)
 	PartImportCardLabel(ctx context.Context, arg PartImportCardLabelParams) error
+	// After the board's cards are in (coreban#72): the card sits under its
+	// parent when the parent is on the same board and neither breaks the one
+	// level rule; otherwise it stays a plain card.
+	PartImportCardParent(ctx context.Context, arg PartImportCardParentParams) error
 	PartImportColumn(ctx context.Context, arg PartImportColumnParams) (int64, error)
 	PartImportLabel(ctx context.Context, arg PartImportLabelParams) (int64, error)
 	PartImportNote(ctx context.Context, arg PartImportNoteParams) (int64, error)
@@ -464,6 +475,7 @@ type Querier interface {
 	// LockBoardEdits.
 	SetBoardDefault(ctx context.Context, arg SetBoardDefaultParams) error
 	SetCardEditTimes(ctx context.Context, arg SetCardEditTimesParams) error
+	SetCardParent(ctx context.Context, arg SetCardParentParams) error
 	// Plans the card into week (NULL: the Backlog), with its week history.
 	SetCardWeek(ctx context.Context, arg SetCardWeekParams) error
 	SetColumnPosition(ctx context.Context, arg SetColumnPositionParams) error

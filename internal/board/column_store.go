@@ -60,7 +60,7 @@ func columnWithCards(ctx context.Context, q *dbgen.Queries, boardID, id uuid.UUI
 			c.Cards = append(c.Cards, k)
 		}
 	}
-	return c, attachLabels(ctx, q, boardID, c.Cards)
+	return c, attachCardDetails(ctx, q, boardID, c.Cards)
 }
 
 // refuseLastOfStatus refuses to take col out of its status when it is the

@@ -81,14 +81,19 @@ func lockColumn(ctx context.Context, q *dbgen.Queries, owner, boardID, column uu
 // owner holds is offline.ErrIDTaken. On a weekly board the card goes into
 // plan's week, or the current week when plan isn't given; a
 // week on a continuous board is ErrNotWeekly, one already ended
-// ErrPastWeek.
-func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target, plan PlanChoice) (c Card, created bool, err error) {
+// ErrPastWeek. With parent, the card is a subtask of that card on the board
+// (coreban#72) and, on a weekly board without a plan, goes into its
+// parent's week (the current week for one that has ended). A parent that
+// can't take it is ErrParentNotFound or ErrSubtaskDepth, except for a card
+// with a web-picked id, made while the parent could: that card is created
+// plain (ParentGone).
+func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID, n New, title string, link *feedlink.Target, plan PlanChoice, parent *uuid.UUID) (c Card, created bool, err error) {
 	if n.IDGiven {
 		if c, err = s.ownedCard(ctx, owner, n.ID); !errors.Is(err, ErrCardNotFound) {
 			return c, false, err
 		}
 	}
-	gone := false
+	gone, parentGone := false, false
 	err = s.write(ctx, owner, func(q *dbgen.Queries, current time.Time) error {
 		err := ErrColumnNotFound
 		if column != uuid.Nil {
@@ -104,7 +109,21 @@ func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID
 		if err != nil {
 			return err
 		}
-		week, weekly, err := createPlan(ctx, q, owner, boardID, plan, current)
+		var parentWeek *pgtype.Date
+		if parent != nil {
+			pw, problem, err := lockParent(ctx, q, owner, boardID, uuid.Nil, *parent)
+			switch {
+			case err != nil:
+				return err
+			case problem != nil && n.IDGiven:
+				parent, parentGone = nil, true
+			case problem != nil:
+				return problem
+			default:
+				parentWeek = &pw
+			}
+		}
+		week, weekly, err := createPlan(ctx, q, owner, boardID, plan, current, parentWeek)
 		if err != nil {
 			return err
 		}
@@ -112,6 +131,9 @@ func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID
 		times.Set(n.EditedAt, fieldTitle, fieldPlace)
 		if weekly {
 			times.Set(n.EditedAt, fieldWeek)
+		}
+		if parent != nil {
+			times.Set(n.EditedAt, fieldParent)
 		}
 		k, err := q.CreateCard(ctx, dbgen.CreateCardParams{
 			ID: n.ID, BoardID: boardID, ColumnID: column, Title: title, FieldEditedAt: times.JSON(),
@@ -122,6 +144,11 @@ func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID
 			return fmt.Errorf("insert card: %w", err)
 		case k == 0:
 			return errIDTaken
+		}
+		if parent != nil {
+			if err := setParent(ctx, q, n.ID, parent, times.JSON()); err != nil {
+				return fmt.Errorf("set card parent: %w", err)
+			}
 		}
 		if link != nil {
 			if err := feedlink.Link(ctx, q, owner, *link, feedlink.Record{Kind: feedlink.KindCard, ID: n.ID}); err != nil {
@@ -139,7 +166,7 @@ func (s *Store) CreateCard(ctx context.Context, owner, boardID, column uuid.UUID
 		}
 		return c, false, err
 	}
-	c.ColumnGone = gone
+	c.ColumnGone, c.ParentGone = gone, parentGone
 	return c, err == nil, err
 }
 
@@ -196,7 +223,7 @@ func readCard(ctx context.Context, q *dbgen.Queries, owner, boardID, id uuid.UUI
 		return Card{}, err
 	}
 	cards := []Card{cardFromRow(row)}
-	if err := attachLabels(ctx, q, boardID, cards); err != nil {
+	if err := attachCardDetails(ctx, q, boardID, cards); err != nil {
 		return Card{}, err
 	}
 	return cards[0], nil
@@ -215,16 +242,30 @@ type CardEdit struct {
 	Archived *bool
 	// Plan, when given, plans the card into a week or the Backlog.
 	Plan PlanChoice
+	// SetParent makes the card a subtask of Parent, or a plain card when
+	// Parent is nil (coreban#72).
+	SetParent bool
+	Parent    *uuid.UUID
 }
 
 // EditCard changes a card's title, markdown description, due, whether it
 // is archived, or its week. Each field changes only when at is no older
 // than its last edit (ADR-0007). A card is planned into the current week
 // or a later one (else ErrPastWeek), never out of a week that has ended
-// (ErrWeekEnded), and only on a weekly board (ErrNotWeekly).
+// (ErrWeekEnded), and only on a weekly board (ErrNotWeekly). A parent
+// must be another card on the board (ErrParentSelf, ErrParentNotFound)
+// that is no subtask itself, for a card with no subtasks (ErrSubtaskDepth).
 func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e CardEdit, at time.Time) (Card, error) {
 	var c Card
 	err := s.write(ctx, owner, func(q *dbgen.Queries, current time.Time) error {
+		// Both cards before anything else, in the order lockParent takes.
+		var parentProblem error
+		if e.SetParent && e.Parent != nil {
+			var err error
+			if _, parentProblem, err = lockParent(ctx, q, owner, boardID, id, *e.Parent); err != nil {
+				return err
+			}
+		}
 		locked, err := q.LockOwnedCard(ctx, dbgen.LockOwnedCardParams{ID: id, BoardID: boardID, OwnerID: owner})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrCardNotFound
@@ -268,6 +309,13 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 		if err != nil {
 			return err
 		}
+		reparent := e.SetParent && times.Wins(fieldParent, at)
+		if reparent {
+			if parentProblem != nil {
+				return parentProblem
+			}
+			times.Apply(fieldParent, at)
+		}
 		archive := e.Archived != nil && times.Apply(fieldArchived, at)
 		if archive && *e.Archived && !locked.ArchivedAt.Valid {
 			times[offline.ArchivedSince] = at
@@ -275,6 +323,11 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 		p.FieldEditedAt = times.JSON()
 		if _, err := q.UpdateCard(ctx, p); err != nil {
 			return err
+		}
+		if reparent {
+			if err := setParent(ctx, q, id, e.Parent, p.FieldEditedAt); err != nil {
+				return fmt.Errorf("set card parent: %w", err)
+			}
 		}
 		if replanned {
 			err := q.SetCardWeek(ctx, dbgen.SetCardWeekParams{
@@ -305,13 +358,22 @@ func (s *Store) EditCard(ctx context.Context, owner, boardID, id uuid.UUID, e Ca
 
 // createPlan is the week a new card on the board goes into (nil: the
 // Backlog, or none on a continuous board), and whether the board is weekly.
-func createPlan(ctx context.Context, q *dbgen.Queries, owner, boardID uuid.UUID, plan PlanChoice, current time.Time) (*time.Time, bool, error) {
+// A subtask with no plan goes into parentWeek, its parent's, or the
+// current week when that has ended.
+func createPlan(ctx context.Context, q *dbgen.Queries, owner, boardID uuid.UUID, plan PlanChoice, current time.Time, parentWeek *pgtype.Date) (*time.Time, bool, error) {
 	board, err := q.GetBoard(ctx, dbgen.GetBoardParams{ID: boardID, OwnerID: owner})
 	if err != nil {
 		return nil, false, notFound(err)
 	}
 	weekly := Cadence(board.Cadence) == CadenceWeekly
 	if !plan.Given {
+		if weekly && parentWeek != nil {
+			week := dateOrNil(*parentWeek)
+			if week != nil && week.Before(current) {
+				week = &current
+			}
+			return week, true, nil
+		}
 		if weekly {
 			return &current, true, nil
 		}
@@ -498,7 +560,7 @@ func (s *Store) ListCards(ctx context.Context, owner, boardID uuid.UUID, archive
 	if backlog {
 		cards = slices.DeleteFunc(cards, func(k Card) bool { return k.Week.Week != nil })
 	}
-	return cards, attachLabels(ctx, q, boardID, cards)
+	return cards, attachCardDetails(ctx, q, boardID, cards)
 }
 
 // boardCards converts ListBoardCards rows.

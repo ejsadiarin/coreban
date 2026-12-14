@@ -158,3 +158,30 @@ WHERE b.owner_id = sqlc.arg(owner_id) AND b.cadence = 'weekly'
   AND k.board_id = b.id AND c.id = k.column_id
   AND k.week < sqlc.arg(current_week)::date
   AND k.archived_at IS NULL AND c.status <> 'done';
+
+-- name: LockCardsForParent :many
+-- Holds a card and the card it is to sit under (coreban#72), in id order
+-- so two links between the same cards can't wait on each other. A card
+-- with subtasks keeps this lock while a subtask is added under it.
+SELECT k.id, k.parent_id, k.week, k.archived_at,
+       EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id) AS has_subtasks
+FROM cards k
+JOIN boards b ON b.id = k.board_id
+WHERE k.id = ANY(sqlc.arg(ids)::uuid[]) AND k.board_id = sqlc.arg(board_id) AND b.owner_id = sqlc.arg(owner_id)
+ORDER BY k.id
+FOR UPDATE OF k;
+
+-- name: SetCardParent :exec
+UPDATE cards
+SET parent_id = sqlc.narg(parent_id), field_edited_at = sqlc.arg(field_edited_at), updated_at = now()
+WHERE id = sqlc.arg(id);
+
+-- name: ListBoardCardFamilies :many
+-- The board's cards that have a parent or subtasks (coreban#72), archived
+-- ones too, in board order: by column, then priority.
+SELECT k.id, k.parent_id, k.column_id, c.status, k.title, k.archived_at
+FROM cards k
+JOIN columns c ON c.id = k.column_id
+WHERE k.board_id = $1
+  AND (k.parent_id IS NOT NULL OR EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id))
+ORDER BY c.position, c.id, k.position, k.id;

@@ -143,7 +143,10 @@ type Card struct {
 	DueAt       *time.Time `json:"due_at"`
 	// DueStart is the day the card runs from to its due (coreban#62);
 	// left out when it has none.
-	DueStart   *string     `json:"due_start,omitempty"`
+	DueStart *string `json:"due_start,omitempty"`
+	// ParentID is the card on the same board this one is a subtask of
+	// (coreban#72); left out for a plain card.
+	ParentID   *uuid.UUID  `json:"parent_id,omitempty"`
 	ArchivedAt *time.Time  `json:"archived_at"`
 	Labels     []uuid.UUID `json:"labels"`
 	Week       Plan        `json:"week,omitzero"`

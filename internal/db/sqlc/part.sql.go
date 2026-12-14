@@ -226,7 +226,7 @@ func (q *Queries) PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]Card
 }
 
 const partCards = `-- name: PartCards :many
-SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at, k.week, k.weeks, k.slipped, k.due_start FROM cards k JOIN boards b ON b.id = k.board_id
+SELECT k.id, k.board_id, k.column_id, k.title, k.description, k.position, k.created_at, k.updated_at, k.due_date, k.due_at, k.archived_at, k.field_edited_at, k.week, k.weeks, k.slipped, k.due_start, k.parent_id FROM cards k JOIN boards b ON b.id = k.board_id
 WHERE b.owner_id = $1 ORDER BY k.board_id, k.column_id, k.position, k.id
 `
 
@@ -256,6 +256,7 @@ func (q *Queries) PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, err
 			&i.Weeks,
 			&i.Slipped,
 			&i.DueStart,
+			&i.ParentID,
 		); err != nil {
 			return nil, err
 		}
@@ -615,6 +616,27 @@ type PartImportCardLabelParams struct {
 
 func (q *Queries) PartImportCardLabel(ctx context.Context, arg PartImportCardLabelParams) error {
 	_, err := q.db.Exec(ctx, partImportCardLabel, arg.CardID, arg.LabelID)
+	return err
+}
+
+const partImportCardParent = `-- name: PartImportCardParent :exec
+UPDATE cards k
+SET parent_id = $1
+WHERE k.id = $2 AND k.parent_id IS NULL AND k.id <> $1
+  AND NOT EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id)
+  AND EXISTS (SELECT 1 FROM cards p WHERE p.id = $1 AND p.board_id = k.board_id AND p.parent_id IS NULL)
+`
+
+type PartImportCardParentParams struct {
+	ParentID pgtype.UUID `json:"parent_id"`
+	ID       uuid.UUID   `json:"id"`
+}
+
+// After the board's cards are in (coreban#72): the card sits under its
+// parent when the parent is on the same board and neither breaks the one
+// level rule; otherwise it stays a plain card.
+func (q *Queries) PartImportCardParent(ctx context.Context, arg PartImportCardParentParams) error {
+	_, err := q.db.Exec(ctx, partImportCardParent, arg.ParentID, arg.ID)
 	return err
 }
 

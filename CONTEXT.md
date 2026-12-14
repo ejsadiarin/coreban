@@ -64,6 +64,10 @@ _Avoid_: lane, stage, list
 A single piece of work on a board, sitting in exactly one column.
 _Avoid_: task, todo, item, ticket, issue
 
+**Subtask**:
+A card that is one part of another card on the same board, its **parent**: a card in its own right, with its own column, due, labels, reminders and week, that its parent lists with where it stands. One level deep: a subtask has no subtasks, and a card with subtasks is no one's subtask. A new subtask on a weekly board goes into its parent's week. Archiving the parent leaves its subtasks as they are; deleting it makes them plain cards (coreban#72).
+_Avoid_: child, sub-card, checklist item, sub-issue
+
 **Due**:
 When a card is expected to be finished: a calendar date, or a date and time, optionally with a **start**, an earlier day the card runs from, making it a span. A card has no due, a due, or a start and a due; never a start alone. Independent of any reminder on the card.
 _Avoid_: deadline, due date, end

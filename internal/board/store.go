@@ -206,7 +206,7 @@ func readBoard(ctx context.Context, q *dbgen.Queries, b Board, week time.Time) (
 		return Board{}, err
 	}
 	all := boardCards(cards)
-	if err := attachLabels(ctx, q, b.ID, all); err != nil {
+	if err := attachCardDetails(ctx, q, b.ID, all); err != nil {
 		return Board{}, err
 	}
 	byColumn := map[uuid.UUID][]Card{}

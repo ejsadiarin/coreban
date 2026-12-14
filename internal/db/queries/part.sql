@@ -154,6 +154,16 @@ ON CONFLICT DO NOTHING;
 -- name: PartImportTemplateLabel :exec
 INSERT INTO card_template_labels (template_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
 
+-- name: PartImportCardParent :exec
+-- After the board's cards are in (coreban#72): the card sits under its
+-- parent when the parent is on the same board and neither breaks the one
+-- level rule; otherwise it stays a plain card.
+UPDATE cards k
+SET parent_id = sqlc.arg(parent_id)
+WHERE k.id = sqlc.arg(id) AND k.parent_id IS NULL AND k.id <> sqlc.arg(parent_id)
+  AND NOT EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id)
+  AND EXISTS (SELECT 1 FROM cards p WHERE p.id = sqlc.arg(parent_id) AND p.board_id = k.board_id AND p.parent_id IS NULL);
+
 -- name: PartImportCardLabel :exec
 INSERT INTO card_labels (card_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
 

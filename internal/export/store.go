@@ -202,6 +202,10 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID, secrets bool) (*Par
 			d := dateOf(k.DueStart)
 			card.DueStart = &d
 		}
+		if k.ParentID.Valid {
+			parent := uuid.UUID(k.ParentID.Bytes)
+			card.ParentID = &parent
+		}
 		times, err := offline.ParseEditTimes(k.FieldEditedAt)
 		if err != nil {
 			return nil, fmt.Errorf("card %s: %w", k.ID, err)
@@ -748,6 +752,8 @@ func (in *importer) boards(ctx context.Context) error {
 			labelIDs[l.ID] = l.ID
 		}
 
+		// Cards the file adds, for their parents once all are in.
+		var added []Card
 		for _, k := range b.Cards {
 			p := dbgen.PartImportCardParams{ID: k.ID, BoardID: b.ID, ColumnID: k.ColumnID, Title: k.Title,
 				Description: k.Description, Position: k.Position, DueAt: ts(k.DueAt), ArchivedAt: ts(k.ArchivedAt),
@@ -777,6 +783,7 @@ func (in *importer) boards(ctx context.Context) error {
 			if n == 0 {
 				continue // the owner's own card stays as it is
 			}
+			added = append(added, k)
 			for _, l := range k.Labels {
 				id, ok := labelIDs[l]
 				if !ok {
@@ -785,6 +792,17 @@ func (in *importer) boards(ctx context.Context) error {
 				if err := in.q.PartImportCardLabel(ctx, dbgen.PartImportCardLabelParams{CardID: k.ID, LabelID: id}); err != nil {
 					return rowFailure("card", k.ID, err)
 				}
+			}
+		}
+
+		for _, k := range added {
+			if k.ParentID == nil {
+				continue
+			}
+			err := in.q.PartImportCardParent(ctx, dbgen.PartImportCardParentParams{ID: k.ID,
+				ParentID: pgtype.UUID{Bytes: *k.ParentID, Valid: true}})
+			if err != nil {
+				return rowFailure("card", k.ID, err)
 			}
 		}
 

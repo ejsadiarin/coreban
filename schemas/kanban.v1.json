@@ -114,6 +114,7 @@
         "due_at": { "$ref": "#/$defs/optionalTime" },
         "archived_at": { "$ref": "#/$defs/optionalTime" },
         "labels": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "parent_id": { "description": "The card on the same board this one is a subtask of (coreban#72); absent for a plain card.", "$ref": "#/$defs/id" },
         "week": { "description": "The week the card is planned into, or null for the Backlog; absent for a card never planned.", "anyOf": [{ "$ref": "#/$defs/monday" }, { "type": "null" }] },
         "weeks": { "description": "Every week the card was planned into, oldest first.", "type": "array", "items": { "$ref": "#/$defs/monday" } },
         "slipped": { "description": "The weeks the card slipped out of unfinished.", "type": "array", "items": { "$ref": "#/$defs/monday" } },

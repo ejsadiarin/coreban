@@ -100,6 +100,7 @@ type Card struct {
 	Weeks         []pgtype.Date      `json:"weeks"`
 	Slipped       []pgtype.Date      `json:"slipped"`
 	DueStart      pgtype.Date        `json:"due_start"`
+	ParentID      pgtype.UUID        `json:"parent_id"`
 }
 
 type CardLabel struct {

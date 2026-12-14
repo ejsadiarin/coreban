@@ -169,7 +169,7 @@ func (s *Store) Review(ctx context.Context, owner, boardID uuid.UUID, week time.
 				return err
 			}
 			cards := cardsFromRows(rows, func(row dbgen.ListWeekCardsRow) dbgen.GetCardRow { return dbgen.GetCardRow(row) })
-			if err := attachLabels(ctx, q, boardID, cards); err != nil {
+			if err := attachCardDetails(ctx, q, boardID, cards); err != nil {
 				return err
 			}
 			r = Review{BoardWeek: w, Completed: []Card{}, Slipped: []Card{}, Archived: []Card{}, Remaining: []Card{}}

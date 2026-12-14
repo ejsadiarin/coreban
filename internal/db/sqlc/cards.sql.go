@@ -255,6 +255,53 @@ func (q *Queries) ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]L
 	return items, nil
 }
 
+const listBoardCardFamilies = `-- name: ListBoardCardFamilies :many
+SELECT k.id, k.parent_id, k.column_id, c.status, k.title, k.archived_at
+FROM cards k
+JOIN columns c ON c.id = k.column_id
+WHERE k.board_id = $1
+  AND (k.parent_id IS NOT NULL OR EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id))
+ORDER BY c.position, c.id, k.position, k.id
+`
+
+type ListBoardCardFamiliesRow struct {
+	ID         uuid.UUID          `json:"id"`
+	ParentID   pgtype.UUID        `json:"parent_id"`
+	ColumnID   uuid.UUID          `json:"column_id"`
+	Status     string             `json:"status"`
+	Title      string             `json:"title"`
+	ArchivedAt pgtype.Timestamptz `json:"archived_at"`
+}
+
+// The board's cards that have a parent or subtasks (coreban#72), archived
+// ones too, in board order: by column, then priority.
+func (q *Queries) ListBoardCardFamilies(ctx context.Context, boardID uuid.UUID) ([]ListBoardCardFamiliesRow, error) {
+	rows, err := q.db.Query(ctx, listBoardCardFamilies, boardID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBoardCardFamiliesRow{}
+	for rows.Next() {
+		var i ListBoardCardFamiliesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentID,
+			&i.ColumnID,
+			&i.Status,
+			&i.Title,
+			&i.ArchivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBoardCards = `-- name: ListBoardCards :many
 SELECT k.id, k.board_id, k.column_id, c.status, k.title, k.description, k.due_date, k.due_at, k.archived_at, k.created_at, k.updated_at, b.cadence, k.week, k.weeks, k.slipped, k.due_start
 FROM cards k
@@ -350,6 +397,59 @@ func (q *Queries) ListColumnPositions(ctx context.Context, arg ListColumnPositio
 	for rows.Next() {
 		var i ListColumnPositionsRow
 		if err := rows.Scan(&i.ID, &i.Position); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCardsForParent = `-- name: LockCardsForParent :many
+SELECT k.id, k.parent_id, k.week, k.archived_at,
+       EXISTS (SELECT 1 FROM cards s WHERE s.parent_id = k.id) AS has_subtasks
+FROM cards k
+JOIN boards b ON b.id = k.board_id
+WHERE k.id = ANY($1::uuid[]) AND k.board_id = $2 AND b.owner_id = $3
+ORDER BY k.id
+FOR UPDATE OF k
+`
+
+type LockCardsForParentParams struct {
+	Ids     []uuid.UUID `json:"ids"`
+	BoardID uuid.UUID   `json:"board_id"`
+	OwnerID uuid.UUID   `json:"owner_id"`
+}
+
+type LockCardsForParentRow struct {
+	ID          uuid.UUID          `json:"id"`
+	ParentID    pgtype.UUID        `json:"parent_id"`
+	Week        pgtype.Date        `json:"week"`
+	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
+	HasSubtasks bool               `json:"has_subtasks"`
+}
+
+// Holds a card and the card it is to sit under (coreban#72), in id order
+// so two links between the same cards can't wait on each other. A card
+// with subtasks keeps this lock while a subtask is added under it.
+func (q *Queries) LockCardsForParent(ctx context.Context, arg LockCardsForParentParams) ([]LockCardsForParentRow, error) {
+	rows, err := q.db.Query(ctx, lockCardsForParent, arg.Ids, arg.BoardID, arg.OwnerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockCardsForParentRow{}
+	for rows.Next() {
+		var i LockCardsForParentRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentID,
+			&i.Week,
+			&i.ArchivedAt,
+			&i.HasSubtasks,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -504,6 +604,23 @@ WHERE k.id = $1 AND k.archived_at IS NOT NULL
 // Back to the bottom of its column.
 func (q *Queries) RestoreCard(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, restoreCard, id)
+	return err
+}
+
+const setCardParent = `-- name: SetCardParent :exec
+UPDATE cards
+SET parent_id = $1, field_edited_at = $2, updated_at = now()
+WHERE id = $3
+`
+
+type SetCardParentParams struct {
+	ParentID      pgtype.UUID `json:"parent_id"`
+	FieldEditedAt []byte      `json:"field_edited_at"`
+	ID            uuid.UUID   `json:"id"`
+}
+
+func (q *Queries) SetCardParent(ctx context.Context, arg SetCardParentParams) error {
+	_, err := q.db.Exec(ctx, setCardParent, arg.ParentID, arg.FieldEditedAt, arg.ID)
 	return err
 }
 

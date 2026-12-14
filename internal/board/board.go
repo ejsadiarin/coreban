@@ -133,6 +133,32 @@ type Card struct {
 	// ColumnGone is set on a card just created for, or moved to, a column
 	// that is gone: it went to the board's first column instead (ADR-0007).
 	ColumnGone bool `json:"column_gone,omitempty"`
+	// ParentID is the card this one is a subtask of, on the same board
+	// (coreban#72), or null. Parent names it, archived or not.
+	ParentID *uuid.UUID `json:"parent_id"`
+	Parent   *CardRef   `json:"parent,omitempty"`
+	// Subtasks are the card's unarchived subtasks, in board order: by
+	// column, then priority. Left out on a card with none.
+	Subtasks []Subtask `json:"subtasks,omitempty"`
+	// ParentGone is set on a card just created under a parent that is
+	// gone, or can no longer take subtasks: it was created as a plain card
+	// instead (ADR-0007).
+	ParentGone bool `json:"parent_gone,omitempty"`
+}
+
+// CardRef names another card: a subtask's parent.
+type CardRef struct {
+	ID       uuid.UUID `json:"id"`
+	Title    string    `json:"title"`
+	Archived bool      `json:"archived"`
+}
+
+// Subtask is one of a card's subtasks as its parent shows it.
+type Subtask struct {
+	ID       uuid.UUID `json:"id"`
+	Title    string    `json:"title"`
+	Status   Status    `json:"status"`
+	ColumnID uuid.UUID `json:"column_id"`
 }
 
 // New is a record about to be created: its id, and when the device made
@@ -160,6 +186,8 @@ const (
 	fieldDescription = "description"
 	fieldDue         = "due"
 	fieldArchived    = "archived"
+	// fieldParent is the card a card is a subtask of (coreban#72).
+	fieldParent = "parent"
 	// fieldPlace is a card's column and position, which a move changes
 	// together.
 	fieldPlace = "place"
