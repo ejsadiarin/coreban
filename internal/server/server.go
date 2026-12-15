@@ -12,6 +12,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/calfeed"
 	"github.com/ejsadiarin/coreban/internal/export"
 	"github.com/ejsadiarin/coreban/internal/journal"
+	"github.com/ejsadiarin/coreban/internal/linkpreview"
 	"github.com/ejsadiarin/coreban/internal/note"
 	"github.com/ejsadiarin/coreban/internal/push"
 	"github.com/ejsadiarin/coreban/internal/reminder"
@@ -44,6 +45,8 @@ type Server struct {
 	// journalForward, when set (ForwardJournal), serves the journal's
 	// routes from the journal service instead of Journal.
 	journalForward http.Handler
+	// Links reads what a link in a note is about: a Reddit post's title.
+	Links *linkpreview.Handler
 	// Weeks is the clock weekly boards plan and carry over by (ADR-0008),
 	// shared by every part that touches cards. Tests may move it.
 	Weeks *weeks.Clock
@@ -79,6 +82,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		// held to the same reminder cap.
 		Calendars: &calfeed.Handler{Store: &calfeed.Store{Pool: pool, Fetcher: &calfeed.Fetcher{}, Now: time.Now}, Zones: settingsStore},
 		Vault:     &vault.Handler{Pool: pool, Now: time.Now},
+		Links:     &linkpreview.Handler{},
 		Journal:   &journal.Handler{Pool: pool, Folder: &journal.Folder{Now: time.Now, Pool: pool}},
 		Export:    &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }, Weeks: clock}},
 	}

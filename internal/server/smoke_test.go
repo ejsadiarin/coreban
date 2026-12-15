@@ -52,3 +52,14 @@ func TestSmokeNoInjectedIdentityIs401(t *testing.T) {
 		t.Errorf("status = %d, want 401", rec.Code)
 	}
 }
+
+// A link preview is mounted: a link that isn't a Reddit post is refused
+// without asking Reddit.
+func TestSmokeLinkPreviewRefusesALinkThatIsNotARedditPost(t *testing.T) {
+	h := testharness.Router(t, testharness.Identity{Owner: uuid.New(), Scopes: []string{"coreban:read"}})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/coreban/links/preview?url=https://example.com/", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (body %s)", rec.Code, rec.Body)
+	}
+}

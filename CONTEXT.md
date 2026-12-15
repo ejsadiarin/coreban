@@ -158,6 +158,10 @@ _Avoid_: reference, embed
 An image, video or file (a PDF, Word, Excel or similar document) posted with a plain note and kept with it; a file keeps the name it was picked as: up to ten per note, fixed once posted, and gone only when the note is permanently deleted. An admin's page is the exception: it takes more after it is posted, as many as it needs, such as an image saved in the page vault, which keeps the name it had there (ADR-0009). Unlike a linked record, the note owns it.
 _Avoid_: media, file, upload, linked record
 
+**Link preview**:
+What a YouTube or Reddit link in a note's text is about, shown under the note: a video's thumbnail and title, read by the web straight from YouTube, or a Reddit post's title, subreddit and author, which coreban reads from Reddit's oEmbed when asked (a browser can't). Nothing is kept on the server; the device keeps what it was shown, and a preview it can't read shows as words.
+_Avoid_: unfurl, embed, link card
+
 **Budget record**:
 An expense or income in corefinance that a note links. coreban keeps only its id; the web reads it from corefinance. Every budget record has a note: the web's sync creates the ones the Feed didn't (ADR-0005). A synced note goes when its record does; a note posted from the Feed keeps what it last showed as its snapshot.
 _Avoid_: transaction, entry, finance item
