@@ -42,6 +42,8 @@ type Data struct {
 	Boards    []Board    `json:"boards"`
 	Reminders []Reminder `json:"reminders"`
 	Notes     []Note     `json:"notes"`
+	// Quests are left out when there are none, as files made before them do.
+	Quests []Quest `json:"quests,omitempty"`
 	// Calendars are the owner's calendar feeds with their secret
 	// addresses (coreban#59). Only an export the gateway encrypts asks for
 	// them; any other leaves them out.

@@ -74,7 +74,10 @@ SELECT a.id, 'attachment'::text FROM attachments a
 WHERE a.id = ANY(sqlc.arg(attachment_ids)::uuid[]) AND a.owner_id <> sqlc.arg(owner_id)::uuid
 UNION ALL
 SELECT f.id, 'calendar'::text FROM calendar_feeds f
-WHERE f.id = ANY(sqlc.arg(calendar_ids)::uuid[]) AND f.owner_id <> sqlc.arg(owner_id)::uuid;
+WHERE f.id = ANY(sqlc.arg(calendar_ids)::uuid[]) AND f.owner_id <> sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT q.id, 'quest'::text FROM quests q
+WHERE q.id = ANY(sqlc.arg(quest_ids)::uuid[]) AND q.owner_id <> sqlc.arg(owner_id)::uuid;
 
 -- Which of these ids the owner already has, of any kind.
 -- name: PartOwnIDs :many
@@ -98,7 +101,9 @@ SELECT n.id FROM notes n WHERE n.id = ANY(sqlc.arg(ids)::uuid[]) AND n.owner_id 
 UNION ALL
 SELECT a.id FROM attachments a WHERE a.id = ANY(sqlc.arg(ids)::uuid[]) AND a.owner_id = sqlc.arg(owner_id)::uuid
 UNION ALL
-SELECT f.id FROM calendar_feeds f WHERE f.id = ANY(sqlc.arg(ids)::uuid[]) AND f.owner_id = sqlc.arg(owner_id)::uuid;
+SELECT f.id FROM calendar_feeds f WHERE f.id = ANY(sqlc.arg(ids)::uuid[]) AND f.owner_id = sqlc.arg(owner_id)::uuid
+UNION ALL
+SELECT q.id FROM quests q WHERE q.id = ANY(sqlc.arg(ids)::uuid[]) AND q.owner_id = sqlc.arg(owner_id)::uuid;
 
 -- name: PartImportBoard :execrows
 INSERT INTO boards (id, owner_id, name, cadence, created_at, updated_at)
@@ -251,3 +256,28 @@ ON CONFLICT DO NOTHING;
 
 -- name: PartCountCalendarFeeds :one
 SELECT count(*) FROM calendar_feeds WHERE owner_id = $1;
+
+-- name: PartQuests :many
+SELECT * FROM quests WHERE owner_id = $1 ORDER BY position, created_at, id;
+
+-- name: PartQuestDays :many
+SELECT d.quest_id, d.day, d.progress, d.goal, d.edited_at
+FROM quest_days d JOIN quests q ON q.id = d.quest_id
+WHERE q.owner_id = $1 ORDER BY d.quest_id, d.day;
+
+-- name: PartImportQuest :execrows
+INSERT INTO quests (id, owner_id, title, detail, area, kind, days, goal, unit, step, position,
+                    starts_on, settled_through, archived_at, created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(title), sqlc.arg(detail), sqlc.arg(area), sqlc.arg(kind),
+        sqlc.arg(days), sqlc.arg(goal), sqlc.arg(unit), sqlc.arg(step), sqlc.arg(position), sqlc.arg(starts_on),
+        sqlc.arg(settled_through), sqlc.narg(archived_at), COALESCE(sqlc.narg(created_at)::timestamptz, now()),
+        COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
+ON CONFLICT DO NOTHING;
+
+-- name: PartImportQuestDay :execrows
+INSERT INTO quest_days (quest_id, day, progress, goal, edited_at)
+VALUES ($1, $2, $3, $4, COALESCE(sqlc.narg(edited_at)::timestamptz, 'epoch'))
+ON CONFLICT DO NOTHING;
+
+-- name: PartCountQuests :one
+SELECT count(*) FROM quests WHERE owner_id = $1;

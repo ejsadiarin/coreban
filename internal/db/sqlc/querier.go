@@ -86,6 +86,7 @@ type Querier interface {
 	CountColumnCards(ctx context.Context, columnID uuid.UUID) (int64, error)
 	// Counts a page's attachments again once AddToNote gave it more.
 	CountNoteAttachments(ctx context.Context, arg CountNoteAttachmentsParams) error
+	CountOwnerQuests(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	CountOwnerReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	CountPushSubscriptions(ctx context.Context, ownerID uuid.UUID) (int32, error)
 	CountStatusColumns(ctx context.Context, arg CountStatusColumnsParams) (int64, error)
@@ -125,6 +126,8 @@ type Querier interface {
 	// worker picks the id and writes it into the file first; an id already
 	// taken inserts nothing (no rows).
 	CreatePageNote(ctx context.Context, arg CreatePageNoteParams) (Note, error)
+	// An id already taken inserts nothing (0 rows).
+	CreateQuest(ctx context.Context, arg CreateQuestParams) (int64, error)
 	// A note for an expense or income just captured from the Feed in
 	// corefinance, at the end of the feed. record_id is not checked: coreban
 	// can't call corefinance.
@@ -148,6 +151,7 @@ type Querier interface {
 	DeleteOwnerPushSubscription(ctx context.Context, arg DeleteOwnerPushSubscriptionParams) (int64, error)
 	// The push service says the subscription is gone (404/410).
 	DeletePushSubscription(ctx context.Context, endpoint string) error
+	DeleteQuest(ctx context.Context, arg DeleteQuestParams) (int64, error)
 	// Deletes the note of a budget record, if the sync made it. Returns the
 	// origin of the note found, so a note posted from the Feed can be told
 	// apart: it is kept (ADR-0003).
@@ -202,6 +206,7 @@ type Querier interface {
 	GetOwnerSettings(ctx context.Context, ownerID uuid.UUID) (pgtype.Text, error)
 	// The zone coreban last saw for the owner on a token.
 	GetOwnerTimezone(ctx context.Context, ownerID uuid.UUID) (string, error)
+	GetQuest(ctx context.Context, arg GetQuestParams) (Quest, error)
 	GetReminder(ctx context.Context, arg GetReminderParams) (GetReminderRow, error)
 	GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTemplateRow, error)
 	GetVAPIDKeys(ctx context.Context) (GetVAPIDKeysRow, error)
@@ -213,6 +218,7 @@ type Querier interface {
 	// Two coreban processes making keys at once keep the first.
 	InsertVAPIDKeys(ctx context.Context, arg InsertVAPIDKeysParams) error
 	LabelOnBoard(ctx context.Context, arg LabelOnBoardParams) (uuid.UUID, error)
+	LastQuestPosition(ctx context.Context, ownerID uuid.UUID) (float64, error)
 	// Converts one of the owner's live plain notes in place: it keeps its place
 	// in the feed and drops its own text for the record's. A note with
 	// attachments stays a plain note.
@@ -277,6 +283,8 @@ type Querier interface {
 	ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, error)
 	ListOwnerReminders(ctx context.Context, arg ListOwnerRemindersParams) ([]ListOwnerRemindersRow, error)
 	ListPushSubscriptions(ctx context.Context, ownerID uuid.UUID) ([]ListPushSubscriptionsRow, error)
+	ListQuestDays(ctx context.Context, arg ListQuestDaysParams) ([]ListQuestDaysRow, error)
+	ListQuests(ctx context.Context, ownerID uuid.UUID) ([]Quest, error)
 	// The owner's notes among ids, archived or not: the notes replies quote.
 	ListQuotedNotes(ctx context.Context, arg ListQuotedNotesParams) ([]Note, error)
 	// Template statements take a board_id the caller has already resolved
@@ -328,11 +336,16 @@ type Querier interface {
 	// Every one of the owner's boards' default edit time, held for the
 	// transaction so two default edits don't race, in id order.
 	LockOwnerBoardDefaults(ctx context.Context, ownerID uuid.UUID) ([]LockOwnerBoardDefaultsRow, error)
+	// Quests and their days (coregateway#209). Every query is scoped by owner_id.
+	// Serialises an owner's quest creates for the transaction, so the cap check
+	// and the insert can't interleave.
+	LockOwnerQuests(ctx context.Context, ownerID uuid.UUID) error
 	// Owner-facing queries are scoped by owner_id. The dispatcher's queries
 	// (ClaimOccurrence onwards) work across owners.
 	// Serialises an owner's reminder creates for the transaction, so the cap
 	// check and the insert can't interleave.
 	LockOwnerReminders(ctx context.Context, ownerID uuid.UUID) error
+	LockQuest(ctx context.Context, arg LockQuestParams) (Quest, error)
 	// The reminder as an edit merges into it, held for the transaction.
 	LockReminderEdits(ctx context.Context, arg LockReminderEditsParams) ([]byte, error)
 	// The owner's note a reply answers, held until the reply is in so it
@@ -376,6 +389,7 @@ type Querier interface {
 	PartColumnExists(ctx context.Context, id uuid.UUID) (bool, error)
 	PartColumns(ctx context.Context, ownerID uuid.UUID) ([]Column, error)
 	PartCountCalendarFeeds(ctx context.Context, ownerID uuid.UUID) (int64, error)
+	PartCountQuests(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	PartCountReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	// Ids in the file that belong to someone other than the importing owner.
 	PartForeignIDs(ctx context.Context, arg PartForeignIDsParams) ([]PartForeignIDsRow, error)
@@ -395,6 +409,8 @@ type Querier interface {
 	PartImportColumn(ctx context.Context, arg PartImportColumnParams) (int64, error)
 	PartImportLabel(ctx context.Context, arg PartImportLabelParams) (int64, error)
 	PartImportNote(ctx context.Context, arg PartImportNoteParams) (int64, error)
+	PartImportQuest(ctx context.Context, arg PartImportQuestParams) (int64, error)
+	PartImportQuestDay(ctx context.Context, arg PartImportQuestDayParams) (int64, error)
 	PartImportReminder(ctx context.Context, arg PartImportReminderParams) (int64, error)
 	PartImportTemplate(ctx context.Context, arg PartImportTemplateParams) (int64, error)
 	PartImportTemplateLabel(ctx context.Context, arg PartImportTemplateLabelParams) error
@@ -413,6 +429,8 @@ type Querier interface {
 	// Which of these ids are the owner's own reminders, cards and notes, for
 	// links that must point at something that exists.
 	PartOwnedReminders(ctx context.Context, arg PartOwnedRemindersParams) ([]uuid.UUID, error)
+	PartQuestDays(ctx context.Context, ownerID uuid.UUID) ([]QuestDay, error)
+	PartQuests(ctx context.Context, ownerID uuid.UUID) ([]Quest, error)
 	// An import queues each file it uploads before uploading it, in its own
 	// transaction, leased so the cleaner leaves it alone until lease_until.
 	// The import's own transaction takes the files back off the queue, so they
@@ -440,6 +458,8 @@ type Querier interface {
 	// A browser subscribed again (new keys) or by another account takes the
 	// row over.
 	PutPushSubscription(ctx context.Context, arg PutPushSubscriptionParams) error
+	// The latest edit of a day wins. A day keeps the goal it already has.
+	PutQuestDay(ctx context.Context, arg PutQuestDayParams) error
 	RecordCalendarError(ctx context.Context, arg RecordCalendarErrorParams) error
 	RecordCalendarSync(ctx context.Context, arg RecordCalendarSyncParams) error
 	RecordDelivery(ctx context.Context, arg RecordDeliveryParams) error
@@ -499,6 +519,11 @@ type Querier interface {
 	// Plans the card into week (NULL: the Backlog), with its week history.
 	SetCardWeek(ctx context.Context, arg SetCardWeekParams) error
 	SetColumnPosition(ctx context.Context, arg SetColumnPositionParams) error
+	SetQuestDayGoal(ctx context.Context, arg SetQuestDayGoalParams) error
+	// Writes down each scheduled day from one date to another that has no row
+	// yet, as not started, with the goal the quest had. Its edit time is the
+	// beginning of time, so a tick made offline that day still applies.
+	SettleQuestDays(ctx context.Context, arg SettleQuestDaysParams) error
 	// Switching a board back to weekly: each card still neither completed nor
 	// archived in a week that ended while the board was continuous slips out
 	// of that week, only (the continuous weeks after it are never slips), and
@@ -531,6 +556,7 @@ type Querier interface {
 	UpdateLabel(ctx context.Context, arg UpdateLabelParams) error
 	// The caller has merged the edit by field_edited_at under GetNoteForUpdate.
 	UpdateNote(ctx context.Context, arg UpdateNoteParams) (Note, error)
+	UpdateQuest(ctx context.Context, arg UpdateQuestParams) error
 	// set_schedule replaces the whole schedule, re-arming the reminder. The
 	// caller has merged the edit by field_edited_at under LockReminderEdits.
 	UpdateReminder(ctx context.Context, arg UpdateReminderParams) (int64, error)

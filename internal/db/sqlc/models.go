@@ -240,6 +240,34 @@ type PushSubscription struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
+type Quest struct {
+	ID             uuid.UUID          `json:"id"`
+	OwnerID        uuid.UUID          `json:"owner_id"`
+	Title          string             `json:"title"`
+	Detail         string             `json:"detail"`
+	Area           string             `json:"area"`
+	Kind           string             `json:"kind"`
+	Days           int16              `json:"days"`
+	Goal           int32              `json:"goal"`
+	Unit           string             `json:"unit"`
+	Step           int32              `json:"step"`
+	Position       float64            `json:"position"`
+	StartsOn       pgtype.Date        `json:"starts_on"`
+	SettledThrough pgtype.Date        `json:"settled_through"`
+	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
+	FieldEditedAt  []byte             `json:"field_edited_at"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type QuestDay struct {
+	QuestID  uuid.UUID          `json:"quest_id"`
+	Day      pgtype.Date        `json:"day"`
+	Progress int32              `json:"progress"`
+	Goal     int32              `json:"goal"`
+	EditedAt pgtype.Timestamptz `json:"edited_at"`
+}
+
 type Reminder struct {
 	ID                uuid.UUID          `json:"id"`
 	OwnerID           uuid.UUID          `json:"owner_id"`

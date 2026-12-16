@@ -253,9 +253,28 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
 - Admins only, one account at a time each, turned on in Settings:
   [below](#page-vault-and-journal).
 
+**Quests** (`/quests`, coregateway#209)
+- A quest is something its owner means to do on set weekdays: a title, a note,
+  an area of life (`body`, `voice`, `mind`, `craft`), and an amount. An amount
+  of 1 is done or not; more counts up in steps, such as 20 min by 5. Its
+  `kind` tells the web what opening it does: nothing (`plain`), a speaking
+  game (`speak`) or a quiet timer (`reflect`). At most 100 per owner.
+- `PUT /quests/{id}/days/{date}` sets a day's progress as its total, for today
+  or the 30 days before, so a resend changes nothing and the latest tap wins.
+  Dates are the owner's (the gateway's `tz`).
+- A day with nothing written counts as not done; no job writes it down.
+  Changing a quest's days or amount, or archiving it, first writes down the
+  scheduled days before the change, so history never moves.
+- `GET /quests/summary?days=30`: per day and per area, how many quests were
+  scheduled and cleared, and each quest's streak of scheduled days. Today
+  adds to a streak once cleared and never breaks it.
+- Quests are in migration 00044. Until it has run, `/quests`, export and
+  import answer 500; everything else works.
+
 **Export and import**
 - `GET /export` is the Kanban part of a coregateway export
-  (`schemas/kanban.v1.json`): boards, cards, weeks, reminders and notes.
+  (`schemas/kanban.v1.json`): boards, cards, weeks, reminders, quests and
+  notes.
   `POST /import` loads one, at most 25 MB; `?dry_run=true` only reports. Your
   own file keeps its ids, another account's is copied under ids derived for
   you. An imported reminder never sends for a time already past. The demo
@@ -328,6 +347,9 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   sending for that time (for a recurring reminder, its first time after
   it was made; ADR-0002 still holds). An edit never sends late. A card_id
   that isn't one of the caller's cards (gone, or someone else's) is 404.
+- Quests take `id` and `edited_at` the same way, with an edit time per field
+  (the amount, its unit and its step are one field) and one per day's
+  progress.
 
 ## Running
 

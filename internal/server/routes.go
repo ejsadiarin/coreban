@@ -35,6 +35,7 @@ func (s *Server) Routes() chi.Router {
 		r.Route("/alerts", s.Alerts.Mount)
 		r.Route("/push", s.Push.Mount)
 		r.Route("/reminders", s.Reminders.Mount)
+		r.Route("/quests", s.Quests.Mount)
 		r.Route("/notes", s.Notes.Mount)
 		r.Route("/attachments", s.Attachments.Mount)
 		r.Route("/calendars", s.Calendars.Mount)

@@ -249,6 +249,10 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID, secrets bool) (*Par
 		data.Notes = append(data.Notes, note)
 	}
 
+	if data.Quests, err = questsOf(ctx, q, owner); err != nil {
+		return nil, err
+	}
+
 	if secrets {
 		feeds, err := q.PartCalendarFeeds(ctx, owner)
 		if err != nil {
@@ -277,7 +281,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID, secrets bool) (*Par
 // failed result.
 func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version int, dryRun bool, opts ImportOptions) (*Result, error) {
 	res := &Result{Part: PartName, Format: PartFormat, Version: version, DryRun: dryRun, Status: StatusImported,
-		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "templates": {}, "weeks": {}, "reminders": {}, "notes": {}, "attachments": {}, "calendars": {}},
+		Counts: map[string]*Count{"boards": {}, "columns": {}, "labels": {}, "cards": {}, "templates": {}, "weeks": {}, "reminders": {}, "notes": {}, "attachments": {}, "calendars": {}, "quests": {}},
 		Errors: []Problem{}, Warnings: []Problem{}}
 
 	// The files stream to the bucket before the transaction opens, so a
@@ -427,6 +431,9 @@ func (in *importer) write(ctx context.Context) error {
 	if err := in.calendars(ctx); err != nil {
 		return err
 	}
+	if err := in.quests(ctx); err != nil {
+		return err
+	}
 	return in.keep(ctx)
 }
 
@@ -478,6 +485,11 @@ func (in *importer) checkIDs() error {
 			return err
 		}
 	}
+	for _, q := range in.data.Quests {
+		if err := check("quest", q.ID); err != nil {
+			return err
+		}
+	}
 	for _, n := range in.data.Notes {
 		if err := check("note", n.ID); err != nil {
 			return err
@@ -515,6 +527,9 @@ func (d *Data) ids() []uuid.UUID {
 	for _, c := range d.Calendars {
 		out = append(out, c.ID)
 	}
+	for _, q := range d.Quests {
+		out = append(out, q.ID)
+	}
 	for _, n := range d.Notes {
 		out = append(out, n.ID)
 		for _, a := range n.Attachments {
@@ -538,7 +553,7 @@ func (in *importer) adopt(ctx context.Context) error {
 	}
 	foreign, err := in.q.PartForeignIDs(ctx, dbgen.PartForeignIDsParams{OwnerID: in.owner, BoardIds: ids,
 		ColumnIds: ids, LabelIds: ids, CardIds: ids, TemplateIds: ids, ReminderIds: ids, NoteIds: ids, AttachmentIds: ids,
-		CalendarIds: ids})
+		CalendarIds: ids, QuestIds: ids})
 	if err != nil {
 		return err
 	}
@@ -595,6 +610,9 @@ func (in *importer) adopt(ctx context.Context) error {
 	for i := range in.data.Calendars {
 		in.data.Calendars[i].ID = to(in.data.Calendars[i].ID)
 	}
+	for i := range in.data.Quests {
+		in.data.Quests[i].ID = to(in.data.Quests[i].ID)
+	}
 	for i := range in.data.Notes {
 		n := &in.data.Notes[i]
 		n.ID, n.ReplyTo = to(n.ID), toOpt(n.ReplyTo)
@@ -625,7 +643,7 @@ func DeriveID(owner, id uuid.UUID) uuid.UUID {
 func (in *importer) checkForeign(ctx context.Context) error {
 	p := dbgen.PartForeignIDsParams{OwnerID: in.owner, BoardIds: []uuid.UUID{}, ColumnIds: []uuid.UUID{},
 		LabelIds: []uuid.UUID{}, CardIds: []uuid.UUID{}, TemplateIds: []uuid.UUID{}, ReminderIds: []uuid.UUID{}, NoteIds: []uuid.UUID{},
-		AttachmentIds: []uuid.UUID{}, CalendarIds: []uuid.UUID{}}
+		AttachmentIds: []uuid.UUID{}, CalendarIds: []uuid.UUID{}, QuestIds: []uuid.UUID{}}
 	for _, b := range in.data.Boards {
 		p.BoardIds = append(p.BoardIds, b.ID)
 		for _, c := range b.Columns {
@@ -646,6 +664,9 @@ func (in *importer) checkForeign(ctx context.Context) error {
 	}
 	for _, c := range in.data.Calendars {
 		p.CalendarIds = append(p.CalendarIds, c.ID)
+	}
+	for _, q := range in.data.Quests {
+		p.QuestIds = append(p.QuestIds, q.ID)
 	}
 	for _, n := range in.data.Notes {
 		p.NoteIds = append(p.NoteIds, n.ID)

@@ -581,3 +581,27 @@ POST {{host}}/api/coreban/reminders/test
 Content-Type: application/json
 
 {"level": "emergency"}
+
+### Quests, with the days written in the last 30
+GET {{host}}/api/coreban/quests?archived=include
+
+### Make a quest: 20 minutes, five at a time, on weekdays
+POST {{host}}/api/coreban/quests
+Content-Type: application/json
+
+{"title": "Learn", "area": "craft", "days": [1, 2, 3, 4, 5], "goal": 20, "unit": "min", "step": 5}
+
+### Change one (archived too)
+PATCH {{host}}/api/coreban/quests/{{questId}}
+Content-Type: application/json
+
+{"title": "Study", "archived": false}
+
+### Set a day's progress, as its total
+PUT {{host}}/api/coreban/quests/{{questId}}/days/2026-12-17
+Content-Type: application/json
+
+{"progress": 10}
+
+### The last 30 days: per day, per area, and streaks
+GET {{host}}/api/coreban/quests/summary?days=30

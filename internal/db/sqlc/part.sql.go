@@ -323,6 +323,17 @@ func (q *Queries) PartCountCalendarFeeds(ctx context.Context, ownerID uuid.UUID)
 	return count, err
 }
 
+const partCountQuests = `-- name: PartCountQuests :one
+SELECT count(*) FROM quests WHERE owner_id = $1
+`
+
+func (q *Queries) PartCountQuests(ctx context.Context, ownerID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, partCountQuests, ownerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const partCountReminders = `-- name: PartCountReminders :one
 SELECT count(*) FROM reminders WHERE owner_id = $1
 `
@@ -361,6 +372,9 @@ WHERE a.id = ANY($9::uuid[]) AND a.owner_id <> $2::uuid
 UNION ALL
 SELECT f.id, 'calendar'::text FROM calendar_feeds f
 WHERE f.id = ANY($10::uuid[]) AND f.owner_id <> $2::uuid
+UNION ALL
+SELECT q.id, 'quest'::text FROM quests q
+WHERE q.id = ANY($11::uuid[]) AND q.owner_id <> $2::uuid
 `
 
 type PartForeignIDsParams struct {
@@ -374,6 +388,7 @@ type PartForeignIDsParams struct {
 	NoteIds       []uuid.UUID `json:"note_ids"`
 	AttachmentIds []uuid.UUID `json:"attachment_ids"`
 	CalendarIds   []uuid.UUID `json:"calendar_ids"`
+	QuestIds      []uuid.UUID `json:"quest_ids"`
 }
 
 type PartForeignIDsRow struct {
@@ -394,6 +409,7 @@ func (q *Queries) PartForeignIDs(ctx context.Context, arg PartForeignIDsParams) 
 		arg.NoteIds,
 		arg.AttachmentIds,
 		arg.CalendarIds,
+		arg.QuestIds,
 	)
 	if err != nil {
 		return nil, err
@@ -763,6 +779,88 @@ func (q *Queries) PartImportNote(ctx context.Context, arg PartImportNoteParams) 
 	return result.RowsAffected(), nil
 }
 
+const partImportQuest = `-- name: PartImportQuest :execrows
+INSERT INTO quests (id, owner_id, title, detail, area, kind, days, goal, unit, step, position,
+                    starts_on, settled_through, archived_at, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10, $11, $12,
+        $13, $14, COALESCE($15::timestamptz, now()),
+        COALESCE($16::timestamptz, now()))
+ON CONFLICT DO NOTHING
+`
+
+type PartImportQuestParams struct {
+	ID             uuid.UUID          `json:"id"`
+	OwnerID        uuid.UUID          `json:"owner_id"`
+	Title          string             `json:"title"`
+	Detail         string             `json:"detail"`
+	Area           string             `json:"area"`
+	Kind           string             `json:"kind"`
+	Days           int16              `json:"days"`
+	Goal           int32              `json:"goal"`
+	Unit           string             `json:"unit"`
+	Step           int32              `json:"step"`
+	Position       float64            `json:"position"`
+	StartsOn       pgtype.Date        `json:"starts_on"`
+	SettledThrough pgtype.Date        `json:"settled_through"`
+	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) PartImportQuest(ctx context.Context, arg PartImportQuestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, partImportQuest,
+		arg.ID,
+		arg.OwnerID,
+		arg.Title,
+		arg.Detail,
+		arg.Area,
+		arg.Kind,
+		arg.Days,
+		arg.Goal,
+		arg.Unit,
+		arg.Step,
+		arg.Position,
+		arg.StartsOn,
+		arg.SettledThrough,
+		arg.ArchivedAt,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const partImportQuestDay = `-- name: PartImportQuestDay :execrows
+INSERT INTO quest_days (quest_id, day, progress, goal, edited_at)
+VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, 'epoch'))
+ON CONFLICT DO NOTHING
+`
+
+type PartImportQuestDayParams struct {
+	QuestID  uuid.UUID          `json:"quest_id"`
+	Day      pgtype.Date        `json:"day"`
+	Progress int32              `json:"progress"`
+	Goal     int32              `json:"goal"`
+	EditedAt pgtype.Timestamptz `json:"edited_at"`
+}
+
+func (q *Queries) PartImportQuestDay(ctx context.Context, arg PartImportQuestDayParams) (int64, error) {
+	result, err := q.db.Exec(ctx, partImportQuestDay,
+		arg.QuestID,
+		arg.Day,
+		arg.Progress,
+		arg.Goal,
+		arg.EditedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const partImportReminder = `-- name: PartImportReminder :execrows
 INSERT INTO reminders (id, owner_id, message, starts_at, rrule, local_start, next_fire_at, next_tz, card_id,
                        last_delivery_at, last_delivery_late, created_at)
@@ -994,6 +1092,8 @@ UNION ALL
 SELECT a.id FROM attachments a WHERE a.id = ANY($1::uuid[]) AND a.owner_id = $2::uuid
 UNION ALL
 SELECT f.id FROM calendar_feeds f WHERE f.id = ANY($1::uuid[]) AND f.owner_id = $2::uuid
+UNION ALL
+SELECT q.id FROM quests q WHERE q.id = ANY($1::uuid[]) AND q.owner_id = $2::uuid
 `
 
 type PartOwnIDsParams struct {
@@ -1105,6 +1205,80 @@ func (q *Queries) PartOwnedReminders(ctx context.Context, arg PartOwnedReminders
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const partQuestDays = `-- name: PartQuestDays :many
+SELECT d.quest_id, d.day, d.progress, d.goal, d.edited_at
+FROM quest_days d JOIN quests q ON q.id = d.quest_id
+WHERE q.owner_id = $1 ORDER BY d.quest_id, d.day
+`
+
+func (q *Queries) PartQuestDays(ctx context.Context, ownerID uuid.UUID) ([]QuestDay, error) {
+	rows, err := q.db.Query(ctx, partQuestDays, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []QuestDay{}
+	for rows.Next() {
+		var i QuestDay
+		if err := rows.Scan(
+			&i.QuestID,
+			&i.Day,
+			&i.Progress,
+			&i.Goal,
+			&i.EditedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const partQuests = `-- name: PartQuests :many
+SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at FROM quests WHERE owner_id = $1 ORDER BY position, created_at, id
+`
+
+func (q *Queries) PartQuests(ctx context.Context, ownerID uuid.UUID) ([]Quest, error) {
+	rows, err := q.db.Query(ctx, partQuests, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Quest{}
+	for rows.Next() {
+		var i Quest
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Title,
+			&i.Detail,
+			&i.Area,
+			&i.Kind,
+			&i.Days,
+			&i.Goal,
+			&i.Unit,
+			&i.Step,
+			&i.Position,
+			&i.StartsOn,
+			&i.SettledThrough,
+			&i.ArchivedAt,
+			&i.FieldEditedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

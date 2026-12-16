@@ -118,6 +118,20 @@ _Avoid_: priority, severity, importance
 A daily window, in the owner's timezone, in which High and Emergency arrive as Normal. Off until the owner turns it on. Nothing is delayed, dropped or silenced.
 _Avoid_: do not disturb, mute, snooze
 
+### Quests
+
+**Quest**:
+Something its owner means to do on set weekdays, in one area of life (Body, Voice, Mind or Craft): done or not, or counted up to an amount. Its days count from the date it was made.
+_Avoid_: habit, task, routine, goal
+
+**Quest day**:
+One date a quest was scheduled on, with how far its owner got and the amount it asked for then. Cleared once the progress reaches that amount. A change to the quest never changes a past one.
+_Avoid_: check-in, entry, log
+
+**Streak**:
+How many scheduled days in a row a quest was cleared. Days it isn't scheduled on don't break it, and neither does today until it is over.
+_Avoid_: chain, run, combo
+
 ### Calendars
 
 **Calendar feed**:
@@ -185,11 +199,11 @@ _Avoid_: chat, inbox, timeline, stream
 ### Offline writes
 
 **Edit time**:
-When a field of a note, board, column, card, label or reminder was last changed, by the device that changed it, capped at coreban's clock. A write applies only to the fields where it is newer, so the latest edit of each field wins; a permanent delete wins over any edit (ADR-0007). Creates may carry the web's own id, and a note when it was written, so the web's Outbox queue can resend safely (coregateway ADR-0009).
+When a field of a note, board, column, card, label, reminder, quest or quest day was last changed, by the device that changed it, capped at coreban's clock. A write applies only to the fields where it is newer, so the latest edit of each field wins; a permanent delete wins over any edit (ADR-0007). Creates may carry the web's own id, and a note when it was written, so the web's Outbox queue can resend safely (coregateway ADR-0009).
 _Avoid_: updated at, version, revision
 
 ### Export
 
 **Kanban part**:
-The owner's coreban data as one part of a coregateway export: boards with their cadence, columns, labels and cards (each card's plan and the weeks it was in and slipped out of), and their week goals and retro notes; reminders with how far they have got, and Feed notes with their attachments' details; and, only in an export the gateway encrypts, calendar feeds with their secret addresses. The files travel beside the part, not in it: a full export fetches each from `GET /export/media/{id}`, and an import may send them after the part as multipart, under the ids in the file, streamed straight into storage as they arrive. An imported attachment keeps the file already in storage, or uploads the one sent, within the owner's quota; one with neither is left out. Importing it keeps every id, or, for another account's file, gives every row an id derived for the owner the same way corefinance does, so links between notes, cards, reminders and budget records survive; what the owner already has is skipped, an imported reminder never sends for a time already past, and an imported card planned into a week already ended carries over as it would have. A snapshot in it names no account: the owner's id is left out, and a copy derives the row ids it holds.
+The owner's coreban data as one part of a coregateway export: boards with their cadence, columns, labels and cards (each card's plan and the weeks it was in and slipped out of), and their week goals and retro notes; reminders with how far they have got, quests with their days, and Feed notes with their attachments' details; and, only in an export the gateway encrypts, calendar feeds with their secret addresses. The files travel beside the part, not in it: a full export fetches each from `GET /export/media/{id}`, and an import may send them after the part as multipart, under the ids in the file, streamed straight into storage as they arrive. An imported attachment keeps the file already in storage, or uploads the one sent, within the owner's quota; one with neither is left out. Importing it keeps every id, or, for another account's file, gives every row an id derived for the owner the same way corefinance does, so links between notes, cards, reminders and budget records survive; what the owner already has is skipped, an imported reminder never sends for a time already past, and an imported card planned into a week already ended carries over as it would have. A snapshot in it names no account: the owner's id is left out, and a copy derives the row ids it holds.
 _Avoid_: backup, dump, board export

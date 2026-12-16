@@ -42,6 +42,11 @@ func seed(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID) seeded {
 	exec(t, pool, `INSERT INTO cards (id, board_id, column_id, title, position, due_date) VALUES ($1, $2, $3, 'Fix the NAS', 1, '2026-12-01')`,
 		s.card, s.board, s.todo)
 	exec(t, pool, `INSERT INTO card_labels (card_id, label_id) VALUES ($1, $2)`, s.card, s.label)
+	// A quest with one cleared day (coregateway#209).
+	quest := uuid.New()
+	exec(t, pool, `INSERT INTO quests (id, owner_id, title, area, kind, days, goal, unit, step, position, starts_on, settled_through)
+		VALUES ($1, $2, 'Learn', 'craft', 'plain', 127, 20, 'min', 5, 1, '2026-12-01', '2026-12-02')`, quest, owner)
+	exec(t, pool, `INSERT INTO quest_days (quest_id, day, progress, goal, edited_at) VALUES ($1, '2026-12-01', 20, 20, now())`, quest)
 	// A card template with the label (coreban#58).
 	template := uuid.New()
 	exec(t, pool, `INSERT INTO card_templates (id, board_id, name, title, description) VALUES ($1, $2, 'NAS chore', '[NAS] ', '- [ ] check disks')`,
@@ -82,6 +87,7 @@ func clear(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID) {
 	exec(t, pool, `DELETE FROM attachments WHERE owner_id = $1`, owner)
 	exec(t, pool, `DELETE FROM notes WHERE owner_id = $1`, owner)
 	exec(t, pool, `DELETE FROM reminders WHERE owner_id = $1`, owner)
+	exec(t, pool, `DELETE FROM quests WHERE owner_id = $1`, owner)
 	exec(t, pool, `DELETE FROM cards WHERE board_id IN (SELECT id FROM boards WHERE owner_id = $1)`, owner)
 	exec(t, pool, `DELETE FROM boards WHERE owner_id = $1`, owner)
 }

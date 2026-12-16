@@ -16,6 +16,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/linkpreview"
 	"github.com/ejsadiarin/coreban/internal/note"
 	"github.com/ejsadiarin/coreban/internal/push"
+	"github.com/ejsadiarin/coreban/internal/quest"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 	"github.com/ejsadiarin/coreban/internal/settings"
 	"github.com/ejsadiarin/coreban/internal/vault"
@@ -35,6 +36,7 @@ type Server struct {
 	Alerts      *alert.Handler
 	Push        *push.Handler
 	Reminders   *reminder.Handler
+	Quests      *quest.Handler
 	Notes       *note.Handler
 	Attachments *attachment.Handler
 	Export      *export.Handler
@@ -78,6 +80,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		Alerts:       &alert.Handler{Store: &alert.Store{Pool: pool}},
 		Push:         &push.Handler{Store: &push.Store{Pool: pool}, Settings: settingsStore},
 		Reminders:    reminders,
+		Quests:       &quest.Handler{Store: &quest.Store{Pool: pool}, Zones: settingsStore, Now: time.Now},
 		// Linked reminders render as the Reminders page shows them, with
 		// the same clock and cap the server is given.
 		Notes:       &note.Handler{Store: &note.Store{Pool: pool, Reminders: reminders.Render, Weeks: clock}, Zones: settingsStore},
