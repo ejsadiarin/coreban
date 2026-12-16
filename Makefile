@@ -19,7 +19,7 @@ test-unit: ## no Docker needed
 test-integration:
 	go test ./... -count=1 -run 'Smoke|Postgres'
 
-# Applies the embedded migrations to MIGRATION_URL (owner, direct host,
+# Applies the embedded migrations to MIGRATION_URL (owner, no pooler,
 # options=-c search_path=coreban). Run internal/db/bootstrap.sql once first.
 migrate-up:
 	go run ./cmd/coreban migrate

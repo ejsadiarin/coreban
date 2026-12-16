@@ -17,10 +17,10 @@ import (
 type Config struct {
 	Port string
 
-	// DatabaseURL is the runtime connection (pooler host, DML-only role whose
+	// DatabaseURL is the runtime connection (DML-only role, through a pooler or not, whose
 	// search_path is the coreban schema; see internal/db/bootstrap.sql).
 	DatabaseURL string
-	// MigrationURL is the owner connection on the direct host, scoped with
+	// MigrationURL is the owner connection, never through a pooler, scoped with
 	// options=-c search_path=coreban. Only `coreban-api migrate` uses it.
 	MigrationURL string
 
@@ -50,14 +50,16 @@ type Config struct {
 	VaultDir string
 	// JournalDir and JournalAssetsDir are the journal's folders
 	// (JOURNAL_DIR, default /journal; JOURNAL_ASSETS_DIR, default /assets):
-	// coreban-api reads and writes them in place (coregateway#177). Without
-	// them mounted, the journal answers that its folder isn't there.
+	// the journal service (`coreban-api journal`) reads and writes them in
+	// place (coregateway#177), or coreban-api does when JournalURL is unset.
+	// Without them mounted, the journal answers that its folder isn't there.
 	JournalDir       string
 	JournalAssetsDir string
 	// JournalURL (JOURNAL_URL), when set, is the journal service
 	// (`coreban-api journal`, coreban#71): coreban-api then forwards the
 	// journal's routes to it and touches no folder itself, so it can run on
-	// any node. Unset, coreban-api reads JournalDir in place, as on Compose.
+	// any node. Compose and k3s both set it. Unset, coreban-api reads
+	// JournalDir in place (a single-process fallback).
 	JournalURL string
 }
 

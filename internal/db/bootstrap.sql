@@ -3,7 +3,7 @@
 -- ==============================================================================
 --
 -- Creates the coreban schema, the runtime role, and its grants. Run ONCE per
--- environment as neondb_owner over the DIRECT (non-pooler) endpoint, before
+-- environment as neondb_owner, straight to Postgres (no pooler), before
 -- the first `make migrate-up`:
 --
 --   psql "$MIGRATION_URL" -f internal/db/bootstrap.sql

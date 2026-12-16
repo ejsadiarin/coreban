@@ -1,9 +1,22 @@
 # coreban
 
-Kanban boards and reminders (pushed by ntfy and Web Push), served as a downstream service behind
+Kanban boards, reminders (pushed by ntfy and Web Push), the Feed with its
+notes and pages, external calendars, and an Obsidian vault and journal, served
+as a downstream service behind
 [coregateway](https://github.com/ejsadiarin/coregateway). Vocabulary:
-`CONTEXT.md`; decisions: `docs/adr/`. The dashboard's **Kanban** section
-(`web/` in coregateway) is its UI.
+`CONTEXT.md`; decisions: `docs/adr/`. The dashboard (`web/` in coregateway) is
+its UI, and AI agents can read the boards through [coremcp](https://github.com/ejsadiarin/coregateway/blob/main/docs/coremcp.md).
+
+One image, run four ways:
+
+| Command | What it is | Port |
+|---|---|---|
+| `./coreban-api` | The API, with the reminder dispatcher, calendar fetcher and attachment cleaner inside it | 6972 |
+| `./coreban-api vault` | `coreban-vault-worker`: keeps one admin's pages as Markdown files ([Page vault](#page-vault-and-journal)) | none |
+| `./coreban-api journal` | `coreban-journal`: serves one admin's Obsidian journal from its folder; the API forwards to it | 6973 on Compose and k3s |
+| `./coreban-api migrate` | Applies pending migrations and exits | none |
+
+Only the API is required.
 
 ## Quick start
 
@@ -12,7 +25,8 @@ its `local-up` target builds and starts coreban, the gateway, the other services
 and the dashboard, with their own Postgres and an S3 server for
 attachments. See coregateway's
 [Quick start](https://github.com/ejsadiarin/coregateway/blob/main/README.md#quick-start-the-whole-stack-locally). Reminders
-are sent there only by Web Push, since the local stack has no ntfy.
+are sent there only by Web Push, since the local stack has no ntfy, and it
+runs neither the vault worker nor the journal service.
 
 **Run this repo's code against that stack.** With coregateway's `local-up` target
 running, a native coreban can use the same database and gateway. Put
@@ -39,15 +53,31 @@ container.
 
 | What | Needed for | How |
 |---|---|---|
-| The `coreban` schema and `coreban_role` in Neon's `coredb` | Everything | [Running](#running) below, or coregateway's [Setting up Neon](https://github.com/ejsadiarin/coregateway/blob/main/README.md#setting-up-neon) for the whole stack |
+| Postgres 18 with the `coreban` schema and `coreban_role` | Everything | [Running](#running) below, or coregateway's [Setting up the database](https://github.com/ejsadiarin/coregateway/blob/main/README.md#setting-up-the-database) for the whole stack |
 | The gateway, reachable at `JWT_JWKS_URL` | Everything: coreban refuses to start without its keys | [coregateway](https://github.com/ejsadiarin/coregateway/blob/main/README.md) |
 | A `.env` from `.env.example` | Everything | `DATABASE_URL`, `MIGRATION_URL` and `JWT_JWKS_URL` are required |
 | An ntfy server, and a write token limited to `coreban-*` topics | Sending reminders to ntfy (optional: without `NTFY_URL` they go by Web Push only) | [ntfy server](#ntfy-server) below |
-| A Cloudflare R2 bucket, an API token and a CORS rule | Images and videos in the Feed (optional: without `S3_ENDPOINT` uploads answer 503) | coregateway's [R2 runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md); short version in [Attachments bucket](#attachments-bucket) |
+| A Cloudflare R2 bucket, an API token and a CORS rule | Images, videos and files in the Feed (optional: without `S3_ENDPOINT` uploads answer 503) | coregateway's [R2 runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md); short version in [Attachments bucket](#attachments-bucket) |
+| Outbound internet | Web Push, calendar feeds, Reddit link previews | Nothing to set up |
+| `~/vault/core`, owned by `1000:1000` | The page vault (optional) | coregateway's [vault runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md) |
+| The journal's and its assets' folders, owned by `1000:1000` | The journal (optional) | The same runbook, section 9 |
 
 One image, `Dockerfile.coreban-api`. Run `make migrate-up` (or
 `./coreban-api migrate` in the image) before deploying a new image; nothing
-migrates at start.
+migrates at start. On k3s: [the k3s guide](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/homelab-k3s.md) section 15.
+
+The database is Postgres 18, in coregateway's own stack (`coredb`, port 5433;
+on Neon until 2026-11-30, which is where the owner role's name,
+`neondb_owner`, comes from). In `.env`:
+
+```sh
+DATABASE_URL=postgresql://coreban_role:<password>@coredb:5433/coredb?sslmode=disable
+MIGRATION_URL=postgresql://neondb_owner:<password>@coredb:5433/coredb?options=-c%20search_path%3Dcoreban&sslmode=disable
+```
+
+`coredb` resolves inside the Compose network, and on the host with
+`127.0.0.1 coredb` in `/etc/hosts`. On k3s, `DATABASE_URL` goes through the
+pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/homelab-k3s.md) section 15.2.
 
 ## Features
 
@@ -61,6 +91,8 @@ migrates at start.
   ones included) can't be deleted. A column's position is a decimal: a
   move takes the midpoint between its new neighbours, like a card's, and
   equal positions order by id (ADR-0007).
+- One board may be the **default board**, picked first for a card added from
+  outside any board.
 
 **Weekly boards** (ADR-0008)
 - A board's **cadence** is continuous (one kanban, the default) or weekly.
@@ -87,14 +119,27 @@ migrates at start.
 - A title and a markdown description, in a column; drag between and within
   columns (position is priority — no separate priority field).
 - An optional **due**: a calendar date, or a date and time read in the
-  owner's timezone. It reads back as whichever was set.
+  owner's timezone. It reads back as whichever was set. A due may have a
+  **start**, an earlier day, which makes the card a span; overdue, due
+  reminders and weeks go by the due alone.
+- **Subtasks**: a card can sit under another card of its board, its parent,
+  at any depth but never in a cycle. A subtask is a full card, with its own
+  column, due, labels and week. Deleting the parent makes its subtasks plain
+  cards; archiving it leaves them as they are.
+- **Move to another board** (`POST …/cards/{cardID}/transfer`): the card and
+  every card under it go, each to a column of its status (or the card to one
+  you name). Labels the new board has by name stay, the rest drop.
+- **Templates**: named starting points per board, a title, a description and
+  labels to prefill. A card keeps no link to its template.
 - **Archive** hides a card without losing it (listable, restorable to the
   bottom of its column); **delete** is permanent and takes the card's
   labels and reminders with it.
 
 **Labels**
 - Defined per board (names unique on it, ignoring case), applied to that
-  board's cards; deleting a label takes it off its cards.
+  board's cards; deleting a label takes it off its cards and templates.
+- A colour is picked (a theme swatch, or a named hue such as teal) or left
+  automatic.
 
 **Reminders** (pushed through ntfy and Web Push)
 - One-off at a moment, or recurring: daily, on chosen weekdays, or every N
@@ -109,9 +154,19 @@ migrates at start.
 **Feed** (notes to yourself, like a chat with yourself)
 - Post plain notes, up to 4000 characters, read back newest last and
   paged back in time by a cursor that never skips or repeats a note.
-- Edit a note's text; **archive** collapses it in place (restorable);
-  **permanently delete** is the only way to remove one. Notes are kept
-  forever otherwise.
+- Edit a note's text; **archive** hides it from the Feed (ADR-0006), where
+  `?archived=include` shows it again to restore; **permanently delete** is the
+  only way to remove one. Notes are kept forever otherwise.
+- **Pin** a note to find it again (`?pinned=only`).
+- **Pages**: a note made a page is read and edited on its own screen and may
+  hold 100,000 characters (`?page=only`).
+- **Edits that cross** (ADR-0010): an edit may carry the text it started from.
+  Edits of different lines merge; where both changed the same lines, the newer
+  wins and the other is kept as a **conflict copy**, a note of its own
+  (`GET /notes/conflicts`).
+- **Link previews** (`GET /links/preview?url=`): a Reddit post's title,
+  subreddit and author, read from Reddit when asked and kept nowhere. The web
+  reads YouTube's itself.
 - **Linked notes** (ADR-0003): a reminder or card created with
   `"note": "new"` gets a note in the same transaction, and `"note": "<note
   id>"` converts a plain note in place. The note keeps no text of its own:
@@ -125,8 +180,11 @@ migrates at start.
   creates the record in corefinance, then posts the note; it reads the
   record live from corefinance, and saves the content it last showed as
   the note's snapshot once it finds the record gone (first one wins).
-  Archiving such a note archives only the note: the web deletes the record
-  first.
+  Every expense and income has a note, on its own date (or at its own time):
+  the web sends the records it reads to `POST /notes/sync`, which creates the
+  missing notes and moves those whose record moved. A note the sync made goes
+  with its record; one posted from the Feed stays, showing the snapshot
+  (ADR-0005).
 - **Replies**: a plain note posted with `"reply_to": "<note id>"` answers
   one of the caller's notes that isn't archived; one the caller doesn't
   hold (it may have been permanently deleted while the reply waited to be
@@ -144,11 +202,14 @@ migrates at start.
   (ADR-0003).
 
 **Attachments** (ADR-0004)
-- A plain note can carry up to 10 images or videos, with or without text
+- A plain note can carry up to 10 images, videos or files, with or without text
   (its caption). Images arrive as WebP (compressed on the phone, at most
   5 MB) or an animated GIF; videos as MP4, WebM or MOV, at most 25 MB,
-  with an optional poster frame. They are fixed once posted; a caption
-  can be edited or cleared.
+  with an optional poster frame; files as PDF, Office and OpenDocument, RTF,
+  text, CSV, Markdown or ZIP, at most 25 MB, under the name they were picked
+  as. They are fixed once posted; a caption can be edited or cleared. Only an
+  admin's page takes more afterwards (`POST /notes/{id}/attachments`), as many
+  as it needs.
 - Bytes live in an S3-compatible bucket (R2 in production), never in
   Postgres. The web asks for a signed upload link per file, PUTs the file
   straight to the bucket (the signature pins its size and type), then
@@ -173,6 +234,30 @@ migrates at start.
   tracks), retrying a refused delete with backoff (30s doubling to an
   hour) until the bucket confirms. Several cleaners may run: each file is
   leased to one at a time. Archiving and restoring never touch files.
+
+**Calendars**
+- An owner adds up to 50 calendar feeds by their iCal address, such as a
+  Google calendar's secret one, each with a name and colour. coreban fetches
+  each every 15 minutes, and at once when it is added, re-addressed or synced
+  by hand; a failed fetch keeps the last events and says why. Read-only:
+  nothing is written back, and events never notify.
+- Repeating events are expanded from a year back to two years ahead. An event
+  keeps its link to join online.
+- The address is a secret: never logged, shown only when the owner asks
+  (`GET /calendars/{id}/address`), and exported only in an encrypted export.
+  Only public addresses are fetched, never the homelab's network.
+
+**Page vault and journal**
+- Admins only, one account at a time each, turned on in Settings:
+  [below](#page-vault-and-journal).
+
+**Export and import**
+- `GET /export` is the Kanban part of a coregateway export
+  (`schemas/kanban.v1.json`): boards, cards, weeks, reminders and notes.
+  `POST /import` loads one, at most 25 MB; `?dry_run=true` only reports. Your
+  own file keeps its ids, another account's is copied under ids derived for
+  you. An imported reminder never sends for a time already past. The demo
+  account can't import.
 
 **Notification targets and timezone**
 - Each owner sets their ntfy topic (always `coreban-…`, never a URL, one
@@ -252,18 +337,25 @@ migrates at start.
 | Verified health | `GET /api/coreban/health` — `{"status":"ok","owner":…}` once token + database work |
 | Boards | `GET/POST /api/coreban/boards`, `GET/PATCH/DELETE /api/coreban/boards/{id}` — see `coreban-api.http` |
 | Columns | `POST /api/coreban/boards/{id}/columns`, `PATCH/DELETE …/columns/{columnID}`, `POST …/columns/{columnID}/move` — see `coreban-api.http` |
-| Cards | `GET/POST /api/coreban/boards/{id}/cards` (`?archived=true` lists archived), `GET/PATCH/DELETE …/cards/{cardID}`, `POST …/cards/{cardID}/move` — see `coreban-api.http` |
+| Cards | `GET/POST /api/coreban/boards/{id}/cards` (`?archived=true` lists archived), `GET/PATCH/DELETE …/cards/{cardID}`, `POST …/cards/{cardID}/move`, `POST …/cards/{cardID}/transfer` (to another board) — see `coreban-api.http` |
+| Templates | `GET/POST /api/coreban/boards/{id}/templates`, `PATCH/DELETE …/templates/{templateID}` |
+| Weeks | `GET /api/coreban/boards/this-week`; `GET/PATCH /api/coreban/boards/{id}/weeks/{week}` (goal and retro), `GET …/weeks/{week}/review` |
 | Labels | `GET/POST /api/coreban/boards/{id}/labels`, `PATCH/DELETE …/labels/{labelID}`; on a card `PUT/DELETE …/cards/{cardID}/labels/{labelID}` |
 | Settings | `GET/PUT /api/coreban/settings` — ntfy notification target (`ntfy_topic`), and `push_devices`, how many devices take Web Push; `saved` is false until the owner saves their own. A `timezone` a client still sends is ignored |
 | Web Push | `GET /api/coreban/push` — coreban's VAPID public key (`public_key`); `PUT /api/coreban/push/devices` registers a device (its `PushSubscription` JSON), `DELETE …/push/devices?endpoint=` removes one — see `coreban-api.http` |
 | Reminders | `GET/POST /api/coreban/reminders`, `GET/PATCH/DELETE …/reminders/{id}` — see `coreban-api.http` |
-| Notes | `GET/POST /api/coreban/notes` (`?before=&limit=` pages back), `PATCH/DELETE …/notes/{id}` — see `coreban-api.http`; `GET …/notes/days?from=&to=` lists the dates (owner's zone, at most 62 days) with a note that isn't archived; `POST …/notes/search` finds notes |
-| Attachments | `POST /api/coreban/attachments` — a signed upload link for one image or video; post the note with `"attachments": [ids]` |
+| Notes | `GET/POST /api/coreban/notes` (`?before=&limit=` pages back), `GET/PATCH/DELETE …/notes/{id}` — see `coreban-api.http`; `GET …/notes/conflicts`; `POST …/notes/sync` (budget records' notes); `GET …/notes/days?from=&to=` lists the dates (owner's zone, at most 62 days) with a note that isn't archived; `POST …/notes/search` finds notes |
+| Attachments | `POST /api/coreban/attachments` — a signed upload link for one image, video or file; post the note with `"attachments": [ids]`. `POST …/notes/{id}/attachments` adds to an admin's page |
+| Calendars | `GET/POST /api/coreban/calendars`, `PATCH/DELETE …/calendars/{id}`, `POST …/calendars/{id}/sync`, `GET …/calendars/{id}/address`, `GET …/calendars/events?from=&to=` (at most 400 days) |
+| Links | `GET /api/coreban/links/preview?url=` — a Reddit post's preview |
+| Vault | `GET/PUT /api/coreban/vault` — its status and setting; `GET …/vault/free-name?name=` |
+| Journal | `GET/PUT /api/coreban/journal` — its status and setting; `GET …/journal/entries` (`?q=` searches), `GET/PUT/DELETE …/journal/entries/{name}`, `PUT …/journal/entries/{name}/name`, `GET …/journal/assets/{file}`, `POST …/journal/assets` |
+| Export | `GET /api/coreban/export`, `GET …/export/media/{id}`, `POST /api/coreban/import` |
 
 coreban refuses to start if it cannot fetch the gateway's JWKS
 (`JWT_JWKS_URL`). Copy `.env.example` to `.env`, then, once per
-environment, create the schema and `coreban_role`. Neon refuses weak
-passwords, so generate one as `bootstrap.sql` runs:
+environment, create the schema and `coreban_role`, generating its password
+as `bootstrap.sql` runs:
 
 ```sh
 MIGRATION_URL=$(grep -m1 '^MIGRATION_URL=' .env | cut -d= -f2-)
@@ -278,6 +370,41 @@ Then:
 make migrate-up      # or, in the image: ./coreban-api migrate
 make run
 ```
+
+### Environment variables
+
+| Variable | Default | What |
+|---|---|---|
+| `DATABASE_URL` | (required) | Runtime connection, as `coreban_role`. The vault worker holds a session lock, so its own must not go through a transaction-mode pooler |
+| `MIGRATION_URL` | (required to migrate) | Migrations only, as the owner, never through such a pooler |
+| `PORT` | `6972` | |
+| `JWT_JWKS_URL` | `https://gateway.internal/.well-known/jwks.json` | The gateway's signing keys; on Compose `http://coregateway-api:8080/.well-known/jwks.json` |
+| `JWT_ISSUER`, `JWT_AUDIENCE` | `https://gateway.internal`, `coreban` | Must match the gateway's; the audience is `coreban` alone |
+| `NTFY_URL`, `NTFY_TOKEN` | off | [ntfy server](#ntfy-server); the token is required with the URL |
+| `REMINDER_CAP` | `100` | Most reminders one owner may have |
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | off | [Attachments bucket](#attachments-bucket) |
+| `S3_REGION` | `auto` | |
+| `S3_PUBLIC_ENDPOINT` | `S3_ENDPOINT` | The bucket's address as phones reach it, when it differs |
+| `ATTACHMENT_QUOTA` | `5GB` | Most one owner may store; admins have no limit |
+| `VAULT_DIR` | `/vault` | The vault worker's folder |
+| `JOURNAL_DIR`, `JOURNAL_ASSETS_DIR` | `/journal`, `/assets` | The journal service's folders |
+| `JOURNAL_URL` | unset | The journal service's address. Unset, the API reads the folders itself |
+
+## Page vault and journal
+
+Both put files on the homelab's disk behind the dashboard, for Obsidian or
+any editor. Each belongs to one admin at a time, who turns it on in Settings.
+
+- **The page vault** (ADR-0009) keeps that admin's pages as Markdown files in
+  `VAULT_DIR`, both ways, every 5 seconds: an edited file edits its page, a new
+  file becomes a page, a deleted one archives its page. Run one
+  `coreban-vault-worker`, as the folder's owner.
+- **The journal** (ADR-0011) is the admin's own Obsidian journal, read and
+  written in place: nothing is synced or copied to the database or the bucket.
+  Deleting an entry moves it to the folder's `.trash`.
+
+Setup on Compose and k3s, how the vault syncs, and troubleshooting: coregateway's
+[vault runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md).
 
 ## ntfy server
 
