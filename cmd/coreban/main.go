@@ -130,6 +130,7 @@ func serve(ctx context.Context, cfg *config.Config) error {
 	}
 	dispatcher := reminder.NewDispatcher(pool, targets, time.Now)
 	api.Reminders.Changed = dispatcher.Wake
+	api.Reminders.Notifier = targets
 	api.Settings.Changed = dispatcher.Wake
 	api.Push.Changed = dispatcher.Wake
 	loops.Go(func() { dispatcher.Run(ctx) })

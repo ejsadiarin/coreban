@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ejsadiarin/coreban/internal/alert"
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 )
 
@@ -33,6 +34,35 @@ type Notification struct {
 	At time.Time
 	// Late says it is being sent well after At, such as after downtime.
 	Late bool
+	// Level is how hard it gets the owner's attention; empty means High.
+	Level alert.Level
+	// CoreURL is the web app's address, empty when coreban doesn't know it.
+	CoreURL string
+	// Test marks one the owner asked for to feel a level, from no reminder.
+	Test bool
+}
+
+// Path is the web app's page a tap opens: the reminder's card, else the
+// reminders; for a test, the settings it was sent from.
+func (n Notification) Path() string {
+	switch {
+	case n.Test:
+		return "/dashboard/settings#reminders"
+	case n.Card != nil:
+		return "/dashboard/kanban/" + n.Card.BoardID.String() + "?card=" + n.Card.ID.String()
+	}
+	return "/dashboard/kanban/reminders"
+}
+
+// Title is the notification's title.
+func (n Notification) Title() string {
+	switch {
+	case n.Test:
+		return "Test alert"
+	case n.Late:
+		return "Late reminder"
+	}
+	return "Reminder"
 }
 
 // Notifier delivers a notification, or says why it couldn't.
@@ -61,6 +91,7 @@ const (
 // process dies mid-send or several dispatchers run (ADR-0002).
 type Dispatcher struct {
 	pool     *pgxpool.Pool
+	alerts   *alert.Store
 	notifier Notifier
 	now      func() time.Time
 	wake     chan struct{}
@@ -68,7 +99,7 @@ type Dispatcher struct {
 
 // NewDispatcher returns a dispatcher reading the time from now.
 func NewDispatcher(pool *pgxpool.Pool, n Notifier, now func() time.Time) *Dispatcher {
-	return &Dispatcher{pool: pool, notifier: n, now: now, wake: make(chan struct{}, 1)}
+	return &Dispatcher{pool: pool, alerts: &alert.Store{Pool: pool}, notifier: n, now: now, wake: make(chan struct{}, 1)}
 }
 
 // Wake makes Run dispatch now rather than at its next planned moment.
@@ -236,10 +267,22 @@ func (d *Dispatcher) deliver(ctx context.Context, c claimed, now time.Time) erro
 	ctx = context.WithoutCancel(ctx)
 	late := now.Sub(c.at) > lateAfter
 	rec := dbgen.RecordDeliveryParams{ID: c.id, At: timestamptz(now), Late: late}
-	err := d.notifier.Notify(ctx, Notification{
+	// Read now, not when claimed: a level that can't be read must not lose an
+	// occurrence already claimed, so it goes out at the default one.
+	alerts, err := d.alerts.Get(ctx, c.owner)
+	if err != nil {
+		slog.Warn("reminders: can't read the alert settings; using the defaults", "owner", c.owner, "error", err)
+		alerts = alert.Default()
+	}
+	n := Notification{
 		Owner: c.owner, Reminder: c.id, Card: c.card, DoneColumn: c.done,
 		Topic: c.topic, Message: c.message, At: c.at, Late: late,
-	})
+		Level: alerts.LevelAt(now.In(c.at.Location()), late),
+	}
+	if alerts.CoreURL != nil {
+		n.CoreURL = *alerts.CoreURL
+	}
+	err = d.notifier.Notify(ctx, n)
 	if errors.Is(err, ErrRetryLater) {
 		// A one-off was advanced to nothing (NULL); put it back unless the
 		// owner has rescheduled it since. A recurring occurrence is let go,

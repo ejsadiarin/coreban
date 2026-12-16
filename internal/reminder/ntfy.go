@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ejsadiarin/coreban/internal/alert"
 )
 
 // ntfyAttempts is how many times Ntfy tries a send that fails for a reason
@@ -29,12 +31,11 @@ type Ntfy struct {
 
 var defaultNtfyClient = &http.Client{Timeout: 10 * time.Second}
 
-// Notify publishes n to its topic: the message as the body, titled
-// "Reminder" at high priority, so the phone vibrates and shows it over the
-// screen; or "Late reminder" with its moment appended, at default priority,
-// so a catch-up after downtime doesn't buzz once per missed reminder. A
-// failure that outlasts every try but may still pass wraps ErrRetryLater.
-// An owner with no topic gets ErrNoTarget.
+// Notify publishes n to its topic: the message as the body, at the ntfy
+// priority of its level, opening CORE when tapped if its address is known. A
+// late one has its moment appended. A failure that outlasts every try but
+// may still pass wraps ErrRetryLater. An owner with no topic gets
+// ErrNoTarget.
 func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 	if n.Topic == "" {
 		return ErrNoTarget
@@ -43,9 +44,12 @@ func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 	if err != nil {
 		return fmt.Errorf("ntfy URL: %w", err)
 	}
-	m := message{title: "Reminder", tags: "alarm_clock", priority: "high", body: n.Message}
+	m := message{title: n.Title(), tags: "alarm_clock", priority: ntfyPriority(n.Level), body: n.Message}
+	if n.CoreURL != "" {
+		m.click = n.CoreURL + n.Path()
+	}
 	if n.Late {
-		m.title, m.tags, m.priority = "Late reminder", "hourglass", "default"
+		m.tags = "hourglass"
 		// The IANA zone name, not the abbreviation: Asia/Manila is "PST",
 		// which reads as US Pacific.
 		m.body += "\n\nIt was set for " + n.At.Format("Mon 2 Jan 15:04") + " (" + n.At.Location().String() + ")."
@@ -80,6 +84,20 @@ func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 // phone shows it.
 type message struct {
 	title, tags, priority, body string
+	// click is the URL a tap opens, empty for ntfy's own app.
+	click string
+}
+
+// ntfyPriority is l as ntfy names it. "max" is the phone's longest
+// vibration, and the only one the ntfy app can let through Do Not Disturb.
+func ntfyPriority(l alert.Level) string {
+	switch l {
+	case alert.Normal:
+		return "default"
+	case alert.Emergency:
+		return "max"
+	}
+	return "high"
 }
 
 // publish makes one attempt and reports whether a failure may pass.
@@ -93,6 +111,9 @@ func (s *Ntfy) publish(ctx context.Context, client *http.Client, endpoint string
 	req.Header.Set("Title", m.title)
 	req.Header.Set("Tags", m.tags)
 	req.Header.Set("Priority", m.priority)
+	if m.click != "" {
+		req.Header.Set("Click", m.click)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return ctx.Err() == nil, fmt.Errorf("ntfy unreachable: %w", err)

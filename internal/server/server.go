@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ejsadiarin/coreban/internal/alert"
 	"github.com/ejsadiarin/coreban/internal/attachment"
 	"github.com/ejsadiarin/coreban/internal/board"
 	"github.com/ejsadiarin/coreban/internal/calfeed"
@@ -30,11 +31,13 @@ type Server struct {
 	authenticate func(http.Handler) http.Handler
 	Boards       *board.Handler
 	Settings     *settings.Handler
-	Push         *push.Handler
-	Reminders    *reminder.Handler
-	Notes        *note.Handler
-	Attachments  *attachment.Handler
-	Export       *export.Handler
+	// Alerts is how hard the owner's reminders get their attention.
+	Alerts      *alert.Handler
+	Push        *push.Handler
+	Reminders   *reminder.Handler
+	Notes       *note.Handler
+	Attachments *attachment.Handler
+	Export      *export.Handler
 	// Calendars reads the owner's external calendars (coreban#59).
 	Calendars *calfeed.Handler
 	// Vault is an admin's setting for the page vault (coreban#60).
@@ -72,6 +75,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		Weeks:        clock,
 		Boards:       &board.Handler{Store: &board.Store{Pool: pool, Weeks: clock}, Settings: settingsStore},
 		Settings:     &settings.Handler{Store: settingsStore},
+		Alerts:       &alert.Handler{Store: &alert.Store{Pool: pool}},
 		Push:         &push.Handler{Store: &push.Store{Pool: pool}, Settings: settingsStore},
 		Reminders:    reminders,
 		// Linked reminders render as the Reminders page shows them, with

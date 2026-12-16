@@ -148,6 +148,8 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   reminders stay quiet while it is Done or archived and carry on after.
 - Missed one-offs arrive once, marked late; missed recurring occurrences
   are skipped, never replayed. Nothing is ever sent twice (ADR-0002).
+- Sent at the owner's **alert level**, Emergency by default, with optional
+  quiet hours ([Alert levels](#alert-levels)).
 - A per-owner cap (`REMINDER_CAP`) keeps one account from flooding ntfy
   and the push services.
 
@@ -342,6 +344,7 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
 | Weeks | `GET /api/coreban/boards/this-week`; `GET/PATCH /api/coreban/boards/{id}/weeks/{week}` (goal and retro), `GET …/weeks/{week}/review` |
 | Labels | `GET/POST /api/coreban/boards/{id}/labels`, `PATCH/DELETE …/labels/{labelID}`; on a card `PUT/DELETE …/cards/{cardID}/labels/{labelID}` |
 | Settings | `GET/PUT /api/coreban/settings` — ntfy notification target (`ntfy_topic`), and `push_devices`, how many devices take Web Push; `saved` is false until the owner saves their own. A `timezone` a client still sends is ignored |
+| Alerts | `GET/PUT /api/coreban/alerts` — `reminders` (`normal`, `high`, `emergency`), `quiet_hours` (`on`, `start`, `end` as `HH:MM`), and `core_url`, kept when left out; `POST /api/coreban/reminders/test` with a `level` sends one now |
 | Web Push | `GET /api/coreban/push` — coreban's VAPID public key (`public_key`); `PUT /api/coreban/push/devices` registers a device (its `PushSubscription` JSON), `DELETE …/push/devices?endpoint=` removes one — see `coreban-api.http` |
 | Reminders | `GET/POST /api/coreban/reminders`, `GET/PATCH/DELETE …/reminders/{id}` — see `coreban-api.http` |
 | Notes | `GET/POST /api/coreban/notes` (`?before=&limit=` pages back), `GET/PATCH/DELETE …/notes/{id}` — see `coreban-api.http`; `GET …/notes/conflicts`; `POST …/notes/sync` (budget records' notes); `GET …/notes/days?from=&to=` lists the dates (owner's zone, at most 62 days) with a note that isn't archived; `POST …/notes/search` finds notes |
@@ -430,6 +433,43 @@ ntfy access <you> coreban-<name> read-only     # each owner subscribes with thei
 With anonymous access denied, a topic name is not a secret anyone can
 subscribe to, and a leaked `NTFY_TOKEN` cannot reach topics outside
 `coreban-*`.
+
+## Alert levels
+
+How hard reminders get their owner's attention, set in the web app's
+Settings → Reminders (`/api/coreban/alerts`):
+
+| Level | ntfy priority | Web Push urgency |
+|---|---|---|
+| `normal` | `default` (3) | normal |
+| `high` | `high` (4) | high |
+| `emergency` (the default) | `max` (5): the phone's longest vibration | high, and the notification stays until dismissed where the browser allows it |
+
+- **Quiet hours** (off by default, 23:00 to 07:00 when turned on) are read on
+  the owner's clock and lower High and Emergency to Normal. Nothing is
+  delayed or dropped.
+- A reminder sent late is always Normal, so a catch-up after downtime doesn't
+  buzz once per missed reminder.
+- **Send a test** (`POST /api/coreban/reminders/test`) sends one notification
+  at the level asked for, even in quiet hours, and stores nothing.
+- Tapping an ntfy notification opens CORE at the reminder's card. The web app
+  saves its own address with these settings (`core_url`), so there is nothing
+  to configure; until then, a tap opens the ntfy app.
+
+On an Android phone:
+
+1. In the ntfy app, subscribe to the owner's `coreban-…` topic.
+2. To be reached during Do Not Disturb, open Android's notification settings
+   for ntfy and allow its max-priority channel to override it.
+3. Turn off **Notify this device** for CORE on that phone, or every reminder
+   arrives twice. Web Push can't give the long vibration: Android uses the
+   browser's own.
+
+On an iPhone, `max` breaks through silent mode only if the ntfy app's
+critical alerts are allowed. That isn't tested here.
+
+The settings live in `alert_settings` (migration 00043). Until that has run,
+reminders go out at the defaults and saving these settings fails.
 
 ## Web Push
 

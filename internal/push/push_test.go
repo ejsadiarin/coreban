@@ -332,6 +332,7 @@ func TestAReminderReachesEachDeviceOnceAsACoreNotification(t *testing.T) {
 		want := push.Payload{
 			Title: "Reminder", Body: "renew the cert", Tag: "reminder-" + r.ID,
 			URL: "/dashboard/kanban/reminders", Reminder: r.ID,
+			Level: "emergency", // until the owner picks another
 			Owner: o.id.String(), Message: "renew the cert",
 		}
 		if p != want {

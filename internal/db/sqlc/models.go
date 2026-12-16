@@ -9,6 +9,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AlertSetting struct {
+	OwnerID        uuid.UUID          `json:"owner_id"`
+	RemindersLevel string             `json:"reminders_level"`
+	Quiet          bool               `json:"quiet"`
+	QuietStart     int16              `json:"quiet_start"`
+	QuietEnd       int16              `json:"quiet_end"`
+	CoreUrl        pgtype.Text        `json:"core_url"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Attachment struct {
 	ID          uuid.UUID          `json:"id"`
 	OwnerID     uuid.UUID          `json:"owner_id"`

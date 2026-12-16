@@ -34,12 +34,15 @@ type Handler struct {
 	// Changed, when set, is told a reminder was created or rescheduled, so
 	// the dispatcher can wake for it.
 	Changed func()
+	// Notifier sends a test alert; nil when this process sends nothing.
+	Notifier Notifier
 }
 
 // Mount registers the reminder routes on r.
 func (h *Handler) Mount(r chi.Router) {
 	r.Get("/", h.list)
 	r.Post("/", h.create)
+	r.Post("/test", h.test)
 	r.Get("/{id}", h.get)
 	r.Patch("/{id}", h.edit)
 	r.Delete("/{id}", h.remove)

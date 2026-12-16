@@ -16,6 +16,7 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/google/uuid"
 
+	"github.com/ejsadiarin/coreban/internal/alert"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 )
 
@@ -45,6 +46,11 @@ type Payload struct {
 	Card     string `json:"card_id,omitempty"`
 	Board    string `json:"board_id,omitempty"`
 	Late     bool   `json:"late"`
+	// Level is how hard it gets attention; an emergency stays on the screen
+	// until dismissed, where the browser allows it.
+	Level alert.Level `json:"level"`
+	// Test is one the owner asked for, with no reminder to snooze.
+	Test bool `json:"test,omitempty"`
 	// What the notification's actions (coreban#57) need to queue their
 	// writes with no page open: whose reminder it is, so only that
 	// account's device acts on it; its message, which Snooze repeats; and
@@ -57,22 +63,22 @@ type Payload struct {
 // payloadOf is n as the web shows it, worded as ntfy words it.
 func payloadOf(n reminder.Notification) Payload {
 	p := Payload{
-		Title:    "Reminder",
+		Title:    n.Title(),
 		Body:     n.Message,
 		Tag:      "reminder-" + n.Reminder.String(),
-		URL:      "/dashboard/kanban/reminders",
+		URL:      n.Path(),
+		Level:    n.Level,
+		Test:     n.Test,
 		Reminder: n.Reminder.String(),
 		Late:     n.Late,
 		Owner:    n.Owner.String(),
 		Message:  n.Message,
 	}
 	if n.Late {
-		p.Title = "Late reminder"
 		p.Body += "\n\nIt was set for " + n.At.Format("Mon 2 Jan 15:04") + " (" + n.At.Location().String() + ")."
 	}
 	if n.Card != nil {
 		p.Card, p.Board = n.Card.ID.String(), n.Card.BoardID.String()
-		p.URL = "/dashboard/kanban/" + p.Board + "?card=" + p.Card
 		if n.DoneColumn != uuid.Nil {
 			p.DoneColumn = n.DoneColumn.String()
 		}
@@ -138,9 +144,9 @@ func (s *Sender) Notify(ctx context.Context, n reminder.Notification) error {
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = defaultClient
 	}
-	if n.Late {
-		// A catch-up after downtime needn't wake a sleeping phone, as
-		// ntfy sends it at default priority.
+	if n.Level == alert.Normal {
+		// An ordinary notification needn't wake a sleeping phone: a
+		// catch-up after downtime, say, or one in quiet hours.
 		opts.Urgency = webpush.UrgencyNormal
 	}
 

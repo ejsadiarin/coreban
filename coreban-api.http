@@ -572,3 +572,12 @@ PATCH {{host}}/api/coreban/notes/PASTE_NOTE_UUID_HERE
 Content-Type: application/json
 
 { "text": "" }
+
+### Alert settings: how hard reminders get attention, and quiet hours
+GET {{host}}/api/coreban/alerts
+
+### Send a test alert
+POST {{host}}/api/coreban/reminders/test
+Content-Type: application/json
+
+{"level": "emergency"}

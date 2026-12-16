@@ -171,6 +171,9 @@ type Querier interface {
 	// A new holder starts from what is on disk: the files the previous one
 	// left are no longer kept for them.
 	ForgetOtherVaultOwners(ctx context.Context, ownerID uuid.UUID) error
+	// Alert settings are keyed by owner_id: an owner only ever reads or writes
+	// their own row.
+	GetAlertSettings(ctx context.Context, ownerID uuid.UUID) (GetAlertSettingsRow, error)
 	GetAttachment(ctx context.Context, arg GetAttachmentParams) (Attachment, error)
 	GetBoard(ctx context.Context, arg GetBoardParams) (GetBoardRow, error)
 	// A board's weeks (ADR-0008). Statements take a board_id the caller has
@@ -427,6 +430,8 @@ type Querier interface {
 	// Backlog (no "week" edit time), goes into the given week. Its "week" edit
 	// time is the cadence edit's: that edit is what planned it.
 	PlanCardsNeverPlanned(ctx context.Context, arg PlanCardsNeverPlannedParams) error
+	// A null core_url keeps the address already stored.
+	PutAlertSettings(ctx context.Context, arg PutAlertSettingsParams) error
 	// timezone is the owner's zone at their first save; afterwards only
 	// RecordOwnerTimezone changes it.
 	PutOwnerSettings(ctx context.Context, arg PutOwnerSettingsParams) error

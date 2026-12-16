@@ -110,6 +110,14 @@ _Avoid_: delay, postpone, remind later
 Where an owner's reminders are delivered: their own ntfy topic, and each device (browser) they turned Web Push on for, where a reminder shows as a CORE notification. Every reminder goes to all of them; one taken by any target counts as sent (ADR-0002).
 _Avoid_: channel, subscription, topic
 
+**Alert level**:
+How hard reminders get their owner's attention: Normal, High or Emergency (the default). coreban names the level (ntfy's priority, Web Push's urgency); the phone decides what it sounds and feels like. A reminder sent late is always Normal.
+_Avoid_: priority, severity, importance
+
+**Quiet hours**:
+A daily window, in the owner's timezone, in which High and Emergency arrive as Normal. Off until the owner turns it on. Nothing is delayed, dropped or silenced.
+_Avoid_: do not disturb, mute, snooze
+
 ### Calendars
 
 **Calendar feed**:

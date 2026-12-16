@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ejsadiarin/coreban/internal/alert"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 )
 
@@ -72,7 +73,7 @@ func TestNtfyMarksALateReminderWithItsMoment(t *testing.T) {
 	f, n := ntfyServer(t)
 	manila, _ := time.LoadLocation("Asia/Manila")
 	at := time.Date(2026, 11, 10, 7, 0, 0, 0, manila)
-	if err := n.Notify(context.Background(), reminder.Notification{Topic: "coreban-ej", Message: "standup", At: at, Late: true}); err != nil {
+	if err := n.Notify(context.Background(), reminder.Notification{Topic: "coreban-ej", Message: "standup", At: at, Late: true, Level: alert.Normal}); err != nil {
 		t.Fatalf("notify: %v", err)
 	}
 	if got := f.got[0].Header.Get("Title"); got != "Late reminder" {
