@@ -266,7 +266,7 @@ func (s *Store) records(ctx context.Context, owner uuid.UUID, today time.Time) (
 	out := make([]record, len(rows))
 	for i, r := range rows {
 		out[i] = record{id: r.ID, title: r.Title, area: r.Area, days: Weekdays(r.Days), goal: r.Goal,
-			starts: r.StartsOn.Time, settled: r.SettledThrough.Time, archived: r.ArchivedAt.Valid,
+			starts: r.StartsOn.Time, settled: r.SettledThrough.Time, made: r.CreatedAt.Time, archived: r.ArchivedAt.Valid,
 			written: map[time.Time]Day{}}
 		for _, d := range days[r.ID] {
 			out[i].written[d.Day.Time] = Day{Progress: d.Progress, Goal: d.Goal}

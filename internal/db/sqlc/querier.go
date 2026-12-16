@@ -12,6 +12,10 @@ import (
 )
 
 type Querier interface {
+	// Messages (coregateway#212). Every query is scoped by owner_id.
+	// One already there (the same quest message that day, or the same occurrence
+	// of a reminder) adds nothing and returns no row.
+	AddMessage(ctx context.Context, arg AddMessageParams) (uuid.UUID, error)
 	AddNoteConflict(ctx context.Context, arg AddNoteConflictParams) error
 	// Only the board's own labels; any other id is left out.
 	AddTemplateLabels(ctx context.Context, arg AddTemplateLabelsParams) error
@@ -70,6 +74,9 @@ type Querier interface {
 	// skipped, not sent. done_column_id: the card's board's first Done column,
 	// which a notification's Done action moves the card to (coreban#57).
 	ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (ClaimOccurrenceRow, error)
+	// Decides a date's messages for this dispatcher alone (0 rows: another has).
+	// A null day leaves that one as it is.
+	ClaimQuestAlerts(ctx context.Context, arg ClaimQuestAlertsParams) (int64, error)
 	// Makes owner the account that mirrors, unless another one does.
 	ClaimVault(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	ClearCalendarEvents(ctx context.Context, feedID uuid.UUID) error
@@ -90,6 +97,7 @@ type Querier interface {
 	CountOwnerReminders(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	CountPushSubscriptions(ctx context.Context, ownerID uuid.UUID) (int32, error)
 	CountStatusColumns(ctx context.Context, arg CountStatusColumnsParams) (int64, error)
+	CountUnreadMessages(ctx context.Context, arg CountUnreadMessagesParams) (int64, error)
 	CountVaultPages(ctx context.Context, ownerID uuid.UUID) (int32, error)
 	// Every board statement is scoped by owner_id, so an owner can never read
 	// or change another owner's board. Column statements take a board_id the
@@ -162,6 +170,7 @@ type Querier interface {
 	DeleteVaultPage(ctx context.Context, arg DeleteVaultPageParams) error
 	DeletionFailed(ctx context.Context, arg DeletionFailedParams) error
 	DeletionsDone(ctx context.Context, keys []string) error
+	DropOldMessages(ctx context.Context, arg DropOldMessagesParams) error
 	// Takes off moved cards the labels of boards they are no longer on.
 	DropOtherBoardLabels(ctx context.Context, arg DropOtherBoardLabelsParams) error
 	EarliestCalendarSync(ctx context.Context) (pgtype.Timestamptz, error)
@@ -170,6 +179,7 @@ type Querier interface {
 	// Gives an owner a settings row (no ntfy topic) if they have none, so the
 	// zone they are seen in is kept for reminders sent to their devices alone.
 	EnsureOwnerSettings(ctx context.Context, arg EnsureOwnerSettingsParams) error
+	EnsureQuestAlerts(ctx context.Context, ownerID uuid.UUID) error
 	// The board's first column, where a card goes whose column is gone.
 	FirstColumn(ctx context.Context, boardID uuid.UUID) (uuid.UUID, error)
 	// A new holder starts from what is on disk: the files the previous one
@@ -207,6 +217,7 @@ type Querier interface {
 	// The zone coreban last saw for the owner on a token.
 	GetOwnerTimezone(ctx context.Context, ownerID uuid.UUID) (string, error)
 	GetQuest(ctx context.Context, arg GetQuestParams) (Quest, error)
+	GetQuestAlerts(ctx context.Context, ownerID uuid.UUID) (GetQuestAlertsRow, error)
 	GetReminder(ctx context.Context, arg GetReminderParams) (GetReminderRow, error)
 	GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTemplateRow, error)
 	GetVAPIDKeys(ctx context.Context) (GetVAPIDKeysRow, error)
@@ -256,6 +267,9 @@ type Querier interface {
 	// Label statements take a board_id the caller has already resolved through
 	// an owner-scoped query (GetBoard), and are scoped by it.
 	ListLabels(ctx context.Context, boardID uuid.UUID) ([]ListLabelsRow, error)
+	// Newest first. The card's board and first Done column are read now, so a
+	// message acts on the card where it is; none once the card is gone.
+	ListMessages(ctx context.Context, arg ListMessagesParams) ([]ListMessagesRow, error)
 	// The attachments of the owner's notes among note_ids, in album order.
 	ListNoteAttachments(ctx context.Context, arg ListNoteAttachmentsParams) ([]Attachment, error)
 	// What a card's note shows beyond where it is: its due and description.
@@ -283,6 +297,9 @@ type Querier interface {
 	ListNotes(ctx context.Context, arg ListNotesParams) ([]Note, error)
 	ListOwnerReminders(ctx context.Context, arg ListOwnerRemindersParams) ([]ListOwnerRemindersRow, error)
 	ListPushSubscriptions(ctx context.Context, ownerID uuid.UUID) ([]ListPushSubscriptionsRow, error)
+	// Every owner with a quest, whose messages the dispatcher times. These two
+	// work across owners.
+	ListQuestAlerts(ctx context.Context) ([]ListQuestAlertsRow, error)
 	ListQuestDays(ctx context.Context, arg ListQuestDaysParams) ([]ListQuestDaysRow, error)
 	ListQuests(ctx context.Context, ownerID uuid.UUID) ([]Quest, error)
 	// The owner's notes among ids, archived or not: the notes replies quote.
@@ -458,8 +475,11 @@ type Querier interface {
 	// A browser subscribed again (new keys) or by another account takes the
 	// row over.
 	PutPushSubscription(ctx context.Context, arg PutPushSubscriptionParams) error
+	// Changing a time dates it, so one already past today waits for tomorrow.
+	PutQuestAlerts(ctx context.Context, arg PutQuestAlertsParams) error
 	// The latest edit of a day wins. A day keeps the goal it already has.
 	PutQuestDay(ctx context.Context, arg PutQuestDayParams) error
+	ReadMessages(ctx context.Context, arg ReadMessagesParams) error
 	RecordCalendarError(ctx context.Context, arg RecordCalendarErrorParams) error
 	RecordCalendarSync(ctx context.Context, arg RecordCalendarSyncParams) error
 	RecordDelivery(ctx context.Context, arg RecordDeliveryParams) error

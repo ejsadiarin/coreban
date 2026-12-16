@@ -12,6 +12,40 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimQuestAlerts = `-- name: ClaimQuestAlerts :execrows
+UPDATE quest_alerts
+SET morning_day = GREATEST(morning_day, $1::date),
+    evening_day = GREATEST(evening_day, $2::date)
+WHERE owner_id = $3
+  AND ($1::date IS NULL OR morning_day IS NULL OR morning_day < $1::date)
+  AND ($2::date IS NULL OR evening_day IS NULL OR evening_day < $2::date)
+`
+
+type ClaimQuestAlertsParams struct {
+	MorningDay pgtype.Date `json:"morning_day"`
+	EveningDay pgtype.Date `json:"evening_day"`
+	OwnerID    uuid.UUID   `json:"owner_id"`
+}
+
+// Decides a date's messages for this dispatcher alone (0 rows: another has).
+// A null day leaves that one as it is.
+func (q *Queries) ClaimQuestAlerts(ctx context.Context, arg ClaimQuestAlertsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimQuestAlerts, arg.MorningDay, arg.EveningDay, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const ensureQuestAlerts = `-- name: EnsureQuestAlerts :exec
+INSERT INTO quest_alerts (owner_id) VALUES ($1) ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) EnsureQuestAlerts(ctx context.Context, ownerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ensureQuestAlerts, ownerID)
+	return err
+}
+
 const getAlertSettings = `-- name: GetAlertSettings :one
 
 SELECT reminders_level, quiet, quiet_start, quiet_end, core_url
@@ -40,6 +74,74 @@ func (q *Queries) GetAlertSettings(ctx context.Context, ownerID uuid.UUID) (GetA
 		&i.CoreUrl,
 	)
 	return i, err
+}
+
+const getQuestAlerts = `-- name: GetQuestAlerts :one
+SELECT level, morning, evening FROM quest_alerts WHERE owner_id = $1
+`
+
+type GetQuestAlertsRow struct {
+	Level   string `json:"level"`
+	Morning int16  `json:"morning"`
+	Evening int16  `json:"evening"`
+}
+
+func (q *Queries) GetQuestAlerts(ctx context.Context, ownerID uuid.UUID) (GetQuestAlertsRow, error) {
+	row := q.db.QueryRow(ctx, getQuestAlerts, ownerID)
+	var i GetQuestAlertsRow
+	err := row.Scan(&i.Level, &i.Morning, &i.Evening)
+	return i, err
+}
+
+const listQuestAlerts = `-- name: ListQuestAlerts :many
+SELECT s.owner_id, s.timezone, s.ntfy_topic,
+       COALESCE(a.morning, 420)::smallint AS morning, COALESCE(a.evening, 1200)::smallint AS evening,
+       a.times_set_at, a.morning_day, a.evening_day
+FROM owner_settings s
+LEFT JOIN quest_alerts a ON a.owner_id = s.owner_id
+WHERE EXISTS (SELECT 1 FROM quests q WHERE q.owner_id = s.owner_id AND q.archived_at IS NULL)
+`
+
+type ListQuestAlertsRow struct {
+	OwnerID    uuid.UUID          `json:"owner_id"`
+	Timezone   string             `json:"timezone"`
+	NtfyTopic  pgtype.Text        `json:"ntfy_topic"`
+	Morning    int16              `json:"morning"`
+	Evening    int16              `json:"evening"`
+	TimesSetAt pgtype.Timestamptz `json:"times_set_at"`
+	MorningDay pgtype.Date        `json:"morning_day"`
+	EveningDay pgtype.Date        `json:"evening_day"`
+}
+
+// Every owner with a quest, whose messages the dispatcher times. These two
+// work across owners.
+func (q *Queries) ListQuestAlerts(ctx context.Context) ([]ListQuestAlertsRow, error) {
+	rows, err := q.db.Query(ctx, listQuestAlerts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListQuestAlertsRow{}
+	for rows.Next() {
+		var i ListQuestAlertsRow
+		if err := rows.Scan(
+			&i.OwnerID,
+			&i.Timezone,
+			&i.NtfyTopic,
+			&i.Morning,
+			&i.Evening,
+			&i.TimesSetAt,
+			&i.MorningDay,
+			&i.EveningDay,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const putAlertSettings = `-- name: PutAlertSettings :exec
@@ -72,6 +174,35 @@ func (q *Queries) PutAlertSettings(ctx context.Context, arg PutAlertSettingsPara
 		arg.QuietStart,
 		arg.QuietEnd,
 		arg.CoreUrl,
+	)
+	return err
+}
+
+const putQuestAlerts = `-- name: PutQuestAlerts :exec
+INSERT INTO quest_alerts (owner_id, level, morning, evening, times_set_at)
+VALUES ($1, $2, $3, $4, now())
+ON CONFLICT (owner_id) DO UPDATE
+SET level = EXCLUDED.level,
+    times_set_at = CASE WHEN (quest_alerts.morning, quest_alerts.evening) = (EXCLUDED.morning, EXCLUDED.evening)
+                        THEN quest_alerts.times_set_at ELSE EXCLUDED.times_set_at END,
+    morning = EXCLUDED.morning,
+    evening = EXCLUDED.evening
+`
+
+type PutQuestAlertsParams struct {
+	OwnerID uuid.UUID `json:"owner_id"`
+	Level   string    `json:"level"`
+	Morning int16     `json:"morning"`
+	Evening int16     `json:"evening"`
+}
+
+// Changing a time dates it, so one already past today waits for tomorrow.
+func (q *Queries) PutQuestAlerts(ctx context.Context, arg PutQuestAlertsParams) error {
+	_, err := q.db.Exec(ctx, putQuestAlerts,
+		arg.OwnerID,
+		arg.Level,
+		arg.Morning,
+		arg.Evening,
 	)
 	return err
 }

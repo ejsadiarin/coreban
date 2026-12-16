@@ -111,7 +111,7 @@ Where an owner's reminders are delivered: their own ntfy topic, and each device 
 _Avoid_: channel, subscription, topic
 
 **Alert level**:
-How hard reminders get their owner's attention: Normal, High or Emergency (the default). coreban names the level (ntfy's priority, Web Push's urgency); the phone decides what it sounds and feels like. A reminder sent late is always Normal.
+How hard reminders, or the daily quest messages, get their owner's attention: Silent, Normal, High or Emergency (the default). Silent is kept as a message and never pushed. coreban names the level (ntfy's priority, Web Push's urgency); the phone decides what it sounds and feels like. One sent late is at most Normal.
 _Avoid_: priority, severity, importance
 
 **Quiet hours**:
@@ -131,6 +131,12 @@ _Avoid_: check-in, entry, log
 **Streak**:
 How many scheduled days in a row a quest was cleared. Days it isn't scheduled on don't break it, and neither does today until it is over.
 _Avoid_: chain, run, combo
+
+### Messages
+
+**Message**:
+Something Core told its owner, kept for 90 days: the day's quests arriving, quests still open in the evening, all of the day's quests cleared, or a reminder that fired. Read on one device is read on all. Being kept doesn't depend on being pushed.
+_Avoid_: notification (that is the push), alert, event
 
 ### Calendars
 

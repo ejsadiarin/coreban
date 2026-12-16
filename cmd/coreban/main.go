@@ -31,6 +31,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/config"
 	"github.com/ejsadiarin/coreban/internal/db"
 	"github.com/ejsadiarin/coreban/internal/push"
+	"github.com/ejsadiarin/coreban/internal/quest"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 	"github.com/ejsadiarin/coreban/internal/server"
 	"github.com/ejsadiarin/coreban/internal/vault"
@@ -129,7 +130,10 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		targets = append(reminder.Targets{{Name: "ntfy", Notifier: &reminder.Ntfy{URL: cfg.NtfyURL, Token: cfg.NtfyToken}}}, targets...)
 	}
 	dispatcher := reminder.NewDispatcher(pool, targets, time.Now)
+	dispatcher.Source = &quest.Alerts{Store: api.Quests.Store}
 	api.Reminders.Changed = dispatcher.Wake
+	api.Quests.Changed = dispatcher.Wake
+	api.Alerts.Changed = dispatcher.Wake
 	api.Reminders.Notifier = targets
 	api.Settings.Changed = dispatcher.Wake
 	api.Push.Changed = dispatcher.Wake

@@ -32,7 +32,7 @@ func (h *Handler) test(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if !req.Level.Valid() {
+	if !req.Level.Valid() || req.Level == alert.Silent {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, `level must be "normal", "high" or "emergency"`)
 		return
 	}

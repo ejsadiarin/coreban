@@ -16,6 +16,8 @@ import (
 type Level string
 
 const (
+	// Silent is kept in the message list and never pushed.
+	Silent Level = "silent"
 	// Normal is an ordinary notification.
 	Normal Level = "normal"
 	// High also shows over whatever is on the screen.
@@ -25,16 +27,26 @@ const (
 )
 
 // Valid says l is one of the levels.
-func (l Level) Valid() bool { return l == Normal || l == High || l == Emergency }
+func (l Level) Valid() bool { return l == Silent || l == Normal || l == High || l == Emergency }
 
 // Settings is one owner's alert settings.
 type Settings struct {
 	// Reminders is the level reminders are sent at.
 	Reminders Level `json:"reminders"`
-	Quiet     Quiet `json:"quiet_hours"`
+	// Quests is the level and the times of the two quest messages a day.
+	Quests Quests `json:"quests"`
+	Quiet  Quiet  `json:"quiet_hours"`
 	// CoreURL is the web app's own address (scheme and host), which a tap
 	// on an ntfy notification opens; nil until the web has saved one.
 	CoreURL *string `json:"core_url"`
+}
+
+// Quests is how an owner's daily quest messages come: that the day's quests
+// arrived, in the morning, and what is still open, in the evening.
+type Quests struct {
+	Level   Level `json:"level"`
+	Morning Clock `json:"morning"`
+	Evening Clock `json:"evening"`
 }
 
 // Quiet is the hours in which High and Emergency arrive as Normal. Nothing
@@ -63,10 +75,11 @@ func (c *Clock) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// Default is an owner's settings until they save their own: Emergency, with
-// quiet hours off.
+// Default is an owner's settings until they save their own: Emergency, quest
+// messages at 07:00 and 20:00, and quiet hours off.
 func Default() Settings {
-	return Settings{Reminders: Emergency, Quiet: Quiet{Start: 23 * 60, End: 7 * 60}}
+	return Settings{Reminders: Emergency, Quests: Quests{Level: Emergency, Morning: 7 * 60, Evening: 20 * 60},
+		Quiet: Quiet{Start: 23 * 60, End: 7 * 60}}
 }
 
 // Contains says at, read on its own zone's clock, falls in quiet hours:
@@ -82,20 +95,26 @@ func (q Quiet) Contains(at time.Time) bool {
 	return now >= q.Start || now < q.End
 }
 
-// LevelAt is the level a reminder sent at now (in the owner's zone) goes
-// out at. One sent late is a catch-up, which never needs more than Normal.
-func (s Settings) LevelAt(now time.Time, late bool) Level {
-	if late || s.Quiet.Contains(now) {
+// LevelAt is the level something set to want goes out at now (in the owner's
+// zone). One sent late is a catch-up, which never needs more than Normal.
+func (s Settings) LevelAt(want Level, now time.Time, late bool) Level {
+	if want != Silent && (late || s.Quiet.Contains(now)) {
 		return Normal
 	}
-	return s.Reminders
+	return want
 }
 
 // normalize checks what an owner sent. Every error it returns is for them
 // to read.
 func normalize(s Settings) (Settings, error) {
 	if !s.Reminders.Valid() {
-		return Settings{}, errors.New(`reminders must be "normal", "high" or "emergency"`)
+		return Settings{}, errors.New(`reminders must be "silent", "normal", "high" or "emergency"`)
+	}
+	if !s.Quests.Level.Valid() {
+		return Settings{}, errors.New(`quests.level must be "silent", "normal", "high" or "emergency"`)
+	}
+	if s.Quests.Morning >= s.Quests.Evening {
+		return Settings{}, errors.New("the evening quest message must come after the morning one")
 	}
 	if s.Quiet.Start == s.Quiet.End {
 		return Settings{}, errors.New("quiet_hours must start and end at different times")

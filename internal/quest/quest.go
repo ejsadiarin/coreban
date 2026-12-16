@@ -147,6 +147,7 @@ type record struct {
 	goal     int32
 	starts   time.Time
 	settled  time.Time
+	made     time.Time
 	archived bool
 	written  map[time.Time]Day
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -29,8 +30,13 @@ type Handler struct {
 	// Zones says which timezone an owner's dates are in.
 	Zones interface {
 		Zone(ctx context.Context, owner uuid.UUID) (*time.Location, error)
+		// Ensure keeps the zone, which quest messages are timed in.
+		Ensure(ctx context.Context, owner uuid.UUID, zone *time.Location) error
 	}
 	Now func() time.Time
+	// Changed, when set, tells the dispatcher an owner's quests changed, so
+	// it may have a message to time.
+	Changed func()
 }
 
 // Mount registers the quest routes on r.
@@ -68,6 +74,12 @@ func failed(w http.ResponseWriter, err error, msg string) bool {
 		helper.RespondErrorJSON(w, http.StatusInternalServerError, msg)
 	}
 	return true
+}
+
+func (h *Handler) changed() {
+	if h.Changed != nil {
+		h.Changed()
+	}
 }
 
 // questID parses {id}; a malformed one answers 404 like any quest the owner
@@ -198,6 +210,11 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if failed(w, err, "failed to create the quest") {
 		return
 	}
+	if err := h.Zones.Ensure(r.Context(), owner, loc); err != nil {
+		// The quest is saved; only its messages would have no zone to go by.
+		slog.WarnContext(r.Context(), "quests: can't keep the owner's timezone", "owner", owner, "error", err)
+	}
+	h.changed()
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -253,6 +270,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 	if failed(w, h.Store.Edit(r.Context(), owner, id, e), "failed to edit the quest") {
 		return
 	}
+	h.changed()
 	h.respond(w, r, owner, id, loc, http.StatusOK)
 }
 
@@ -311,6 +329,12 @@ func (h *Handler) putDay(w http.ResponseWriter, r *http.Request) {
 	}
 	if failed(w, h.Store.PutDay(r.Context(), owner, id, day, *req.Progress, at), "failed to save the quest's day") {
 		return
+	}
+	if today := Date(now, loc); day.Equal(today) && *req.Progress > 0 {
+		// The tick is saved; only its message would be missing.
+		if err := h.Store.cleared(r.Context(), owner, today, now); err != nil {
+			slog.WarnContext(r.Context(), "quests: can't keep the all cleared message", "owner", owner, "error", err)
+		}
 	}
 	h.respond(w, r, owner, id, loc, http.StatusOK)
 }

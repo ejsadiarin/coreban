@@ -605,3 +605,18 @@ Content-Type: application/json
 
 ### The last 30 days: per day, per area, and streaks
 GET {{host}}/api/coreban/quests/summary?days=30
+
+### Messages: what Core told you, newest first, with the unread count
+GET {{host}}/api/coreban/messages?limit=20
+
+### Mark messages read, on every device
+POST {{host}}/api/coreban/messages/read
+Content-Type: application/json
+
+{"ids": ["{{messageId}}"]}
+
+### Quest messages: their level and times (what is left out stays as it is)
+PUT {{host}}/api/coreban/alerts
+Content-Type: application/json
+
+{"quests": {"level": "high", "morning": "06:30", "evening": "21:00"}}

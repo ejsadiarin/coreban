@@ -159,6 +159,20 @@ type Label struct {
 	Color         pgtype.Text        `json:"color"`
 }
 
+type Message struct {
+	ID         uuid.UUID          `json:"id"`
+	OwnerID    uuid.UUID          `json:"owner_id"`
+	Kind       string             `json:"kind"`
+	Title      string             `json:"title"`
+	Body       string             `json:"body"`
+	Day        pgtype.Date        `json:"day"`
+	ReminderID pgtype.UUID        `json:"reminder_id"`
+	At         pgtype.Timestamptz `json:"at"`
+	CardID     pgtype.UUID        `json:"card_id"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ReadAt     pgtype.Timestamptz `json:"read_at"`
+}
+
 type Note struct {
 	ID              uuid.UUID          `json:"id"`
 	OwnerID         uuid.UUID          `json:"owner_id"`
@@ -258,6 +272,16 @@ type Quest struct {
 	FieldEditedAt  []byte             `json:"field_edited_at"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type QuestAlert struct {
+	OwnerID    uuid.UUID          `json:"owner_id"`
+	Level      string             `json:"level"`
+	Morning    int16              `json:"morning"`
+	Evening    int16              `json:"evening"`
+	TimesSetAt pgtype.Timestamptz `json:"times_set_at"`
+	MorningDay pgtype.Date        `json:"morning_day"`
+	EveningDay pgtype.Date        `json:"evening_day"`
 }
 
 type QuestDay struct {

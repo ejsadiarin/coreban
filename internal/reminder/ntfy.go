@@ -44,9 +44,12 @@ func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 	if err != nil {
 		return fmt.Errorf("ntfy URL: %w", err)
 	}
-	m := message{title: n.Title(), tags: "alarm_clock", priority: ntfyPriority(n.Level), body: n.Message}
+	m := publication{title: n.Title(), tags: "alarm_clock", priority: ntfyPriority(n.Level), body: n.Message}
 	if n.CoreURL != "" {
 		m.click = n.CoreURL + n.Path()
+	}
+	if n.Quests() {
+		m.tags = "crossed_swords"
 	}
 	if n.Late {
 		m.tags = "hourglass"
@@ -80,9 +83,9 @@ func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 	}
 }
 
-// message is one ntfy publish: its body and the headers that shape how the
+// publication is one ntfy publish: its body and the headers that shape how the
 // phone shows it.
-type message struct {
+type publication struct {
 	title, tags, priority, body string
 	// click is the URL a tap opens, empty for ntfy's own app.
 	click string
@@ -101,7 +104,7 @@ func ntfyPriority(l alert.Level) string {
 }
 
 // publish makes one attempt and reports whether a failure may pass.
-func (s *Ntfy) publish(ctx context.Context, client *http.Client, endpoint string, m message) (bool, error) {
+func (s *Ntfy) publish(ctx context.Context, client *http.Client, endpoint string, m publication) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(m.body))
 	if err != nil {
 		return false, err

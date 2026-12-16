@@ -49,13 +49,13 @@ func TestQuietHoursLowerTheLevelInsideTheirWindowOnly(t *testing.T) {
 	} {
 		at, _ := time.Parse("15:04", c.at)
 		s := alert.Settings{Reminders: alert.Emergency, Quiet: c.quiet}
-		if got := s.LevelAt(at, c.late); got != c.want {
+		if got := s.LevelAt(s.Reminders, at, c.late); got != c.want {
 			t.Errorf("%s (%s): level = %s, want %s", c.name, c.at, got, c.want)
 		}
 	}
 	// Quiet hours lower a level; they never raise one.
 	noon, _ := time.Parse("15:04", "12:00")
-	if got := (alert.Settings{Reminders: alert.Normal, Quiet: off}).LevelAt(noon, false); got != alert.Normal {
+	if got := (alert.Settings{Reminders: alert.Normal, Quiet: off}).LevelAt(alert.Normal, noon, false); got != alert.Normal {
 		t.Errorf("a Normal reminder went out at %s", got)
 	}
 }

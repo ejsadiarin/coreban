@@ -14,6 +14,7 @@ import (
 
 	"github.com/ejsadiarin/coreban/internal/alert"
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
+	"github.com/ejsadiarin/coreban/internal/message"
 )
 
 // Notification is one occurrence of a reminder on its way to the owner.
@@ -38,6 +39,10 @@ type Notification struct {
 	Level alert.Level
 	// CoreURL is the web app's address, empty when coreban doesn't know it.
 	CoreURL string
+	// Kind is what it is about; empty means a reminder. A quest message has
+	// its own Heading as the title, and no reminder or card.
+	Kind    message.Kind
+	Heading string
 	// Test marks one the owner asked for to feel a level, from no reminder.
 	Test bool
 	// Alerted says an earlier target already took this notification, so
@@ -45,12 +50,18 @@ type Notification struct {
 	Alerted bool
 }
 
+// Quests says n is about the owner's daily quests, not a reminder.
+func (n Notification) Quests() bool { return n.Kind != "" && n.Kind != message.Reminder }
+
 // Path is the web app's page a tap opens: the reminder's card, else the
-// reminders; for a test, the settings it was sent from.
+// reminders; for a quest message, Home; for a test, the settings it was sent
+// from.
 func (n Notification) Path() string {
 	switch {
 	case n.Test:
 		return "/dashboard/settings#reminders"
+	case n.Quests():
+		return "/dashboard"
 	case n.Card != nil:
 		return "/dashboard/kanban/" + n.Card.BoardID.String() + "?card=" + n.Card.ID.String()
 	}
@@ -62,6 +73,8 @@ func (n Notification) Title() string {
 	switch {
 	case n.Test:
 		return "Test alert"
+	case n.Heading != "":
+		return n.Heading
 	case n.Late:
 		return "Late reminder"
 	}
@@ -71,6 +84,17 @@ func (n Notification) Title() string {
 // Notifier delivers a notification, or says why it couldn't.
 type Notifier interface {
 	Notify(ctx context.Context, n Notification) error
+}
+
+// Source is something besides reminders the dispatcher times and sends: the
+// daily quest messages (quest.Alerts).
+type Source interface {
+	// Next is when the next one comes, past if one is overdue, or zero for
+	// none.
+	Next(ctx context.Context, now time.Time) (time.Time, error)
+	// Due claims, committed, every one whose time has come, and returns them
+	// to send. It may return some along with an error about others.
+	Due(ctx context.Context, now time.Time) ([]Notification, error)
 }
 
 // lateAfter is how far past its moment an occurrence may go out and still
@@ -98,6 +122,12 @@ type Dispatcher struct {
 	notifier Notifier
 	now      func() time.Time
 	wake     chan struct{}
+	// Source, when set, is timed and sent beside the reminders. Set it before
+	// Run.
+	Source Source
+	// sourceFailed says the last look at Source failed, so it is tried again
+	// in retryAfter; reminders keep their own times meanwhile.
+	sourceFailed bool
 }
 
 // NewDispatcher returns a dispatcher reading the time from now.
@@ -141,22 +171,63 @@ func (d *Dispatcher) Run(ctx context.Context) {
 // untilNext is how long Run may sleep before the next occurrence's moment.
 func (d *Dispatcher) untilNext(ctx context.Context) time.Duration {
 	next, err := dbgen.New(d.pool).EarliestFireAt(ctx)
-	switch {
-	case err != nil:
+	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("reminders: find the next moment", "error", err)
 		}
 		return retryAfter
-	case !next.Valid:
-		return maxIdle
 	}
-	return min(max(next.Time.Sub(d.now()), minWait), maxIdle)
+	wait := maxIdle
+	if next.Valid {
+		wait = min(wait, next.Time.Sub(d.now()))
+	}
+	if d.Source != nil {
+		at, err := d.Source.Next(ctx, d.now())
+		switch {
+		case err != nil || d.sourceFailed:
+			wait = min(wait, retryAfter)
+		case !at.IsZero():
+			wait = min(wait, at.Sub(d.now()))
+		}
+	}
+	return max(wait, minWait)
 }
 
-// Tick sends every occurrence whose moment has come by the dispatcher's
+// Tick sends everything due: the reminders, then what Source has. Source
+// never holds reminders up: its failures are logged and tried again later.
+func (d *Dispatcher) Tick(ctx context.Context) error {
+	err := d.sendReminders(ctx)
+	if d.Source != nil {
+		due, serr := d.Source.Due(ctx, d.now())
+		d.sourceFailed = serr != nil
+		if serr != nil && ctx.Err() == nil {
+			slog.Error("quest messages: couldn't decide them all", "error", serr)
+		}
+		for _, n := range due {
+			d.send(ctx, n)
+		}
+	}
+	return err
+}
+
+// send delivers a message already kept, once: whatever comes of it, its
+// owner finds it in Core.
+func (d *Dispatcher) send(ctx context.Context, n Notification) {
+	if n.Level == alert.Silent {
+		return
+	}
+	switch err := d.notifier.Notify(context.WithoutCancel(ctx), n); {
+	case err == nil:
+		slog.Info("quest messages: sent", "owner", n.Owner, "kind", n.Kind)
+	case !errors.Is(err, ErrNoTarget):
+		slog.Warn("quest messages: send failed", "owner", n.Owner, "kind", n.Kind, "error", err)
+	}
+}
+
+// sendReminders sends every occurrence whose moment has come by the dispatcher's
 // now, one at a time. It stops at a send that ErrRetryLater says can't get
 // through yet, having put that occurrence back, and returns that error.
-func (d *Dispatcher) Tick(ctx context.Context) error {
+func (d *Dispatcher) sendReminders(ctx context.Context) error {
 	for {
 		now := d.now()
 		c, ok, err := d.claim(ctx, now)
@@ -259,6 +330,21 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 	return c, found, err
 }
 
+// keep records a reminder going out in its owner's messages, once per
+// occurrence however often the send is retried. A failure never stops it.
+func (d *Dispatcher) keep(ctx context.Context, n Notification, now time.Time) {
+	m := message.New{Owner: n.Owner, Kind: message.Reminder, Title: n.Message, ReminderID: n.Reminder, At: n.At, Created: now}
+	if n.Late {
+		m.Body = "It was set for " + n.At.Format("Mon 2 Jan 15:04") + "."
+	}
+	if n.Card != nil {
+		m.CardID = n.Card.ID
+	}
+	if _, err := message.Add(ctx, d.pool, m); err != nil && !message.NoTable(err) {
+		slog.Warn("reminders: can't keep the message", "reminder", n.Reminder, "error", err)
+	}
+}
+
 // deliver sends a claimed occurrence and records how it went. A send that
 // may get through later is put back (and its error returned); any other
 // failure is recorded, not retried.
@@ -280,12 +366,16 @@ func (d *Dispatcher) deliver(ctx context.Context, c claimed, now time.Time) erro
 	n := Notification{
 		Owner: c.owner, Reminder: c.id, Card: c.card, DoneColumn: c.done,
 		Topic: c.topic, Message: c.message, At: c.at, Late: late,
-		Level: alerts.LevelAt(now.In(c.at.Location()), late),
+		Level: alerts.LevelAt(alerts.Reminders, now.In(c.at.Location()), late),
 	}
 	if alerts.CoreURL != nil {
 		n.CoreURL = *alerts.CoreURL
 	}
-	err = d.notifier.Notify(ctx, n)
+	d.keep(ctx, n, now)
+	err = nil
+	if n.Level != alert.Silent {
+		err = d.notifier.Notify(ctx, n)
+	}
 	if errors.Is(err, ErrRetryLater) {
 		// A one-off was advanced to nothing (NULL); put it back unless the
 		// owner has rescheduled it since. A recurring occurrence is let go,

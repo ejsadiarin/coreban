@@ -51,6 +51,8 @@ type Payload struct {
 	Level alert.Level `json:"level"`
 	// Test is one the owner asked for, with no reminder to snooze.
 	Test bool `json:"test,omitempty"`
+	// Quests is a daily quest message, with nothing to snooze or complete.
+	Quests bool `json:"quests,omitempty"`
 	// Alerted says ntfy already took it, so an Android device shows this
 	// one silently: Android stops the vibration that is playing when
 	// another notification vibrates, which cut ntfy's long "max" one down
@@ -79,6 +81,10 @@ func payloadOf(n reminder.Notification) Payload {
 		Late:     n.Late,
 		Owner:    n.Owner.String(),
 		Message:  n.Message,
+	}
+	if n.Quests() {
+		// The evening's replaces the morning's.
+		p.Quests, p.Tag, p.Reminder = true, "quests", ""
 	}
 	if n.Late {
 		p.Body += "\n\nIt was set for " + n.At.Format("Mon 2 Jan 15:04") + " (" + n.At.Location().String() + ")."
@@ -146,6 +152,9 @@ func (s *Sender) Notify(ctx context.Context, n reminder.Notification) error {
 		// Pending pushes of one reminder collapse into the newest
 		// (a Topic is at most 32 URL-safe characters).
 		Topic: strings.ReplaceAll(n.Reminder.String(), "-", ""),
+	}
+	if n.Quests() {
+		opts.Topic = "quests"
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = defaultClient

@@ -271,6 +271,25 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
 - Quests are in migration 00044. Until it has run, `/quests`, export and
   import answer 500; everything else works.
 
+**Messages** (`/messages`, coregateway#212)
+- What coreban told an owner, kept for 90 days whether or not it was pushed:
+  the day's quests arriving (morning), quests still open (evening), all of the
+  day's quests cleared, and each reminder that fired. `GET /messages?limit=`
+  gives the newest and the unread count; `POST /messages/read` `{"ids": […]}`
+  marks them read on every device.
+- The morning and evening messages (07:00 and 20:00 until changed) name all
+  the quests in one message, and the evening one only comes if something is
+  open. Each date is decided once, in `quest_alerts`, before anything is
+  sent, so each goes out at most once (ADR-0002) however many coreban-api run,
+  and moving timezone neither repeats nor skips one. Missed while coreban was
+  down, it comes late at Normal, until that day's next one takes over.
+- The dispatcher that sends reminders also sleeps until the next of these; it
+  never polls.
+- The cleared message is made once a date, is never pushed, and stays if a
+  quest is undone.
+- Messages are in migration 00045. Until it has run, reminders go out as
+  before, `/messages` answers 500, and no quest messages are made.
+
 **Export and import**
 - `GET /export` is the Kanban part of a coregateway export
   (`schemas/kanban.v1.json`): boards, cards, weeks, reminders, quests and
@@ -458,19 +477,21 @@ subscribe to, and a leaked `NTFY_TOKEN` cannot reach topics outside
 
 ## Alert levels
 
-How hard reminders get their owner's attention, set in the web app's
-Settings → Reminders (`/api/coreban/alerts`):
+How hard reminders and the daily quest messages get their owner's attention,
+each with its own level, set in the web app's Settings → Reminders
+(`/api/coreban/alerts`; a field left out of a `PUT` stays as it is):
 
 | Level | ntfy priority | Web Push urgency |
 |---|---|---|
+| `silent` | not pushed: kept in the message list only | not pushed |
 | `normal` | `default` (3) | normal |
 | `high` | `high` (4) | high |
-| `emergency` (the default) | `max` (5): the phone's longest vibration | high, and the notification stays until dismissed where the browser allows it |
+| `emergency` (the default for both) | `max` (5): the phone's longest vibration | high, and the notification stays until dismissed where the browser allows it |
 
 - **Quiet hours** (off by default, 23:00 to 07:00 when turned on) are read on
   the owner's clock and lower High and Emergency to Normal. Nothing is
   delayed or dropped.
-- A reminder sent late is always Normal, so a catch-up after downtime doesn't
+- Anything sent late is at most Normal, so a catch-up after downtime doesn't
   buzz once per missed reminder.
 - **Send a test** (`POST /api/coreban/reminders/test`) sends one notification
   at the level asked for, even in quiet hours, and stores nothing.
