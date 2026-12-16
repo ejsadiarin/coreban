@@ -462,8 +462,18 @@ On an Android phone:
 2. To be reached during Do Not Disturb, open Android's notification settings
    for ntfy and allow its max-priority channel to override it.
 3. Turn off **Notify this device** for CORE on that phone, or every reminder
-   arrives twice. Web Push can't give the long vibration: Android uses the
+   is listed twice. Web Push can't give the long vibration: Android uses the
    browser's own.
+
+If both are on, the browser's copy is shown silently on Android once ntfy has
+taken the notification (`alerted` in the push). Android stops a vibration when
+another notification vibrates, and the ntfy app's `high` pattern is the first
+third of its `max` one, so a second buzz made Emergency feel like High. An
+Android device without the ntfy app therefore shows these without a sound.
+
+If Emergency still feels like High with nothing else arriving, open Android's
+notification settings for ntfy and check its max-priority channel: Android
+keeps whatever vibration was set there by hand.
 
 On an iPhone, `max` breaks through silent mode only if the ntfy app's
 critical alerts are allowed. That isn't tested here.

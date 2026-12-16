@@ -9,14 +9,17 @@ import (
 	"github.com/ejsadiarin/coreban/internal/reminder"
 )
 
-// answer is a target that answers every send with err, counting sends.
+// answer is a target that answers every send with err, counting sends and
+// keeping the last.
 type answer struct {
 	err   error
 	sends int
+	last  reminder.Notification
 }
 
-func (a *answer) Notify(context.Context, reminder.Notification) error {
+func (a *answer) Notify(_ context.Context, n reminder.Notification) error {
 	a.sends++
+	a.last = n
 	return a.err
 }
 
@@ -54,6 +57,31 @@ func TestTargetsSendToEveryTargetAndCountAsSentIfAnyTookIt(t *testing.T) {
 				t.Errorf("err = %v, retry later = %v, want %v", err, !tc.retry, tc.retry)
 			case errors.Is(tc.want, reminder.ErrNoTarget) && !errors.Is(err, reminder.ErrNoTarget):
 				t.Errorf("err = %v, want ErrNoTarget", err)
+			}
+		})
+	}
+}
+
+// The browser's copy must not ring over ntfy's on the same phone, where it
+// would cut the Emergency vibration short; but it rings if ntfy didn't.
+func TestATargetIsToldWhetherAnEarlierOneAlerted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ntfy error
+		want bool
+	}{
+		"ntfy took it":      {nil, true},
+		"ntfy has no topic": {reminder.ErrNoTarget, false},
+		"ntfy is down":      {retryLater, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ntfy, push := &answer{err: tc.ntfy}, &answer{}
+			err := reminder.Targets{{Name: "ntfy", Notifier: ntfy}, {Name: "web push", Notifier: push}}.
+				Notify(context.Background(), reminder.Notification{Message: "m"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ntfy.last.Alerted || push.last.Alerted != tc.want {
+				t.Errorf("alerted = ntfy %v, push %v; want false, %v", ntfy.last.Alerted, push.last.Alerted, tc.want)
 			}
 		})
 	}

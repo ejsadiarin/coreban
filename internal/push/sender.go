@@ -51,6 +51,11 @@ type Payload struct {
 	Level alert.Level `json:"level"`
 	// Test is one the owner asked for, with no reminder to snooze.
 	Test bool `json:"test,omitempty"`
+	// Alerted says ntfy already took it, so an Android device shows this
+	// one silently: Android stops the vibration that is playing when
+	// another notification vibrates, which cut ntfy's long "max" one down
+	// to what "high" feels like (coregateway#208).
+	Alerted bool `json:"alerted,omitempty"`
 	// What the notification's actions (coreban#57) need to queue their
 	// writes with no page open: whose reminder it is, so only that
 	// account's device acts on it; its message, which Snooze repeats; and
@@ -69,6 +74,7 @@ func payloadOf(n reminder.Notification) Payload {
 		URL:      n.Path(),
 		Level:    n.Level,
 		Test:     n.Test,
+		Alerted:  n.Alerted,
 		Reminder: n.Reminder.String(),
 		Late:     n.Late,
 		Owner:    n.Owner.String(),

@@ -23,6 +23,9 @@ type Target struct {
 // failed meanwhile is logged, not retried, so the others never get it
 // twice. Only when no target took it and one may later does it wrap
 // ErrRetryLater, and the dispatcher puts it back.
+//
+// Order matters: the first is the one that rings. Those after it are told an
+// earlier one took the notification (Notification.Alerted).
 type Targets []Target
 
 func (ts Targets) Notify(ctx context.Context, n Notification) error {
@@ -30,6 +33,7 @@ func (ts Targets) Notify(ctx context.Context, n Notification) error {
 	var errs []error
 	delivered := false
 	for _, t := range ts {
+		n.Alerted = delivered
 		err := t.Notifier.Notify(ctx, n)
 		switch {
 		case err == nil:

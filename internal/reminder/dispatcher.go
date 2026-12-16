@@ -40,6 +40,9 @@ type Notification struct {
 	CoreURL string
 	// Test marks one the owner asked for to feel a level, from no reminder.
 	Test bool
+	// Alerted says an earlier target already took this notification, so
+	// another that reaches the same phone shouldn't ring over it.
+	Alerted bool
 }
 
 // Path is the web app's page a tap opens: the reminder's card, else the
