@@ -4,6 +4,7 @@
 package quest
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -22,6 +23,8 @@ const (
 	BackDays = 30
 	// maxAmount bounds a goal and a day's progress.
 	maxAmount = 100000
+	// MaxParts is how many parts one quest may have (coregateway#223).
+	MaxParts = 6
 )
 
 var (
@@ -77,18 +80,127 @@ func (w Weekdays) Has(day time.Time) bool {
 	return w&(1<<((int(day.Weekday())+6)%7)) != 0
 }
 
-// Fields are what the owner sets on a quest.
+// Fields are what the owner sets on a quest. A quest with Parts has a goal
+// of its number of parts, no unit and a step of 1: each part counts to its
+// own goal.
 type Fields struct {
 	Title, Detail, Area, Kind string
 	Days                      Weekdays
 	Goal                      int32
 	Unit                      string
 	Step                      int32
+	Parts                     []Part
+}
+
+// Part is one counter of a quest with parts (coregateway#223), such as
+// "Push-ups, 100, by 10". A goal of 1 with no unit is ticked.
+type Part struct {
+	Name string `json:"name"`
+	Goal int32  `json:"goal"`
+	Unit string `json:"unit"`
+	Step int32  `json:"step"`
+}
+
+func (p Part) normalize() (Part, error) {
+	p.Name, p.Unit = strings.TrimSpace(p.Name), strings.TrimSpace(p.Unit)
+	switch {
+	case p.Name == "" || utf8.RuneCountInString(p.Name) > 40:
+		return p, errInvalid("each part's name must be 1 to 40 characters")
+	case p.Goal < 1 || p.Goal > maxAmount:
+		return p, errInvalid(fmt.Sprintf("each part's goal must be 1 to %d", maxAmount))
+	case utf8.RuneCountInString(p.Unit) > 16:
+		return p, errInvalid("each part's unit must be at most 16 characters")
+	case p.Step < 1 || p.Step > p.Goal:
+		return p, errInvalid("each part's step must be at least 1 and no more than its goal")
+	}
+	return p, nil
+}
+
+// PartsJSON is parts as stored: never null.
+func PartsJSON(parts []Part) []byte {
+	if len(parts) == 0 {
+		return []byte("[]")
+	}
+	b, _ := json.Marshal(parts)
+	return b
+}
+
+// PartsOf reads stored parts; anything unreadable is no parts.
+func PartsOf(raw []byte) []Part {
+	out := []Part{}
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		out = []Part{}
+	}
+	return out
+}
+
+// CountsJSON is a day's part counts as stored: never null.
+func CountsJSON(counts []int32) []byte {
+	if len(counts) == 0 {
+		return []byte("[]")
+	}
+	b, _ := json.Marshal(counts)
+	return b
+}
+
+// CountsOf reads a day's stored part counts.
+func CountsOf(raw []byte) []int32 {
+	var out []int32
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// Tally fits a day's counts to parts, one each, from 0 to maxAmount, and
+// says how many parts reached their goal: the day's progress.
+func Tally(parts []Part, counts []int32) ([]int32, int32) {
+	fit := make([]int32, len(parts))
+	var done int32
+	for i, p := range parts {
+		if i < len(counts) {
+			fit[i] = min(max(counts[i], 0), maxAmount)
+		}
+		if fit[i] >= p.Goal {
+			done++
+		}
+	}
+	return fit, done
+}
+
+// Refit carries a day's counts from one set of parts to another by name,
+// so a part kept keeps its count wherever it moved.
+func Refit(from []Part, counts []int32, to []Part) []int32 {
+	byName := map[string]int32{}
+	for i, p := range from {
+		if i < len(counts) {
+			byName[p.Name] = counts[i]
+		}
+	}
+	out := make([]int32, len(to))
+	for i, p := range to {
+		out[i] = byName[p.Name]
+	}
+	return out
 }
 
 // Normalize trims f and checks it.
 func (f Fields) Normalize() (Fields, error) {
 	f.Title, f.Detail, f.Unit = strings.TrimSpace(f.Title), strings.TrimSpace(f.Detail), strings.TrimSpace(f.Unit)
+	if len(f.Parts) > MaxParts {
+		return f, errInvalid(fmt.Sprintf("a quest may have at most %d parts", MaxParts))
+	}
+	if len(f.Parts) > 0 {
+		parts := make([]Part, len(f.Parts))
+		for i, p := range f.Parts {
+			var err error
+			if parts[i], err = p.normalize(); err != nil {
+				return f, err
+			}
+		}
+		f.Parts, f.Goal, f.Unit, f.Step = parts, int32(len(parts)), "", 1
+	} else {
+		f.Parts = nil
+	}
 	switch {
 	case f.Title == "" || utf8.RuneCountInString(f.Title) > 120:
 		return f, errInvalid("title must be 1 to 120 characters")
@@ -112,15 +224,17 @@ func (f Fields) Normalize() (Fields, error) {
 
 // Quest is a quest as the API shows it.
 type Quest struct {
-	ID         uuid.UUID  `json:"id"`
-	Title      string     `json:"title"`
-	Detail     string     `json:"detail"`
-	Area       string     `json:"area"`
-	Kind       string     `json:"kind"`
-	Days       []int      `json:"days"`
-	Goal       int32      `json:"goal"`
-	Unit       string     `json:"unit"`
-	Step       int32      `json:"step"`
+	ID     uuid.UUID `json:"id"`
+	Title  string    `json:"title"`
+	Detail string    `json:"detail"`
+	Area   string    `json:"area"`
+	Kind   string    `json:"kind"`
+	Days   []int     `json:"days"`
+	Goal   int32     `json:"goal"`
+	Unit   string    `json:"unit"`
+	Step   int32     `json:"step"`
+	// Parts is its counters, when it has them; [] when it has one.
+	Parts      []Part     `json:"parts"`
 	Position   float64    `json:"position"`
 	StartsOn   string     `json:"starts_on"`
 	ArchivedAt *time.Time `json:"archived_at"`
@@ -136,6 +250,8 @@ type Day struct {
 	Date     string `json:"date"`
 	Progress int32  `json:"progress"`
 	Goal     int32  `json:"goal"`
+	// Parts is each part's count that day, for a quest with parts.
+	Parts []int32 `json:"parts,omitempty"`
 }
 
 // record is a quest with everything needed to tell its days.

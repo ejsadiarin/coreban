@@ -781,11 +781,11 @@ func (q *Queries) PartImportNote(ctx context.Context, arg PartImportNoteParams) 
 
 const partImportQuest = `-- name: PartImportQuest :execrows
 INSERT INTO quests (id, owner_id, title, detail, area, kind, days, goal, unit, step, position,
-                    starts_on, settled_through, archived_at, created_at, updated_at)
+                    starts_on, settled_through, archived_at, created_at, updated_at, parts)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10, $11, $12,
         $13, $14, COALESCE($15::timestamptz, now()),
-        COALESCE($16::timestamptz, now()))
+        COALESCE($16::timestamptz, now()), $17)
 ON CONFLICT DO NOTHING
 `
 
@@ -806,6 +806,7 @@ type PartImportQuestParams struct {
 	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Parts          []byte             `json:"parts"`
 }
 
 func (q *Queries) PartImportQuest(ctx context.Context, arg PartImportQuestParams) (int64, error) {
@@ -826,6 +827,7 @@ func (q *Queries) PartImportQuest(ctx context.Context, arg PartImportQuestParams
 		arg.ArchivedAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.Parts,
 	)
 	if err != nil {
 		return 0, err
@@ -834,8 +836,8 @@ func (q *Queries) PartImportQuest(ctx context.Context, arg PartImportQuestParams
 }
 
 const partImportQuestDay = `-- name: PartImportQuestDay :execrows
-INSERT INTO quest_days (quest_id, day, progress, goal, edited_at)
-VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, 'epoch'))
+INSERT INTO quest_days (quest_id, day, progress, goal, edited_at, parts)
+VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, 'epoch'), $6)
 ON CONFLICT DO NOTHING
 `
 
@@ -845,6 +847,7 @@ type PartImportQuestDayParams struct {
 	Progress int32              `json:"progress"`
 	Goal     int32              `json:"goal"`
 	EditedAt pgtype.Timestamptz `json:"edited_at"`
+	Parts    []byte             `json:"parts"`
 }
 
 func (q *Queries) PartImportQuestDay(ctx context.Context, arg PartImportQuestDayParams) (int64, error) {
@@ -854,6 +857,7 @@ func (q *Queries) PartImportQuestDay(ctx context.Context, arg PartImportQuestDay
 		arg.Progress,
 		arg.Goal,
 		arg.EditedAt,
+		arg.Parts,
 	)
 	if err != nil {
 		return 0, err
@@ -1213,7 +1217,7 @@ func (q *Queries) PartOwnedReminders(ctx context.Context, arg PartOwnedReminders
 }
 
 const partQuestDays = `-- name: PartQuestDays :many
-SELECT d.quest_id, d.day, d.progress, d.goal, d.edited_at
+SELECT d.quest_id, d.day, d.progress, d.goal, d.edited_at, d.parts
 FROM quest_days d JOIN quests q ON q.id = d.quest_id
 WHERE q.owner_id = $1 ORDER BY d.quest_id, d.day
 `
@@ -1233,6 +1237,7 @@ func (q *Queries) PartQuestDays(ctx context.Context, ownerID uuid.UUID) ([]Quest
 			&i.Progress,
 			&i.Goal,
 			&i.EditedAt,
+			&i.Parts,
 		); err != nil {
 			return nil, err
 		}
@@ -1245,7 +1250,7 @@ func (q *Queries) PartQuestDays(ctx context.Context, ownerID uuid.UUID) ([]Quest
 }
 
 const partQuests = `-- name: PartQuests :many
-SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at FROM quests WHERE owner_id = $1 ORDER BY position, created_at, id
+SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at, parts FROM quests WHERE owner_id = $1 ORDER BY position, created_at, id
 `
 
 func (q *Queries) PartQuests(ctx context.Context, ownerID uuid.UUID) ([]Quest, error) {
@@ -1275,6 +1280,7 @@ func (q *Queries) PartQuests(ctx context.Context, ownerID uuid.UUID) ([]Quest, e
 			&i.FieldEditedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Parts,
 		); err != nil {
 			return nil, err
 		}

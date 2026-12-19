@@ -47,6 +47,12 @@ func seed(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID) seeded {
 	exec(t, pool, `INSERT INTO quests (id, owner_id, title, area, kind, days, goal, unit, step, position, starts_on, settled_through)
 		VALUES ($1, $2, 'Learn', 'craft', 'plain', 127, 20, 'min', 5, 1, '2026-12-01', '2026-12-02')`, quest, owner)
 	exec(t, pool, `INSERT INTO quest_days (quest_id, day, progress, goal, edited_at) VALUES ($1, '2026-12-01', 20, 20, now())`, quest)
+	// One in parts, with a day's counts (coregateway#223).
+	move := uuid.New()
+	exec(t, pool, `INSERT INTO quests (id, owner_id, title, area, kind, days, goal, unit, step, position, starts_on, settled_through, parts)
+		VALUES ($1, $2, 'Move', 'body', 'plain', 127, 2, '', 1, 2, '2026-12-01', '2026-12-02',
+		'[{"name":"Walk","goal":1,"unit":"","step":1},{"name":"Push-ups","goal":100,"unit":"reps","step":10}]')`, move, owner)
+	exec(t, pool, `INSERT INTO quest_days (quest_id, day, progress, goal, edited_at, parts) VALUES ($1, '2026-12-01', 1, 2, now(), '[1, 60]')`, move)
 	// A card template with the label (coreban#58).
 	template := uuid.New()
 	exec(t, pool, `INSERT INTO card_templates (id, board_id, name, title, description) VALUES ($1, $2, 'NAS chore', '[NAS] ', '- [ ] check disks')`,

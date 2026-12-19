@@ -218,6 +218,7 @@ type Querier interface {
 	GetOwnerTimezone(ctx context.Context, ownerID uuid.UUID) (string, error)
 	GetQuest(ctx context.Context, arg GetQuestParams) (Quest, error)
 	GetQuestAlerts(ctx context.Context, ownerID uuid.UUID) (GetQuestAlertsRow, error)
+	GetQuestDay(ctx context.Context, arg GetQuestDayParams) (QuestDay, error)
 	GetReminder(ctx context.Context, arg GetReminderParams) (GetReminderRow, error)
 	GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTemplateRow, error)
 	GetVAPIDKeys(ctx context.Context) (GetVAPIDKeysRow, error)
@@ -488,6 +489,9 @@ type Querier interface {
 	RecordOwnerTimezone(ctx context.Context, arg RecordOwnerTimezoneParams) (int64, error)
 	// The worker's last problem, for Settings to show; NULL clears it.
 	RecordVaultError(ctx context.Context, arg RecordVaultErrorParams) error
+	// A day whose quest's parts changed: its goal, progress and counts as the
+	// new parts read them.
+	RefitQuestDay(ctx context.Context, arg RefitQuestDayParams) error
 	ReleaseJournal(ctx context.Context, ownerID pgtype.UUID) (int64, error)
 	ReleaseVault(ctx context.Context, ownerID pgtype.UUID) (int64, error)
 	RemoveLabel(ctx context.Context, arg RemoveLabelParams) error

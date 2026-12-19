@@ -259,17 +259,27 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   of 1 is done or not; more counts up in steps, such as 20 min by 5. Its
   `kind` tells the web what opening it does: nothing (`plain`), a speaking
   game (`speak`) or a quiet timer (`reflect`). At most 100 per owner.
+- A quest may instead have up to 6 `parts` (coregateway#223), each
+  `{name, goal, unit, step}`, such as a walk to tick and 100 push-ups by 10.
+  Its `goal` is then its number of parts, with no unit, and a day's progress
+  is how many parts reached their own goal, so clearing, streaks, the summary
+  and the quest messages work as for any quest. A part's count may pass its
+  goal. Editing the parts carries today's counts over by part name.
 - `PUT /quests/{id}/days/{date}` sets a day's progress as its total, for today
   or the 30 days before, so a resend changes nothing and the latest tap wins.
-  Dates are the owner's (the gateway's `tz`).
+  A quest with parts takes `{"parts": [counts…]}` instead, one total per part
+  (a plain `progress` is refused, since it can't say which part moved); the
+  day keeps the counts. Dates are the owner's (the gateway's `tz`).
 - A day with nothing written counts as not done; no job writes it down.
   Changing a quest's days or amount, or archiving it, first writes down the
   scheduled days before the change, so history never moves.
 - `GET /quests/summary?days=30`: per day and per area, how many quests were
   scheduled and cleared, and each quest's streak of scheduled days. Today
   adds to a streak once cleared and never breaks it.
-- Quests are in migration 00044. Until it has run, `/quests`, export and
-  import answer 500; everything else works.
+- Quests are in migration 00044, and parts in 00046 (additive: the binary
+  before it runs on it). Until they have run, `/quests`, export and import
+  answer 500; everything else works. Export and import carry the parts and
+  each day's counts.
 
 **Messages** (`/messages`, coregateway#212)
 - What coreban told an owner, kept for 90 days whether or not it was pushed:

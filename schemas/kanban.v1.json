@@ -157,6 +157,22 @@
         "goal": { "type": "integer", "minimum": 1, "maximum": 100000 },
         "unit": { "type": "string", "maxLength": 16 },
         "step": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "parts": {
+          "description": "Its counters (coregateway#223); then goal is how many there are, and a day's progress how many reached their own goal.",
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": ["name", "goal", "step"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+              "goal": { "type": "integer", "minimum": 1, "maximum": 100000 },
+              "unit": { "type": "string", "maxLength": 16 },
+              "step": { "type": "integer", "minimum": 1, "maximum": 100000 }
+            }
+          }
+        },
         "position": { "type": "number" },
         "starts_on": { "$ref": "#/$defs/date" },
         "settled_through": { "$ref": "#/$defs/date" },
@@ -171,6 +187,7 @@
               "date": { "$ref": "#/$defs/date" },
               "progress": { "type": "integer", "minimum": 0, "maximum": 100000 },
               "goal": { "type": "integer", "minimum": 1, "maximum": 100000 },
+              "parts": { "description": "Each part's count that day.", "type": "array", "maxItems": 6, "items": { "type": "integer", "minimum": 0, "maximum": 100000 } },
               "edited_at": { "$ref": "#/$defs/optionalTime" }
             }
           }

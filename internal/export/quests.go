@@ -17,22 +17,23 @@ import (
 // Quest is a quest with every day written for it (coregateway#209). Days
 // after SettledThrough with no entry are worked out from its schedule.
 type Quest struct {
-	ID             uuid.UUID  `json:"id"`
-	Title          string     `json:"title"`
-	Detail         string     `json:"detail"`
-	Area           string     `json:"area"`
-	Kind           string     `json:"kind"`
-	Days           []int      `json:"days"`
-	Goal           int32      `json:"goal"`
-	Unit           string     `json:"unit"`
-	Step           int32      `json:"step"`
-	Position       float64    `json:"position"`
-	StartsOn       string     `json:"starts_on"`
-	SettledThrough string     `json:"settled_through"`
-	ArchivedAt     *time.Time `json:"archived_at"`
-	History        []QuestDay `json:"history"`
-	CreatedAt      *time.Time `json:"created_at,omitempty"`
-	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+	ID             uuid.UUID    `json:"id"`
+	Title          string       `json:"title"`
+	Detail         string       `json:"detail"`
+	Area           string       `json:"area"`
+	Kind           string       `json:"kind"`
+	Days           []int        `json:"days"`
+	Goal           int32        `json:"goal"`
+	Unit           string       `json:"unit"`
+	Step           int32        `json:"step"`
+	Parts          []quest.Part `json:"parts,omitempty"`
+	Position       float64      `json:"position"`
+	StartsOn       string       `json:"starts_on"`
+	SettledThrough string       `json:"settled_through"`
+	ArchivedAt     *time.Time   `json:"archived_at"`
+	History        []QuestDay   `json:"history"`
+	CreatedAt      *time.Time   `json:"created_at,omitempty"`
+	UpdatedAt      *time.Time   `json:"updated_at,omitempty"`
 }
 
 // QuestDay is how far a quest got on one date, and the goal it had.
@@ -40,6 +41,7 @@ type QuestDay struct {
 	Date     string     `json:"date"`
 	Progress int32      `json:"progress"`
 	Goal     int32      `json:"goal"`
+	Parts    []int32    `json:"parts,omitempty"`
 	EditedAt *time.Time `json:"edited_at,omitempty"`
 }
 
@@ -60,14 +62,18 @@ func questsOf(ctx context.Context, q *dbgen.Queries, owner uuid.UUID) ([]Quest, 
 	}
 	history := map[uuid.UUID][]QuestDay{}
 	for _, d := range days {
-		history[d.QuestID] = append(history[d.QuestID], QuestDay{Date: dateOf(d.Day), Progress: d.Progress, Goal: d.Goal, EditedAt: stamp(d.EditedAt)})
+		history[d.QuestID] = append(history[d.QuestID], QuestDay{Date: dateOf(d.Day), Progress: d.Progress, Goal: d.Goal,
+			Parts: quest.CountsOf(d.Parts), EditedAt: stamp(d.EditedAt)})
 	}
 	var out []Quest
 	for _, r := range rows {
 		e := Quest{ID: r.ID, Title: r.Title, Detail: r.Detail, Area: r.Area, Kind: r.Kind, Days: quest.Weekdays(r.Days).List(),
-			Goal: r.Goal, Unit: r.Unit, Step: r.Step, Position: r.Position, StartsOn: dateOf(r.StartsOn),
+			Goal: r.Goal, Unit: r.Unit, Step: r.Step, Parts: quest.PartsOf(r.Parts), Position: r.Position, StartsOn: dateOf(r.StartsOn),
 			SettledThrough: dateOf(r.SettledThrough), ArchivedAt: stamp(r.ArchivedAt), History: history[r.ID],
 			CreatedAt: stamp(r.CreatedAt), UpdatedAt: stamp(r.UpdatedAt)}
+		if len(e.Parts) == 0 {
+			e.Parts = nil
+		}
 		if e.History == nil {
 			e.History = []QuestDay{}
 		}
@@ -94,7 +100,7 @@ func (in *importer) quests(ctx context.Context) error {
 			return fail("quest", e.ID, err.Error())
 		}
 		f, err := quest.Fields{Title: e.Title, Detail: e.Detail, Area: e.Area, Kind: e.Kind, Days: days,
-			Goal: e.Goal, Unit: e.Unit, Step: e.Step}.Normalize()
+			Goal: e.Goal, Unit: e.Unit, Step: e.Step, Parts: e.Parts}.Normalize()
 		if err != nil {
 			return fail("quest", e.ID, err.Error())
 		}
@@ -109,7 +115,7 @@ func (in *importer) quests(ctx context.Context) error {
 		n, err := in.q.PartImportQuest(ctx, dbgen.PartImportQuestParams{ID: e.ID, OwnerID: in.owner, Title: f.Title,
 			Detail: f.Detail, Area: f.Area, Kind: f.Kind, Days: int16(f.Days), Goal: f.Goal, Unit: f.Unit, Step: f.Step,
 			Position: e.Position, StartsOn: starts, SettledThrough: settled, ArchivedAt: ts(e.ArchivedAt),
-			CreatedAt: ts(e.CreatedAt), UpdatedAt: ts(e.UpdatedAt)})
+			CreatedAt: ts(e.CreatedAt), UpdatedAt: ts(e.UpdatedAt), Parts: quest.PartsJSON(f.Parts)})
 		if err != nil {
 			return rowFailure("quest", e.ID, err)
 		}
@@ -123,7 +129,7 @@ func (in *importer) quests(ctx context.Context) error {
 				return fail("quest", e.ID, "history: "+err.Error())
 			}
 			if _, err := in.q.PartImportQuestDay(ctx, dbgen.PartImportQuestDayParams{QuestID: e.ID, Day: day,
-				Progress: d.Progress, Goal: d.Goal, EditedAt: ts(d.EditedAt)}); err != nil {
+				Progress: d.Progress, Goal: d.Goal, EditedAt: ts(d.EditedAt), Parts: quest.CountsJSON(d.Parts)}); err != nil {
 				return rowFailure("quest", e.ID, err)
 			}
 		}

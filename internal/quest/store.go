@@ -22,7 +22,7 @@ type Store struct {
 }
 
 // Fields an edit applies by edit time (ADR-0007). The goal, its unit and its
-// step change together.
+// step change together, and with the parts (coregateway#223).
 const (
 	fieldTitle    = "title"
 	fieldDetail   = "detail"
@@ -81,6 +81,7 @@ func (s *Store) Create(ctx context.Context, owner uuid.UUID, n New) (created boo
 			ID: n.ID, OwnerID: owner, Title: n.Title, Detail: n.Detail, Area: n.Area, Kind: n.Kind,
 			Days: int16(n.Days), Goal: n.Goal, Unit: n.Unit, Step: n.Step, Position: position,
 			StartsOn: pgDate(n.Day), SettledThrough: pgDate(n.Day.AddDate(0, 0, -1)), FieldEditedAt: times.JSON(),
+			Parts: PartsJSON(n.Parts),
 		})
 		if err != nil {
 			return fmt.Errorf("insert quest: %w", err)
@@ -102,8 +103,10 @@ type Edit struct {
 	Kind, Unit          *string
 	Days                *Weekdays
 	Goal, Step          *int32
-	Position            *float64
-	Archived            *bool
+	// Parts, when set, replaces the parts; an empty list takes them away.
+	Parts    *[]Part
+	Position *float64
+	Archived *bool
 }
 
 // Edit applies e's fields that are newer than the last change to each. A
@@ -136,7 +139,10 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) error {
 		if e.Days != nil && times.Apply(fieldDays, e.At) {
 			next.Days = *e.Days
 		}
-		if (e.Goal != nil || e.Unit != nil || e.Step != nil) && times.Apply(fieldGoal, e.At) {
+		if (e.Goal != nil || e.Unit != nil || e.Step != nil || e.Parts != nil) && times.Apply(fieldGoal, e.At) {
+			if e.Parts != nil {
+				next.Parts = *e.Parts
+			}
 			if e.Goal != nil {
 				next.Goal = *e.Goal
 			}
@@ -161,7 +167,9 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) error {
 
 		settled := old.SettledThrough.Time
 		before := e.Day.AddDate(0, 0, -1)
-		changes := next.Days != Weekdays(old.Days) || next.Goal != old.Goal || archived.Valid != old.ArchivedAt.Valid
+		oldParts := PartsOf(old.Parts)
+		partsChanged := string(PartsJSON(next.Parts)) != string(PartsJSON(oldParts))
+		changes := next.Days != Weekdays(old.Days) || next.Goal != old.Goal || partsChanged || archived.Valid != old.ArchivedAt.Valid
 		if changes && before.After(settled) {
 			// While it was archived no day counted, so none is written.
 			if !old.ArchivedAt.Valid {
@@ -172,7 +180,11 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) error {
 			}
 			settled = before
 		}
-		if next.Goal != old.Goal {
+		if partsChanged {
+			if err := refitDay(ctx, q, id, pgDate(e.Day), oldParts, next); err != nil {
+				return err
+			}
+		} else if next.Goal != old.Goal {
 			if err := q.SetQuestDayGoal(ctx, dbgen.SetQuestDayGoalParams{QuestID: id, Day: pgDate(e.Day), Goal: next.Goal}); err != nil {
 				return err
 			}
@@ -181,13 +193,37 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) error {
 			ID: id, OwnerID: owner, Title: next.Title, Detail: next.Detail, Area: next.Area, Kind: next.Kind,
 			Days: int16(next.Days), Goal: next.Goal, Unit: next.Unit, Step: next.Step, Position: position,
 			SettledThrough: pgDate(settled), ArchivedAt: archived, FieldEditedAt: times.JSON(),
+			Parts: PartsJSON(next.Parts),
 		})
 	})
 }
 
+// refitDay carries the day's counts over to the quest's new parts, by
+// name, and works its progress out again. A quest that loses its parts
+// starts the day again at 0, since its counts meant something else.
+func refitDay(ctx context.Context, q *dbgen.Queries, id uuid.UUID, day pgtype.Date, from []Part, next Fields) error {
+	row, err := q.GetQuestDay(ctx, dbgen.GetQuestDayParams{QuestID: id, Day: day})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var counts []int32
+	var progress int32
+	switch {
+	case len(next.Parts) > 0:
+		counts, progress = Tally(next.Parts, Refit(from, CountsOf(row.Parts), next.Parts))
+	case len(from) == 0:
+		progress = min(row.Progress, next.Goal)
+	}
+	return q.RefitQuestDay(ctx, dbgen.RefitQuestDayParams{QuestID: id, Day: day, Goal: next.Goal,
+		Progress: progress, Parts: CountsJSON(counts)})
+}
+
 func fieldsOf(q dbgen.Quest) Fields {
 	return Fields{Title: q.Title, Detail: q.Detail, Area: q.Area, Kind: q.Kind, Days: Weekdays(q.Days),
-		Goal: q.Goal, Unit: q.Unit, Step: q.Step}
+		Goal: q.Goal, Unit: q.Unit, Step: q.Step, Parts: PartsOf(q.Parts)}
 }
 
 // Delete removes a quest and its history.
@@ -201,8 +237,9 @@ func (s *Store) Delete(ctx context.Context, owner, id uuid.UUID) error {
 
 // PutDay sets how far a quest got on day, as of at: the total, not what was
 // added, so a resend changes nothing. An older write than the day's last is
-// ignored.
-func (s *Store) PutDay(ctx context.Context, owner, id uuid.UUID, day time.Time, progress int32, at time.Time) error {
+// ignored. A quest with parts takes each part's count instead, and its
+// progress is how many reached their goal.
+func (s *Store) PutDay(ctx context.Context, owner, id uuid.UUID, day time.Time, progress int32, counts []int32, at time.Time) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		// Held, so an edit can't change the goal between these two.
@@ -213,8 +250,15 @@ func (s *Store) PutDay(ctx context.Context, owner, id uuid.UUID, day time.Time, 
 		if err != nil {
 			return err
 		}
+		var stored []int32
+		if parts := PartsOf(quest.Parts); len(parts) > 0 {
+			if counts == nil {
+				return errInvalid("this quest has parts: send each part's count")
+			}
+			stored, progress = Tally(parts, counts)
+		}
 		return q.PutQuestDay(ctx, dbgen.PutQuestDayParams{QuestID: id, Day: pgDate(day), Progress: progress,
-			Goal: quest.Goal, EditedAt: pgtype.Timestamptz{Time: at, Valid: true}})
+			Goal: quest.Goal, EditedAt: pgtype.Timestamptz{Time: at, Valid: true}, Parts: CountsJSON(stored)})
 	})
 }
 
@@ -294,14 +338,15 @@ func (s *Store) load(ctx context.Context, owner uuid.UUID, from time.Time) ([]db
 
 func show(r dbgen.Quest, days []dbgen.ListQuestDaysRow, loc *time.Location) Quest {
 	out := Quest{ID: r.ID, Title: r.Title, Detail: r.Detail, Area: r.Area, Kind: r.Kind, Days: Weekdays(r.Days).List(),
-		Goal: r.Goal, Unit: r.Unit, Step: r.Step, Position: r.Position, StartsOn: r.StartsOn.Time.Format(time.DateOnly),
+		Goal: r.Goal, Unit: r.Unit, Step: r.Step, Parts: PartsOf(r.Parts), Position: r.Position, StartsOn: r.StartsOn.Time.Format(time.DateOnly),
 		Recent: []Day{}, CreatedAt: r.CreatedAt.Time.In(loc), UpdatedAt: r.UpdatedAt.Time.In(loc)}
 	if r.ArchivedAt.Valid {
 		at := r.ArchivedAt.Time.In(loc)
 		out.ArchivedAt = &at
 	}
 	for _, d := range days {
-		out.Recent = append(out.Recent, Day{Date: d.Day.Time.Format(time.DateOnly), Progress: d.Progress, Goal: d.Goal})
+		out.Recent = append(out.Recent, Day{Date: d.Day.Time.Format(time.DateOnly), Progress: d.Progress, Goal: d.Goal,
+			Parts: CountsOf(d.Parts)})
 	}
 	return out
 }

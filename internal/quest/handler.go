@@ -163,6 +163,7 @@ type createRequest struct {
 	Goal     int32    `json:"goal"`
 	Unit     string   `json:"unit"`
 	Step     int32    `json:"step"`
+	Parts    []Part   `json:"parts"`
 	Position *float64 `json:"position"`
 }
 
@@ -202,7 +203,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		req.Step = 1
 	}
 	f, err := Fields{Title: req.Title, Detail: req.Detail, Area: req.Area, Kind: req.Kind, Days: days,
-		Goal: req.Goal, Unit: req.Unit, Step: req.Step}.Normalize()
+		Goal: req.Goal, Unit: req.Unit, Step: req.Step, Parts: req.Parts}.Normalize()
 	if failed(w, err, "") {
 		return
 	}
@@ -233,6 +234,7 @@ type editRequest struct {
 	Goal     *int32   `json:"goal"`
 	Unit     *string  `json:"unit"`
 	Step     *int32   `json:"step"`
+	Parts    *[]Part  `json:"parts"`
 	Position *float64 `json:"position"`
 	Archived *bool    `json:"archived"`
 }
@@ -259,7 +261,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e := Edit{At: at, Day: day, Title: req.Title, Detail: req.Detail, Area: req.Area, Kind: req.Kind,
-		Goal: req.Goal, Unit: req.Unit, Step: req.Step, Position: req.Position, Archived: req.Archived}
+		Goal: req.Goal, Unit: req.Unit, Step: req.Step, Parts: req.Parts, Position: req.Position, Archived: req.Archived}
 	if req.Days != nil {
 		days, err := WeekdaysOf(req.Days)
 		if failed(w, err, "") {
@@ -304,11 +306,20 @@ func (h *Handler) putDay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Progress *int32  `json:"progress"`
+		Progress *int32 `json:"progress"`
+		// Parts is each part's count, for a quest with parts.
+		Parts    []int32 `json:"parts"`
 		EditedAt *string `json:"edited_at"`
 	}
 	if !decode(w, r, &req) {
 		return
+	}
+	if req.Parts != nil && len(req.Parts) > MaxParts {
+		helper.RespondErrorJSON(w, http.StatusBadRequest, "a quest has at most "+strconv.Itoa(MaxParts)+" parts")
+		return
+	}
+	if req.Progress == nil && req.Parts != nil {
+		req.Progress = new(int32)
 	}
 	if req.Progress == nil || *req.Progress < 0 || *req.Progress > maxAmount {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "progress must be 0 to "+strconv.Itoa(maxAmount))
@@ -327,10 +338,10 @@ func (h *Handler) putDay(w http.ResponseWriter, r *http.Request) {
 	if failed(w, err, "") {
 		return
 	}
-	if failed(w, h.Store.PutDay(r.Context(), owner, id, day, *req.Progress, at), "failed to save the quest's day") {
+	if failed(w, h.Store.PutDay(r.Context(), owner, id, day, *req.Progress, req.Parts, at), "failed to save the quest's day") {
 		return
 	}
-	if today := Date(now, loc); day.Equal(today) && *req.Progress > 0 {
+	if today := Date(now, loc); day.Equal(today) && (*req.Progress > 0 || len(req.Parts) > 0) {
 		// The tick is saved; only its message would be missing.
 		if err := h.Store.cleared(r.Context(), owner, today, now); err != nil {
 			slog.WarnContext(r.Context(), "quests: can't keep the all cleared message", "owner", owner, "error", err)

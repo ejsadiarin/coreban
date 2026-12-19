@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -109,7 +110,7 @@ func TestAQuestIsDoneOrNotUnlessItHasAnAmount(t *testing.T) {
 	}
 	o.tick(learn, "2026-12-17", 10)
 	list := into[[]quest.Quest](t, o.do(http.MethodGet, "", nil), http.StatusOK)
-	if len(list) != 2 || len(list[1].Recent) != 1 || list[1].Recent[0] != (quest.Day{Date: "2026-12-17", Progress: 10, Goal: 20}) {
+	if len(list) != 2 || len(list[1].Recent) != 1 || !reflect.DeepEqual(list[1].Recent[0], quest.Day{Date: "2026-12-17", Progress: 10, Goal: 20}) {
 		t.Errorf("list = %+v", list)
 	}
 }
@@ -304,5 +305,108 @@ func TestQuestsAndTheirHistoryComeBackFromAnExport(t *testing.T) {
 	}
 	if got := counts(other.summary(1)); got != "1/1 " {
 		t.Errorf("imported day = %s", got)
+	}
+}
+
+// moveParts is the Move quest of coregateway#223: a tick and three counts.
+var moveParts = []m{
+	{"name": "Workout or 20-minute walk", "goal": 1, "step": 1},
+	{"name": "Push-ups", "goal": 100, "unit": "reps", "step": 10},
+	{"name": "V-crunches", "goal": 100, "unit": "reps", "step": 10},
+	{"name": "Squats", "goal": 100, "unit": "reps", "step": 10},
+}
+
+func (o owner) tickParts(q quest.Quest, date string, counts []int) quest.Quest {
+	o.t.Helper()
+	return into[quest.Quest](o.t, o.do(http.MethodPut, "/"+q.ID.String()+"/days/"+date, m{"parts": counts}), http.StatusOK)
+}
+
+func TestAQuestWithPartsClearsWhenEveryPartReachesItsGoal(t *testing.T) {
+	o := newOwner(t)
+	q := o.add("Move", m{"goal": 50, "unit": "min", "step": 5, "parts": moveParts})
+	if q.Goal != 4 || q.Unit != "" || q.Step != 1 || len(q.Parts) != 4 || q.Parts[1] != (quest.Part{Name: "Push-ups", Goal: 100, Unit: "reps", Step: 10}) {
+		t.Fatalf("quest = %+v", q)
+	}
+
+	// A count past a part's goal is kept (140 push-ups were done), one below
+	// 0 is 0, a missing one is 0 and an extra one is dropped.
+	q = o.tickParts(q, "2026-12-17", []int{1, 140, -5})
+	if d := q.Recent[0]; d.Progress != 2 || d.Goal != 4 || !reflect.DeepEqual(d.Parts, []int32{1, 140, 0, 0}) {
+		t.Errorf("day = %+v", d)
+	}
+	if got := counts(o.summary(1)); got != "0/1 " {
+		t.Errorf("summary = %q", got)
+	}
+	q = o.tickParts(q, "2026-12-17", []int{1, 100, 100, 100, 7})
+	if d := q.Recent[0]; d.Progress != 4 || !reflect.DeepEqual(d.Parts, []int32{1, 100, 100, 100}) {
+		t.Errorf("day = %+v", d)
+	}
+	if got := counts(o.summary(1)); got != "1/1 " {
+		t.Errorf("summary = %q", got)
+	}
+
+	// A plain total is refused: it can't say which part moved.
+	rec := o.do(http.MethodPut, "/"+q.ID.String()+"/days/2026-12-17", m{"progress": 4})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("progress only: status %d, %s", rec.Code, rec.Body)
+	}
+}
+
+func TestEditingPartsKeepsTodaysCountsByName(t *testing.T) {
+	o := newOwner(t)
+	q := o.add("Move", m{"parts": moveParts})
+	o.tickParts(q, "2026-12-17", []int{1, 60, 100, 30})
+
+	// Squats move first, V-crunches go, Plank comes: today's counts follow
+	// their names.
+	q = o.edit(q, m{"edited_at": thursday.Add(time.Hour).Format(time.RFC3339), "parts": []m{
+		{"name": "Squats", "goal": 100, "unit": "reps", "step": 10},
+		{"name": "Workout or 20-minute walk", "goal": 1, "step": 1},
+		{"name": "Push-ups", "goal": 50, "unit": "reps", "step": 10},
+		{"name": "Plank", "goal": 3, "unit": "min", "step": 1},
+	}})
+	if d := q.Recent[0]; d.Goal != 4 || d.Progress != 2 || !reflect.DeepEqual(d.Parts, []int32{30, 1, 60, 0}) {
+		t.Errorf("day after edit = %+v", d)
+	}
+
+	// Taking the parts away starts the day again as one counter.
+	q = o.edit(q, m{"edited_at": thursday.Add(2 * time.Hour).Format(time.RFC3339), "parts": []m{}, "goal": 1, "step": 1})
+	if len(q.Parts) != 0 || q.Goal != 1 || q.Recent[0].Progress != 0 || q.Recent[0].Parts != nil {
+		t.Errorf("quest after = %+v", q)
+	}
+}
+
+func TestPartsAreChecked(t *testing.T) {
+	o := newOwner(t)
+	for _, parts := range [][]m{
+		{{"name": " ", "goal": 1, "step": 1}},
+		{{"name": "Push-ups", "goal": 100, "step": 200}},
+		{{"name": "a", "goal": 1, "step": 1}, {"name": "b", "goal": 1, "step": 1}, {"name": "c", "goal": 1, "step": 1},
+			{"name": "d", "goal": 1, "step": 1}, {"name": "e", "goal": 1, "step": 1}, {"name": "f", "goal": 1, "step": 1},
+			{"name": "g", "goal": 1, "step": 1}},
+	} {
+		body := m{"title": "Move", "area": "body", "days": everyDay, "parts": parts}
+		if rec := o.do(http.MethodPost, "", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("parts %v: status %d, %s", parts, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestPartsAndTheirCountsComeBackFromAnExport(t *testing.T) {
+	o := newOwner(t)
+	q := o.add("Move", m{"parts": moveParts})
+	o.tickParts(q, "2026-12-17", []int{1, 100, 40, 100})
+	rec := httptest.NewRecorder()
+	o.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/coreban/export", nil))
+	other := newOwner(t)
+	in := httptest.NewRecorder()
+	other.h.ServeHTTP(in, httptest.NewRequest(http.MethodPost, "/api/coreban/import", bytes.NewReader(rec.Body.Bytes())))
+	if in.Code != http.StatusOK {
+		t.Fatalf("import: %d %s", in.Code, in.Body)
+	}
+	list := into[[]quest.Quest](t, other.do(http.MethodGet, "", nil), http.StatusOK)
+	if len(list) != 1 || len(list[0].Parts) != 4 || list[0].Parts[3].Name != "Squats" || len(list[0].Recent) != 1 ||
+		!reflect.DeepEqual(list[0].Recent[0].Parts, []int32{1, 100, 40, 100}) || list[0].Recent[0].Progress != 3 {
+		t.Errorf("imported = %+v", list)
 	}
 }

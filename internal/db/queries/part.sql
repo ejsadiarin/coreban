@@ -261,22 +261,22 @@ SELECT count(*) FROM calendar_feeds WHERE owner_id = $1;
 SELECT * FROM quests WHERE owner_id = $1 ORDER BY position, created_at, id;
 
 -- name: PartQuestDays :many
-SELECT d.quest_id, d.day, d.progress, d.goal, d.edited_at
+SELECT d.quest_id, d.day, d.progress, d.goal, d.edited_at, d.parts
 FROM quest_days d JOIN quests q ON q.id = d.quest_id
 WHERE q.owner_id = $1 ORDER BY d.quest_id, d.day;
 
 -- name: PartImportQuest :execrows
 INSERT INTO quests (id, owner_id, title, detail, area, kind, days, goal, unit, step, position,
-                    starts_on, settled_through, archived_at, created_at, updated_at)
+                    starts_on, settled_through, archived_at, created_at, updated_at, parts)
 VALUES (sqlc.arg(id), sqlc.arg(owner_id), sqlc.arg(title), sqlc.arg(detail), sqlc.arg(area), sqlc.arg(kind),
         sqlc.arg(days), sqlc.arg(goal), sqlc.arg(unit), sqlc.arg(step), sqlc.arg(position), sqlc.arg(starts_on),
         sqlc.arg(settled_through), sqlc.narg(archived_at), COALESCE(sqlc.narg(created_at)::timestamptz, now()),
-        COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
+        COALESCE(sqlc.narg(updated_at)::timestamptz, now()), sqlc.arg(parts))
 ON CONFLICT DO NOTHING;
 
 -- name: PartImportQuestDay :execrows
-INSERT INTO quest_days (quest_id, day, progress, goal, edited_at)
-VALUES ($1, $2, $3, $4, COALESCE(sqlc.narg(edited_at)::timestamptz, 'epoch'))
+INSERT INTO quest_days (quest_id, day, progress, goal, edited_at, parts)
+VALUES ($1, $2, $3, $4, COALESCE(sqlc.narg(edited_at)::timestamptz, 'epoch'), sqlc.arg(parts))
 ON CONFLICT DO NOTHING;
 
 -- name: PartCountQuests :one

@@ -272,6 +272,7 @@ type Quest struct {
 	FieldEditedAt  []byte             `json:"field_edited_at"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Parts          []byte             `json:"parts"`
 }
 
 type QuestAlert struct {
@@ -290,6 +291,7 @@ type QuestDay struct {
 	Progress int32              `json:"progress"`
 	Goal     int32              `json:"goal"`
 	EditedAt pgtype.Timestamptz `json:"edited_at"`
+	Parts    []byte             `json:"parts"`
 }
 
 type Reminder struct {

@@ -25,8 +25,8 @@ func (q *Queries) CountOwnerQuests(ctx context.Context, ownerID uuid.UUID) (int6
 
 const createQuest = `-- name: CreateQuest :execrows
 INSERT INTO quests (id, owner_id, title, detail, area, kind, days, goal, unit, step, position,
-                    starts_on, settled_through, field_edited_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                    starts_on, settled_through, field_edited_at, parts)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (id) DO NOTHING
 `
 
@@ -45,6 +45,7 @@ type CreateQuestParams struct {
 	StartsOn       pgtype.Date `json:"starts_on"`
 	SettledThrough pgtype.Date `json:"settled_through"`
 	FieldEditedAt  []byte      `json:"field_edited_at"`
+	Parts          []byte      `json:"parts"`
 }
 
 // An id already taken inserts nothing (0 rows).
@@ -64,6 +65,7 @@ func (q *Queries) CreateQuest(ctx context.Context, arg CreateQuestParams) (int64
 		arg.StartsOn,
 		arg.SettledThrough,
 		arg.FieldEditedAt,
+		arg.Parts,
 	)
 	if err != nil {
 		return 0, err
@@ -89,7 +91,7 @@ func (q *Queries) DeleteQuest(ctx context.Context, arg DeleteQuestParams) (int64
 }
 
 const getQuest = `-- name: GetQuest :one
-SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at FROM quests WHERE id = $1 AND owner_id = $2
+SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at, parts FROM quests WHERE id = $1 AND owner_id = $2
 `
 
 type GetQuestParams struct {
@@ -118,6 +120,30 @@ func (q *Queries) GetQuest(ctx context.Context, arg GetQuestParams) (Quest, erro
 		&i.FieldEditedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Parts,
+	)
+	return i, err
+}
+
+const getQuestDay = `-- name: GetQuestDay :one
+SELECT quest_id, day, progress, goal, edited_at, parts FROM quest_days WHERE quest_id = $1 AND day = $2
+`
+
+type GetQuestDayParams struct {
+	QuestID uuid.UUID   `json:"quest_id"`
+	Day     pgtype.Date `json:"day"`
+}
+
+func (q *Queries) GetQuestDay(ctx context.Context, arg GetQuestDayParams) (QuestDay, error) {
+	row := q.db.QueryRow(ctx, getQuestDay, arg.QuestID, arg.Day)
+	var i QuestDay
+	err := row.Scan(
+		&i.QuestID,
+		&i.Day,
+		&i.Progress,
+		&i.Goal,
+		&i.EditedAt,
+		&i.Parts,
 	)
 	return i, err
 }
@@ -134,7 +160,7 @@ func (q *Queries) LastQuestPosition(ctx context.Context, ownerID uuid.UUID) (flo
 }
 
 const listQuestDays = `-- name: ListQuestDays :many
-SELECT d.quest_id, d.day, d.progress, d.goal
+SELECT d.quest_id, d.day, d.progress, d.goal, d.parts
 FROM quest_days d
 JOIN quests q ON q.id = d.quest_id
 WHERE q.owner_id = $1 AND d.day >= $2::date
@@ -151,6 +177,7 @@ type ListQuestDaysRow struct {
 	Day      pgtype.Date `json:"day"`
 	Progress int32       `json:"progress"`
 	Goal     int32       `json:"goal"`
+	Parts    []byte      `json:"parts"`
 }
 
 func (q *Queries) ListQuestDays(ctx context.Context, arg ListQuestDaysParams) ([]ListQuestDaysRow, error) {
@@ -167,6 +194,7 @@ func (q *Queries) ListQuestDays(ctx context.Context, arg ListQuestDaysParams) ([
 			&i.Day,
 			&i.Progress,
 			&i.Goal,
+			&i.Parts,
 		); err != nil {
 			return nil, err
 		}
@@ -179,7 +207,7 @@ func (q *Queries) ListQuestDays(ctx context.Context, arg ListQuestDaysParams) ([
 }
 
 const listQuests = `-- name: ListQuests :many
-SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at FROM quests WHERE owner_id = $1 ORDER BY position, created_at, id
+SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at, parts FROM quests WHERE owner_id = $1 ORDER BY position, created_at, id
 `
 
 func (q *Queries) ListQuests(ctx context.Context, ownerID uuid.UUID) ([]Quest, error) {
@@ -209,6 +237,7 @@ func (q *Queries) ListQuests(ctx context.Context, ownerID uuid.UUID) ([]Quest, e
 			&i.FieldEditedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Parts,
 		); err != nil {
 			return nil, err
 		}
@@ -234,7 +263,7 @@ func (q *Queries) LockOwnerQuests(ctx context.Context, ownerID uuid.UUID) error 
 }
 
 const lockQuest = `-- name: LockQuest :one
-SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at FROM quests WHERE id = $1 AND owner_id = $2 FOR UPDATE
+SELECT id, owner_id, title, detail, area, kind, days, goal, unit, step, position, starts_on, settled_through, archived_at, field_edited_at, created_at, updated_at, parts FROM quests WHERE id = $1 AND owner_id = $2 FOR UPDATE
 `
 
 type LockQuestParams struct {
@@ -263,15 +292,16 @@ func (q *Queries) LockQuest(ctx context.Context, arg LockQuestParams) (Quest, er
 		&i.FieldEditedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Parts,
 	)
 	return i, err
 }
 
 const putQuestDay = `-- name: PutQuestDay :exec
-INSERT INTO quest_days (quest_id, day, progress, goal, edited_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO quest_days (quest_id, day, progress, goal, edited_at, parts)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (quest_id, day) DO UPDATE
-SET progress = EXCLUDED.progress, edited_at = EXCLUDED.edited_at
+SET progress = EXCLUDED.progress, edited_at = EXCLUDED.edited_at, parts = EXCLUDED.parts
 WHERE quest_days.edited_at <= EXCLUDED.edited_at
 `
 
@@ -281,6 +311,7 @@ type PutQuestDayParams struct {
 	Progress int32              `json:"progress"`
 	Goal     int32              `json:"goal"`
 	EditedAt pgtype.Timestamptz `json:"edited_at"`
+	Parts    []byte             `json:"parts"`
 }
 
 // The latest edit of a day wins. A day keeps the goal it already has.
@@ -291,6 +322,32 @@ func (q *Queries) PutQuestDay(ctx context.Context, arg PutQuestDayParams) error 
 		arg.Progress,
 		arg.Goal,
 		arg.EditedAt,
+		arg.Parts,
+	)
+	return err
+}
+
+const refitQuestDay = `-- name: RefitQuestDay :exec
+UPDATE quest_days SET goal = $3, progress = $4, parts = $5 WHERE quest_id = $1 AND day = $2
+`
+
+type RefitQuestDayParams struct {
+	QuestID  uuid.UUID   `json:"quest_id"`
+	Day      pgtype.Date `json:"day"`
+	Goal     int32       `json:"goal"`
+	Progress int32       `json:"progress"`
+	Parts    []byte      `json:"parts"`
+}
+
+// A day whose quest's parts changed: its goal, progress and counts as the
+// new parts read them.
+func (q *Queries) RefitQuestDay(ctx context.Context, arg RefitQuestDayParams) error {
+	_, err := q.db.Exec(ctx, refitQuestDay,
+		arg.QuestID,
+		arg.Day,
+		arg.Goal,
+		arg.Progress,
+		arg.Parts,
 	)
 	return err
 }
@@ -343,7 +400,7 @@ func (q *Queries) SettleQuestDays(ctx context.Context, arg SettleQuestDaysParams
 const updateQuest = `-- name: UpdateQuest :exec
 UPDATE quests
 SET title = $3, detail = $4, area = $5, kind = $6, days = $7, goal = $8, unit = $9, step = $10, position = $11,
-    settled_through = $12, archived_at = $13, field_edited_at = $14, updated_at = now()
+    settled_through = $12, archived_at = $13, field_edited_at = $14, parts = $15, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 `
 
@@ -362,6 +419,7 @@ type UpdateQuestParams struct {
 	SettledThrough pgtype.Date        `json:"settled_through"`
 	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
 	FieldEditedAt  []byte             `json:"field_edited_at"`
+	Parts          []byte             `json:"parts"`
 }
 
 func (q *Queries) UpdateQuest(ctx context.Context, arg UpdateQuestParams) error {
@@ -380,6 +438,7 @@ func (q *Queries) UpdateQuest(ctx context.Context, arg UpdateQuestParams) error 
 		arg.SettledThrough,
 		arg.ArchivedAt,
 		arg.FieldEditedAt,
+		arg.Parts,
 	)
 	return err
 }
