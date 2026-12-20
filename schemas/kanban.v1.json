@@ -80,7 +80,7 @@
       }
     },
     "template": {
-      "description": "A named starting point for the board's new cards: a title and description to prefill and the board's labels to apply.",
+      "description": "A named starting point for the board's new cards: a title and description to prefill, the board's labels to apply, and the board's column a card starts in and its reminders before its date (coregateway#230).",
       "type": "object",
       "required": ["id", "name", "title", "description", "labels"],
       "additionalProperties": false,
@@ -90,9 +90,42 @@
         "title": { "type": "string" },
         "description": { "type": "string" },
         "labels": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "column_id": { "description": "One of the board's columns; absent leaves the composer's choice.", "$ref": "#/$defs/id" },
+        "reminders": {
+          "description": "Up to five offsets from the date a card is given.",
+          "type": "array",
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/templateReminder" }
+        },
         "created_at": { "$ref": "#/$defs/optionalTime" },
         "updated_at": { "$ref": "#/$defs/optionalTime" }
       }
+    },
+    "templateReminder": {
+      "description": "Minutes before a timed due; days before a day's due at a time; or a time on a range's first day.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["minutes"],
+          "additionalProperties": false,
+          "properties": { "minutes": { "type": "integer", "minimum": 0, "maximum": 525600 } }
+        },
+        {
+          "type": "object",
+          "required": ["days", "time"],
+          "additionalProperties": false,
+          "properties": {
+            "days": { "type": "integer", "minimum": 0, "maximum": 365 },
+            "time": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["start"],
+          "additionalProperties": false,
+          "properties": { "start": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" } }
+        }
+      ]
     },
     "monday": { "description": "A week, by the date of its Monday.", "type": "string", "format": "date" },
     "week": {

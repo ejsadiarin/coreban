@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ejsadiarin/coreban/internal/board"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 )
 
@@ -95,15 +96,19 @@ type Label struct {
 }
 
 // Template is a named starting point for a board's new cards: a title and
-// description to prefill, and the board's labels to apply (coreban#58).
+// description to prefill, and the board's labels to apply (coreban#58); the
+// board's column a card starts in, and its reminders before its date
+// (coregateway#230).
 type Template struct {
-	ID          uuid.UUID   `json:"id"`
-	Name        string      `json:"name"`
-	Title       string      `json:"title"`
-	Description string      `json:"description"`
-	Labels      []uuid.UUID `json:"labels"`
-	CreatedAt   *time.Time  `json:"created_at,omitempty"`
-	UpdatedAt   *time.Time  `json:"updated_at,omitempty"`
+	ID          uuid.UUID                `json:"id"`
+	Name        string                   `json:"name"`
+	Title       string                   `json:"title"`
+	Description string                   `json:"description"`
+	Labels      []uuid.UUID              `json:"labels"`
+	ColumnID    *uuid.UUID               `json:"column_id,omitempty"`
+	Reminders   []board.TemplateReminder `json:"reminders,omitempty"`
+	CreatedAt   *time.Time               `json:"created_at,omitempty"`
+	UpdatedAt   *time.Time               `json:"updated_at,omitempty"`
 }
 
 // Week is one week of a board, by its Monday, with its goal and retro note.

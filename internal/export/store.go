@@ -186,8 +186,12 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID, secrets bool) (*Par
 	}
 	for _, t := range templates {
 		b := byBoard[t.BoardID]
-		b.Templates = append(b.Templates, Template{ID: t.ID, Name: t.Name, Title: t.Title, Description: t.Description,
-			Labels: nonNil(labelsOf[t.ID]), CreatedAt: stamp(t.CreatedAt), UpdatedAt: stamp(t.UpdatedAt)})
+		tp := Template{ID: t.ID, Name: t.Name, Title: t.Title, Description: t.Description,
+			Labels: nonNil(labelsOf[t.ID]), ColumnID: optUUID(t.ColumnID), CreatedAt: stamp(t.CreatedAt), UpdatedAt: stamp(t.UpdatedAt)}
+		if err := json.Unmarshal(t.Reminders, &tp.Reminders); err != nil {
+			return nil, err
+		}
+		b.Templates = append(b.Templates, tp)
 	}
 	for _, k := range cards {
 		b := byBoard[k.BoardID]
@@ -597,7 +601,7 @@ func (in *importer) adopt(ctx context.Context) error {
 		}
 		for j := range b.Templates {
 			t := &b.Templates[j]
-			t.ID = to(t.ID)
+			t.ID, t.ColumnID = to(t.ID), toOpt(t.ColumnID)
 			for l := range t.Labels {
 				t.Labels[l] = to(t.Labels[l])
 			}
@@ -831,8 +835,34 @@ func (in *importer) boards(ctx context.Context) error {
 			if strings.TrimSpace(t.Name) == "" {
 				return fail("template", t.ID, "name is blank")
 			}
+			// Its column must be one the file lists on this board.
+			var column *uuid.UUID
+			for _, c := range b.Columns {
+				if t.ColumnID != nil && c.ID == *t.ColumnID {
+					column = t.ColumnID
+				}
+			}
+			if t.ColumnID != nil && column == nil {
+				return fail("template", t.ID, "column_id is not a column of its board")
+			}
+			if len(t.Reminders) > board.MaxTemplateReminders {
+				return fail("template", t.ID, "reminders holds too many")
+			}
+			for _, r := range t.Reminders {
+				if msg := board.CheckTemplateReminder(r); msg != "" {
+					return fail("template", t.ID, "a reminder "+msg)
+				}
+			}
+			if t.Reminders == nil {
+				t.Reminders = []board.TemplateReminder{}
+			}
+			reminders, err := json.Marshal(t.Reminders)
+			if err != nil {
+				return err
+			}
 			n, err := in.q.PartImportTemplate(ctx, dbgen.PartImportTemplateParams{ID: t.ID, BoardID: b.ID,
 				Name: strings.TrimSpace(t.Name), Title: t.Title, Description: t.Description,
+				ColumnID: pgUUID(column), Reminders: reminders,
 				CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)})
 			if err != nil {
 				return rowFailure("template", t.ID, err)

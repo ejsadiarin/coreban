@@ -127,6 +127,8 @@ type CardTemplate struct {
 	FieldEditedAt []byte             `json:"field_edited_at"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	ColumnID      pgtype.UUID        `json:"column_id"`
+	Reminders     []byte             `json:"reminders"`
 }
 
 type CardTemplateLabel struct {

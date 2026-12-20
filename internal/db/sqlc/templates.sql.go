@@ -58,18 +58,20 @@ func (q *Queries) CountBoardLabels(ctx context.Context, arg CountBoardLabelsPara
 }
 
 const createTemplate = `-- name: CreateTemplate :execrows
-INSERT INTO card_templates (id, board_id, name, title, description, field_edited_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO card_templates (id, board_id, name, title, description, column_id, reminders, field_edited_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (id) DO NOTHING
 `
 
 type CreateTemplateParams struct {
-	ID            uuid.UUID `json:"id"`
-	BoardID       uuid.UUID `json:"board_id"`
-	Name          string    `json:"name"`
-	Title         string    `json:"title"`
-	Description   string    `json:"description"`
-	FieldEditedAt []byte    `json:"field_edited_at"`
+	ID            uuid.UUID   `json:"id"`
+	BoardID       uuid.UUID   `json:"board_id"`
+	Name          string      `json:"name"`
+	Title         string      `json:"title"`
+	Description   string      `json:"description"`
+	ColumnID      pgtype.UUID `json:"column_id"`
+	Reminders     []byte      `json:"reminders"`
+	FieldEditedAt []byte      `json:"field_edited_at"`
 }
 
 // An id already taken inserts nothing (0 rows).
@@ -80,6 +82,8 @@ func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) 
 		arg.Name,
 		arg.Title,
 		arg.Description,
+		arg.ColumnID,
+		arg.Reminders,
 		arg.FieldEditedAt,
 	)
 	if err != nil {
@@ -131,7 +135,7 @@ func (q *Queries) GetOwnedTemplate(ctx context.Context, arg GetOwnedTemplatePara
 }
 
 const getTemplate = `-- name: GetTemplate :one
-SELECT id, name, title, description FROM card_templates WHERE id = $1 AND board_id = $2
+SELECT id, name, title, description, column_id, reminders FROM card_templates WHERE id = $1 AND board_id = $2
 `
 
 type GetTemplateParams struct {
@@ -140,10 +144,12 @@ type GetTemplateParams struct {
 }
 
 type GetTemplateRow struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
+	ID          uuid.UUID   `json:"id"`
+	Name        string      `json:"name"`
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
+	ColumnID    pgtype.UUID `json:"column_id"`
+	Reminders   []byte      `json:"reminders"`
 }
 
 func (q *Queries) GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTemplateRow, error) {
@@ -154,6 +160,8 @@ func (q *Queries) GetTemplate(ctx context.Context, arg GetTemplateParams) (GetTe
 		&i.Name,
 		&i.Title,
 		&i.Description,
+		&i.ColumnID,
+		&i.Reminders,
 	)
 	return i, err
 }
@@ -201,15 +209,17 @@ func (q *Queries) ListBoardTemplateLabels(ctx context.Context, boardID uuid.UUID
 
 const listTemplates = `-- name: ListTemplates :many
 
-SELECT id, name, title, description FROM card_templates
+SELECT id, name, title, description, column_id, reminders FROM card_templates
 WHERE board_id = $1 ORDER BY lower(name), created_at, id
 `
 
 type ListTemplatesRow struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
+	ID          uuid.UUID   `json:"id"`
+	Name        string      `json:"name"`
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
+	ColumnID    pgtype.UUID `json:"column_id"`
+	Reminders   []byte      `json:"reminders"`
 }
 
 // Template statements take a board_id the caller has already resolved
@@ -228,6 +238,8 @@ func (q *Queries) ListTemplates(ctx context.Context, boardID uuid.UUID) ([]ListT
 			&i.Name,
 			&i.Title,
 			&i.Description,
+			&i.ColumnID,
+			&i.Reminders,
 		); err != nil {
 			return nil, err
 		}
@@ -240,7 +252,7 @@ func (q *Queries) ListTemplates(ctx context.Context, boardID uuid.UUID) ([]ListT
 }
 
 const lockTemplate = `-- name: LockTemplate :one
-SELECT name, title, description, field_edited_at FROM card_templates
+SELECT name, title, description, column_id, reminders, field_edited_at FROM card_templates
 WHERE id = $1 AND board_id = $2 FOR UPDATE
 `
 
@@ -250,10 +262,12 @@ type LockTemplateParams struct {
 }
 
 type LockTemplateRow struct {
-	Name          string `json:"name"`
-	Title         string `json:"title"`
-	Description   string `json:"description"`
-	FieldEditedAt []byte `json:"field_edited_at"`
+	Name          string      `json:"name"`
+	Title         string      `json:"title"`
+	Description   string      `json:"description"`
+	ColumnID      pgtype.UUID `json:"column_id"`
+	Reminders     []byte      `json:"reminders"`
+	FieldEditedAt []byte      `json:"field_edited_at"`
 }
 
 // The template as an edit merges into it, held for the transaction.
@@ -264,6 +278,8 @@ func (q *Queries) LockTemplate(ctx context.Context, arg LockTemplateParams) (Loc
 		&i.Name,
 		&i.Title,
 		&i.Description,
+		&i.ColumnID,
+		&i.Reminders,
 		&i.FieldEditedAt,
 	)
 	return i, err
@@ -304,17 +320,20 @@ func (q *Queries) TemplateLabels(ctx context.Context, templateID uuid.UUID) ([]T
 }
 
 const updateTemplate = `-- name: UpdateTemplate :exec
-UPDATE card_templates SET name = $3, title = $4, description = $5, field_edited_at = $6, updated_at = now()
+UPDATE card_templates SET name = $3, title = $4, description = $5, column_id = $6, reminders = $7,
+    field_edited_at = $8, updated_at = now()
 WHERE id = $1 AND board_id = $2
 `
 
 type UpdateTemplateParams struct {
-	ID            uuid.UUID `json:"id"`
-	BoardID       uuid.UUID `json:"board_id"`
-	Name          string    `json:"name"`
-	Title         string    `json:"title"`
-	Description   string    `json:"description"`
-	FieldEditedAt []byte    `json:"field_edited_at"`
+	ID            uuid.UUID   `json:"id"`
+	BoardID       uuid.UUID   `json:"board_id"`
+	Name          string      `json:"name"`
+	Title         string      `json:"title"`
+	Description   string      `json:"description"`
+	ColumnID      pgtype.UUID `json:"column_id"`
+	Reminders     []byte      `json:"reminders"`
+	FieldEditedAt []byte      `json:"field_edited_at"`
 }
 
 // The caller has merged the edit by field_edited_at under LockTemplate.
@@ -325,6 +344,8 @@ func (q *Queries) UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) 
 		arg.Name,
 		arg.Title,
 		arg.Description,
+		arg.ColumnID,
+		arg.Reminders,
 		arg.FieldEditedAt,
 	)
 	return err

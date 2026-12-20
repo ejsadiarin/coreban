@@ -1,8 +1,11 @@
 package board
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -117,18 +120,57 @@ const (
 )
 
 // templateRequest is a template create or edit: {"name", "title",
-// "description", "label_ids"}, each optional on an edit.
+// "description", "label_ids", "column_id", "reminders"}, each optional on
+// an edit; column_id null clears it.
 type templateRequest struct {
 	offlineWrite
-	Name        *string   `json:"name"`
-	Title       *string   `json:"title"`
-	Description *string   `json:"description"`
-	LabelIDs    *[]string `json:"label_ids"`
+	Name        *string             `json:"name"`
+	Title       *string             `json:"title"`
+	Description *string             `json:"description"`
+	LabelIDs    *[]string           `json:"label_ids"`
+	ColumnID    json.RawMessage     `json:"column_id"`
+	Reminders   *[]TemplateReminder `json:"reminders"`
 	labelIDs    *[]uuid.UUID
+	columnID    *uuid.UUID
 }
 
 func (t templateRequest) edit() TemplateEdit {
-	return TemplateEdit{Name: t.Name, Title: t.Title, Description: t.Description, LabelIDs: t.labelIDs}
+	return TemplateEdit{Name: t.Name, Title: t.Title, Description: t.Description, LabelIDs: t.labelIDs,
+		SetColumn: len(t.ColumnID) > 0, ColumnID: t.columnID, Reminders: t.Reminders}
+}
+
+// Limits on a template reminder: a year before, at most.
+const (
+	maxReminderMinutes = 365 * 1440
+	maxReminderDays    = 365
+)
+
+var clockTime = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+
+// CheckTemplateReminder says what is wrong with a template reminder, if anything:
+// it must be one kind, in range, with a time of day as HH:MM.
+func CheckTemplateReminder(r TemplateReminder) string {
+	kinds := 0
+	for _, set := range []bool{r.Minutes != nil, r.Days != nil, r.Start != ""} {
+		if set {
+			kinds++
+		}
+	}
+	switch {
+	case kinds != 1:
+		return "must have one of minutes, days (with a time) or start"
+	case r.Minutes != nil && r.Time != "":
+		return "minutes takes no time"
+	case r.Minutes != nil && (*r.Minutes < 0 || *r.Minutes > maxReminderMinutes):
+		return fmt.Sprintf("minutes must be from 0 to %d", maxReminderMinutes)
+	case r.Days != nil && (*r.Days < 0 || *r.Days > maxReminderDays):
+		return fmt.Sprintf("days must be from 0 to %d", maxReminderDays)
+	case r.Days != nil && !clockTime.MatchString(r.Time):
+		return "days needs a time such as 09:00"
+	case r.Start != "" && (r.Time != "" || !clockTime.MatchString(r.Start)):
+		return "start must be a time such as 08:00"
+	}
+	return ""
 }
 
 // decodeTemplate reads a templateRequest, writing 400 for an invalid one.
@@ -167,6 +209,40 @@ func decodeTemplate(w http.ResponseWriter, r *http.Request) (templateRequest, bo
 		}
 		req.labelIDs = &ids
 	}
+	if len(req.ColumnID) > 0 && string(req.ColumnID) != "null" {
+		var s string
+		if json.Unmarshal(req.ColumnID, &s) != nil {
+			return bad("column_id must be a column's id or null")
+		}
+		id, err := uuid.Parse(s)
+		if err != nil {
+			return bad("column_id must be a column's id or null")
+		}
+		req.columnID = &id
+	}
+	if req.Reminders != nil {
+		rs := *req.Reminders
+		if rs == nil {
+			rs = []TemplateReminder{}
+		}
+		if len(rs) > MaxTemplateReminders {
+			return bad(fmt.Sprintf("reminders holds over %d", MaxTemplateReminders))
+		}
+		seen := map[string]bool{}
+		out := []TemplateReminder{}
+		for i, r := range rs {
+			if msg := CheckTemplateReminder(r); msg != "" {
+				return bad(fmt.Sprintf("reminders[%d] %s", i, msg))
+			}
+			// The same reminder twice is one.
+			key, _ := json.Marshal(r)
+			if !seen[string(key)] {
+				seen[string(key)] = true
+				out = append(out, r)
+			}
+		}
+		req.Reminders = &out
+	}
 	return req, true
 }
 
@@ -176,7 +252,7 @@ func respondTemplateError(w http.ResponseWriter, err error, msg string) bool {
 	switch {
 	case errors.Is(err, ErrTemplateNotFound):
 		helper.RespondErrorJSON(w, http.StatusNotFound, "template not found")
-	case errors.Is(err, ErrTemplateLabel):
+	case errors.Is(err, ErrTemplateLabel), errors.Is(err, ErrTemplateColumn):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 	default:
 		return respondStoreError(w, err, msg)

@@ -151,8 +151,9 @@ VALUES (sqlc.arg(board_id), sqlc.arg(week), sqlc.narg(goal), sqlc.narg(retro))
 ON CONFLICT DO NOTHING;
 
 -- name: PartImportTemplate :execrows
-INSERT INTO card_templates (id, board_id, name, title, description, created_at, updated_at)
+INSERT INTO card_templates (id, board_id, name, title, description, column_id, reminders, created_at, updated_at)
 VALUES (sqlc.arg(id), sqlc.arg(board_id), sqlc.arg(name), sqlc.arg(title), sqlc.arg(description),
+        sqlc.narg(column_id), sqlc.arg(reminders),
         COALESCE(sqlc.narg(created_at)::timestamptz, now()), COALESCE(sqlc.narg(updated_at)::timestamptz, now()))
 ON CONFLICT DO NOTHING;
 

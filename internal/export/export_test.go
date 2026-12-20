@@ -53,10 +53,12 @@ func seed(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID) seeded {
 		VALUES ($1, $2, 'Move', 'body', 'plain', 127, 2, '', 1, 2, '2026-12-01', '2026-12-02',
 		'[{"name":"Walk","goal":1,"unit":"","step":1},{"name":"Push-ups","goal":100,"unit":"reps","step":10}]')`, move, owner)
 	exec(t, pool, `INSERT INTO quest_days (quest_id, day, progress, goal, edited_at, parts) VALUES ($1, '2026-12-01', 1, 2, now(), '[1, 60]')`, move)
-	// A card template with the label (coreban#58).
+	// A card template with the label (coreban#58), a column and reminders
+	// (coregateway#230).
 	template := uuid.New()
-	exec(t, pool, `INSERT INTO card_templates (id, board_id, name, title, description) VALUES ($1, $2, 'NAS chore', '[NAS] ', '- [ ] check disks')`,
-		template, s.board)
+	exec(t, pool, `INSERT INTO card_templates (id, board_id, name, title, description, column_id, reminders)
+		VALUES ($1, $2, 'NAS chore', '[NAS] ', '- [ ] check disks', $3, '[{"minutes":60},{"days":1,"time":"09:00"}]')`,
+		template, s.board, s.todo)
 	exec(t, pool, `INSERT INTO card_template_labels (template_id, label_id) VALUES ($1, $2)`, template, s.label)
 	exec(t, pool, `INSERT INTO reminders (id, owner_id, message, starts_at, next_fire_at, card_id) VALUES ($1, $2, 'check the NAS', $3, $3, $4)`,
 		s.once, owner, future, s.card)
@@ -237,6 +239,15 @@ func TestKanbanImportIntoAnEmptyOwner(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT b.owner_id, cl.label_id FROM cards k JOIN boards b ON b.id = k.board_id
 		JOIN card_labels cl ON cl.card_id = k.id WHERE k.id = $1`, s.card).Scan(&owner, &label); err != nil {
 		t.Fatalf("card: %v", err)
+	}
+	var tplColumn uuid.UUID
+	var tplReminders string
+	if err := pool.QueryRow(ctx, `SELECT column_id, reminders::text FROM card_templates t JOIN boards b ON b.id = t.board_id
+		WHERE b.owner_id = $1`, target).Scan(&tplColumn, &tplReminders); err != nil {
+		t.Fatalf("template: %v", err)
+	}
+	if tplColumn != s.todo || tplReminders != `[{"minutes": 60}, {"days": 1, "time": "09:00"}]` {
+		t.Errorf("template column %s reminders %s", tplColumn, tplReminders)
 	}
 	if owner != target || label != s.label {
 		t.Errorf("card owner %s label %s", owner, label)

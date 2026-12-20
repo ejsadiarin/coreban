@@ -2,11 +2,13 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
 	"github.com/ejsadiarin/coreban/internal/offline"
@@ -19,30 +21,60 @@ var ErrTemplateNotFound = errors.New("template not found")
 // not on its board.
 var ErrTemplateLabel = errors.New("label_ids holds a label that is not on this board")
 
+// ErrTemplateColumn is returned when a template's column is not on its
+// board.
+var ErrTemplateColumn = errors.New("column_id is not a column on this board")
+
 // Template is a named starting point for new cards on one board
-// (coreban#58): the title and description a new card starts with, and the
-// labels it starts with. It is never a card, and the web fills its New card
-// composer from it; a card keeps no link to its template.
+// (coreban#58): the title and description a new card starts with, the
+// labels it starts with, and (coregateway#230) the column it starts in and
+// its reminders before its date. It is never a card, and the web fills its
+// New card composer from it; a card keeps no link to its template.
 type Template struct {
 	ID          uuid.UUID `json:"id"`
 	Name        string    `json:"name"`
 	Title       string    `json:"title"`
 	Description string    `json:"description"`
 	Labels      []Label   `json:"labels"`
+	// ColumnID is the column a card made from it starts in, or nil to
+	// leave the composer's as it is. Deleting the column clears it.
+	ColumnID  *uuid.UUID         `json:"column_id"`
+	Reminders []TemplateReminder `json:"reminders"`
 }
 
+// TemplateReminder is one reminder a template gives a card, as an offset
+// from the date the card is given (the web's DueOffset): Minutes before a
+// timed due; Days before a day's due at Time; or at Start on the first day
+// of a range. A template holds no dates of its own, so a picked date and
+// time is not one.
+type TemplateReminder struct {
+	Minutes *int   `json:"minutes,omitempty"`
+	Days    *int   `json:"days,omitempty"`
+	Time    string `json:"time,omitempty"`
+	Start   string `json:"start,omitempty"`
+}
+
+// MaxTemplateReminders is as many as a new card takes.
+const MaxTemplateReminders = 5
+
 // TemplateEdit is a template create or partial edit: a nil field stays as
-// it is (or starts empty on create); LabelIDs replaces the labels when set.
+// it is (or starts empty on create); LabelIDs replaces the labels when set,
+// and Reminders the reminders. SetColumn sets ColumnID, nil clearing it.
 type TemplateEdit struct {
 	Name        *string
 	Title       *string
 	Description *string
 	LabelIDs    *[]uuid.UUID
+	SetColumn   bool
+	ColumnID    *uuid.UUID
+	Reminders   *[]TemplateReminder
 }
 
 const (
-	fieldTemplateTitle  = "title"
-	fieldTemplateLabels = "labels"
+	fieldTemplateTitle     = "title"
+	fieldTemplateLabels    = "labels"
+	fieldTemplateColumn    = "column"
+	fieldTemplateReminders = "reminders"
 )
 
 // ListTemplates returns the board's templates by name, with their labels.
@@ -69,7 +101,8 @@ func (s *Store) ListTemplates(ctx context.Context, owner, boardID uuid.UUID) ([]
 		if ls == nil {
 			ls = []Label{}
 		}
-		out[i] = Template{ID: r.ID, Name: r.Name, Title: r.Title, Description: r.Description, Labels: ls}
+		out[i] = Template{ID: r.ID, Name: r.Name, Title: r.Title, Description: r.Description, Labels: ls,
+			ColumnID: optID(r.ColumnID), Reminders: parseReminders(r.Reminders)}
 	}
 	return out, nil
 }
@@ -92,9 +125,23 @@ func (s *Store) CreateTemplate(ctx context.Context, owner, boardID uuid.UUID, n 
 			}
 		}
 		times := offline.EditTimes{}
-		times.Set(n.EditedAt, fieldName, fieldTemplateTitle, fieldDescription, fieldTemplateLabels)
+		times.Set(n.EditedAt, fieldName, fieldTemplateTitle, fieldDescription, fieldTemplateLabels,
+			fieldTemplateColumn, fieldTemplateReminders)
+		column := pgtype.UUID{}
+		if e.SetColumn && e.ColumnID != nil {
+			c, err := templateColumn(ctx, q, boardID, *e.ColumnID)
+			if err != nil {
+				return err
+			}
+			column = c
+		}
+		reminders := []TemplateReminder{}
+		if e.Reminders != nil {
+			reminders = *e.Reminders
+		}
 		k, err := q.CreateTemplate(ctx, dbgen.CreateTemplateParams{ID: n.ID, BoardID: boardID, Name: deref(e.Name),
-			Title: deref(e.Title), Description: deref(e.Description), FieldEditedAt: times.JSON()})
+			Title: deref(e.Title), Description: deref(e.Description), ColumnID: column,
+			Reminders: remindersJSON(reminders), FieldEditedAt: times.JSON()})
 		if err != nil {
 			return err
 		}
@@ -134,7 +181,8 @@ func (s *Store) EditTemplate(ctx context.Context, owner, boardID, id uuid.UUID, 
 		if err != nil {
 			return err
 		}
-		p := dbgen.UpdateTemplateParams{ID: id, BoardID: boardID, Name: cur.Name, Title: cur.Title, Description: cur.Description}
+		p := dbgen.UpdateTemplateParams{ID: id, BoardID: boardID, Name: cur.Name, Title: cur.Title, Description: cur.Description,
+			ColumnID: cur.ColumnID, Reminders: cur.Reminders}
 		if e.Name != nil && times.Apply(fieldName, at) {
 			p.Name = *e.Name
 		}
@@ -143,6 +191,17 @@ func (s *Store) EditTemplate(ctx context.Context, owner, boardID, id uuid.UUID, 
 		}
 		if e.Description != nil && times.Apply(fieldDescription, at) {
 			p.Description = *e.Description
+		}
+		if e.SetColumn && times.Apply(fieldTemplateColumn, at) {
+			p.ColumnID = pgtype.UUID{}
+			if e.ColumnID != nil {
+				if p.ColumnID, err = templateColumn(ctx, q, boardID, *e.ColumnID); err != nil {
+					return err
+				}
+			}
+		}
+		if e.Reminders != nil && times.Apply(fieldTemplateReminders, at) {
+			p.Reminders = remindersJSON(*e.Reminders)
 		}
 		if e.LabelIDs != nil && times.Apply(fieldTemplateLabels, at) {
 			if err := setTemplateLabels(ctx, q, boardID, id, *e.LabelIDs); err != nil {
@@ -203,11 +262,47 @@ func readTemplate(ctx context.Context, q *dbgen.Queries, boardID, id uuid.UUID) 
 	if err != nil {
 		return Template{}, err
 	}
-	t := Template{ID: row.ID, Name: row.Name, Title: row.Title, Description: row.Description, Labels: []Label{}}
+	t := Template{ID: row.ID, Name: row.Name, Title: row.Title, Description: row.Description, Labels: []Label{},
+		ColumnID: optID(row.ColumnID), Reminders: parseReminders(row.Reminders)}
 	for _, r := range rows {
 		t.Labels = append(t.Labels, Label{ID: r.ID, Name: r.Name, Color: textPtr(r.Color)})
 	}
 	return t, nil
+}
+
+// templateColumn is the column for a template, which must be on its board.
+func templateColumn(ctx context.Context, q *dbgen.Queries, boardID, columnID uuid.UUID) (pgtype.UUID, error) {
+	_, err := q.GetColumn(ctx, dbgen.GetColumnParams{ID: columnID, BoardID: boardID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pgtype.UUID{}, ErrTemplateColumn
+	}
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	return pgtype.UUID{Bytes: columnID, Valid: true}, nil
+}
+
+func optID(id pgtype.UUID) *uuid.UUID {
+	if !id.Valid {
+		return nil
+	}
+	u := uuid.UUID(id.Bytes)
+	return &u
+}
+
+func remindersJSON(rs []TemplateReminder) []byte {
+	b, _ := json.Marshal(rs)
+	return b
+}
+
+// parseReminders reads a template's stored reminders; what it can't read
+// is left out rather than failing the template.
+func parseReminders(b []byte) []TemplateReminder {
+	rs := []TemplateReminder{}
+	if err := json.Unmarshal(b, &rs); err != nil || rs == nil {
+		return []TemplateReminder{}
+	}
+	return rs
 }
 
 func uniqueIDs(ids []uuid.UUID) []uuid.UUID {

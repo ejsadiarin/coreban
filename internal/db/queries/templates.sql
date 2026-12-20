@@ -2,7 +2,7 @@
 -- through an owner-scoped query (GetBoard), and are scoped by it.
 
 -- name: ListTemplates :many
-SELECT id, name, title, description FROM card_templates
+SELECT id, name, title, description, column_id, reminders FROM card_templates
 WHERE board_id = $1 ORDER BY lower(name), created_at, id;
 
 -- name: ListBoardTemplateLabels :many
@@ -15,8 +15,8 @@ ORDER BY tl.template_id, lower(l.name), l.id;
 
 -- name: CreateTemplate :execrows
 -- An id already taken inserts nothing (0 rows).
-INSERT INTO card_templates (id, board_id, name, title, description, field_edited_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO card_templates (id, board_id, name, title, description, column_id, reminders, field_edited_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: GetOwnedTemplate :one
@@ -27,16 +27,17 @@ JOIN boards b ON b.id = t.board_id
 WHERE t.id = $1 AND b.owner_id = $2;
 
 -- name: GetTemplate :one
-SELECT id, name, title, description FROM card_templates WHERE id = $1 AND board_id = $2;
+SELECT id, name, title, description, column_id, reminders FROM card_templates WHERE id = $1 AND board_id = $2;
 
 -- name: LockTemplate :one
 -- The template as an edit merges into it, held for the transaction.
-SELECT name, title, description, field_edited_at FROM card_templates
+SELECT name, title, description, column_id, reminders, field_edited_at FROM card_templates
 WHERE id = $1 AND board_id = $2 FOR UPDATE;
 
 -- name: UpdateTemplate :exec
 -- The caller has merged the edit by field_edited_at under LockTemplate.
-UPDATE card_templates SET name = $3, title = $4, description = $5, field_edited_at = $6, updated_at = now()
+UPDATE card_templates SET name = $3, title = $4, description = $5, column_id = $6, reminders = $7,
+    field_edited_at = $8, updated_at = now()
 WHERE id = $1 AND board_id = $2;
 
 -- name: DeleteTemplate :execrows

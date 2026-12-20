@@ -911,9 +911,10 @@ func (q *Queries) PartImportReminder(ctx context.Context, arg PartImportReminder
 }
 
 const partImportTemplate = `-- name: PartImportTemplate :execrows
-INSERT INTO card_templates (id, board_id, name, title, description, created_at, updated_at)
+INSERT INTO card_templates (id, board_id, name, title, description, column_id, reminders, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5,
-        COALESCE($6::timestamptz, now()), COALESCE($7::timestamptz, now()))
+        $6, $7,
+        COALESCE($8::timestamptz, now()), COALESCE($9::timestamptz, now()))
 ON CONFLICT DO NOTHING
 `
 
@@ -923,6 +924,8 @@ type PartImportTemplateParams struct {
 	Name        string             `json:"name"`
 	Title       string             `json:"title"`
 	Description string             `json:"description"`
+	ColumnID    pgtype.UUID        `json:"column_id"`
+	Reminders   []byte             `json:"reminders"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
@@ -934,6 +937,8 @@ func (q *Queries) PartImportTemplate(ctx context.Context, arg PartImportTemplate
 		arg.Name,
 		arg.Title,
 		arg.Description,
+		arg.ColumnID,
+		arg.Reminders,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -1428,7 +1433,7 @@ func (q *Queries) PartTemplateLabels(ctx context.Context, ownerID uuid.UUID) ([]
 }
 
 const partTemplates = `-- name: PartTemplates :many
-SELECT t.id, t.board_id, t.name, t.title, t.description, t.field_edited_at, t.created_at, t.updated_at FROM card_templates t JOIN boards b ON b.id = t.board_id
+SELECT t.id, t.board_id, t.name, t.title, t.description, t.field_edited_at, t.created_at, t.updated_at, t.column_id, t.reminders FROM card_templates t JOIN boards b ON b.id = t.board_id
 WHERE b.owner_id = $1 ORDER BY t.board_id, t.created_at, t.id
 `
 
@@ -1450,6 +1455,8 @@ func (q *Queries) PartTemplates(ctx context.Context, ownerID uuid.UUID) ([]CardT
 			&i.FieldEditedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ColumnID,
+			&i.Reminders,
 		); err != nil {
 			return nil, err
 		}

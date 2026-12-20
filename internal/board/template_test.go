@@ -1,6 +1,7 @@
 package board_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
@@ -10,11 +11,13 @@ import (
 )
 
 type template struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Title       string  `json:"title"`
-	Description string  `json:"description"`
-	Labels      []label `json:"labels"`
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Title       string           `json:"title"`
+	Description string           `json:"description"`
+	Labels      []label          `json:"labels"`
+	ColumnID    *string          `json:"column_id"`
+	Reminders   []map[string]any `json:"reminders"`
 }
 
 func templatesPath(b board) string { return "/api/coreban/boards/" + b.ID + "/templates" }
@@ -114,4 +117,78 @@ func TestTemplatesArePrivateAndOfflineWritesApplyByEditTime(t *testing.T) {
 	theirs := stranger.create("Theirs")
 	refusal(t, stranger.do(http.MethodPost, templatesPath(theirs), map[string]any{"id": id, "name": "x"}),
 		http.StatusConflict, "that id is already in use")
+}
+
+func remindersJSON(t *testing.T, tp template) string {
+	t.Helper()
+	b, err := json.Marshal(tp.Reminders)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestATemplateStartsACardInAColumnWithItsReminders(t *testing.T) {
+	o, _ := newOwner(t)
+	b, other := o.create("Quests"), o.create("Home")
+	events, theirs := o.addColumn(b, "Events", "todo"), o.addColumn(other, "Events", "todo")
+
+	rec := o.do(http.MethodPost, templatesPath(b), map[string]any{
+		"name": "Event", "column_id": events.ID,
+		"reminders": []map[string]any{
+			{"minutes": 60}, {"days": 1, "time": "09:00"}, {"start": "08:00"}, {"minutes": 60},
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: status = %d, body %s", rec.Code, rec.Body)
+	}
+	tp := decode[template](t, rec)
+	want := `[{"minutes":60},{"days":1,"time":"09:00"},{"start":"08:00"}]`
+	if tp.ColumnID == nil || *tp.ColumnID != events.ID || remindersJSON(t, tp) != want {
+		t.Fatalf("created = %+v, want the Events column and %s (the repeat once)", tp, want)
+	}
+	// An edit that leaves them out keeps them; null clears the column.
+	path := templatesPath(b) + "/" + tp.ID
+	got := decode[template](t, o.do(http.MethodPatch, path, map[string]any{"title": "Event: "}))
+	if got.ColumnID == nil || remindersJSON(t, got) != want {
+		t.Errorf("after a title edit = %+v", got)
+	}
+	got = decode[template](t, o.do(http.MethodPatch, path, map[string]any{"column_id": nil, "reminders": []any{}}))
+	if got.ColumnID != nil || remindersJSON(t, got) != "[]" {
+		t.Errorf("after clearing = %+v", got)
+	}
+	// Deleting the column clears it from the template.
+	o.do(http.MethodPatch, path, map[string]any{"column_id": events.ID})
+	if rec := o.do(http.MethodDelete, columnPath(b, events), nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete column: status = %d, body %s", rec.Code, rec.Body)
+	}
+	list := decode[[]template](t, o.do(http.MethodGet, templatesPath(b), nil))
+	if len(list) != 1 || list[0].ColumnID != nil {
+		t.Errorf("after the column went = %+v", list)
+	}
+	// A template made without them has none.
+	plain := decode[template](t, o.do(http.MethodPost, templatesPath(b), map[string]any{"name": "Plain"}))
+	if plain.ColumnID != nil || remindersJSON(t, plain) != "[]" {
+		t.Errorf("plain = %+v", plain)
+	}
+
+	for _, c := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"column_id": theirs.ID}, "column_id is not a column on this board"},
+		{map[string]any{"column_id": "nope"}, "column_id must be a column's id or null"},
+		{map[string]any{"reminders": []map[string]any{{"minutes": 10, "days": 1, "time": "09:00"}}},
+			"reminders[0] must have one of minutes, days (with a time) or start"},
+		{map[string]any{"reminders": []map[string]any{{"days": 1}}}, "reminders[0] days needs a time such as 09:00"},
+		{map[string]any{"reminders": []map[string]any{{"minutes": -5}}}, "reminders[0] minutes must be from 0 to 525600"},
+		{map[string]any{"reminders": []map[string]any{{"start": "8am"}}}, "reminders[0] start must be a time such as 08:00"},
+		{map[string]any{"reminders": []map[string]any{{"at": "2026-12-24T09:00"}}},
+			"reminders[0] must have one of minutes, days (with a time) or start"},
+		{map[string]any{"reminders": []map[string]any{
+			{"minutes": 0}, {"minutes": 1}, {"minutes": 2}, {"minutes": 3}, {"minutes": 4}, {"minutes": 5},
+		}}, "reminders holds over 5"},
+	} {
+		refusal(t, o.do(http.MethodPatch, path, c.body), http.StatusBadRequest, c.want)
+	}
 }

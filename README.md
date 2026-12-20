@@ -130,7 +130,13 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   every card under it go, each to a column of its status (or the card to one
   you name). Labels the new board has by name stay, the rest drop.
 - **Templates**: named starting points per board, a title, a description and
-  labels to prefill. A card keeps no link to its template.
+  labels to prefill, and (coregateway#230) the column a card starts in
+  (`column_id`, cleared when the column is deleted) and up to five
+  `reminders` before its date: `{"minutes": 60}` before a timed due,
+  `{"days": 1, "time": "09:00"}` before a day's, `{"start": "08:00"}` on a
+  range's first day. A template has no dates of its own; the web turns its
+  reminders into the card's once the card gets one. A card keeps no link to
+  its template.
 - **Archive** hides a card without losing it (listable, restorable to the
   bottom of its column); **delete** is permanent and takes the card's
   labels and reminders with it.
