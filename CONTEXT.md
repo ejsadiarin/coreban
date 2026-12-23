@@ -135,7 +135,7 @@ _Avoid_: chain, run, combo
 ### Messages
 
 **Message**:
-Something Core told its owner, kept for 90 days: the day's quests arriving, quests still open in the evening, all of the day's quests cleared, or a reminder that fired. Read on one device is read on all. Being kept doesn't depend on being pushed.
+Something Core told its owner, kept for 90 days: the day's quests arriving, quests still open in the evening, all of the day's quests cleared, a reminder that fired, or a nudge about their money. Read on one device is read on all. Being kept doesn't depend on being pushed.
 _Avoid_: notification (that is the push), alert, event
 
 ### Calendars

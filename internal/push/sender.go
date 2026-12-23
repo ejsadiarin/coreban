@@ -53,6 +53,8 @@ type Payload struct {
 	Test bool `json:"test,omitempty"`
 	// Quests is a daily quest message, with nothing to snooze or complete.
 	Quests bool `json:"quests,omitempty"`
+	// Money is about the owner's budget, with nothing to snooze either.
+	Money bool `json:"money,omitempty"`
 	// Alerted says ntfy already took it, so an Android device shows this
 	// one silently: Android stops the vibration that is playing when
 	// another notification vibrates, which cut ntfy's long "max" one down
@@ -85,6 +87,10 @@ func payloadOf(n reminder.Notification) Payload {
 	if n.Quests() {
 		// The evening's replaces the morning's.
 		p.Quests, p.Tag, p.Reminder = true, "quests", ""
+	}
+	if n.Money() {
+		// Reminder is made from the occasion, so two never replace each other.
+		p.Money, p.Tag, p.Reminder = true, "money-"+n.Reminder.String(), ""
 	}
 	if n.Late {
 		p.Body += "\n\nIt was set for " + n.At.Format("Mon 2 Jan 15:04") + " (" + n.At.Location().String() + ")."

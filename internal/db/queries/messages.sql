@@ -8,6 +8,12 @@ VALUES ($1, $2, $3, $4, sqlc.narg(day), sqlc.narg(reminder_id), sqlc.narg(at), s
 ON CONFLICT DO NOTHING
 RETURNING id;
 
+-- name: AddMoneyMessage :execrows
+-- One already kept for the same occasion adds nothing.
+INSERT INTO messages (owner_id, kind, title, body, subject, created_at)
+VALUES (@owner_id, 'money', @title, @body, @subject::text, @created_at)
+ON CONFLICT DO NOTHING;
+
 -- name: DropOldMessages :exec
 DELETE FROM messages WHERE owner_id = $1 AND created_at < $2;
 

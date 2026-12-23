@@ -52,6 +52,35 @@ func (q *Queries) AddMessage(ctx context.Context, arg AddMessageParams) (uuid.UU
 	return id, err
 }
 
+const addMoneyMessage = `-- name: AddMoneyMessage :execrows
+INSERT INTO messages (owner_id, kind, title, body, subject, created_at)
+VALUES ($1, 'money', $2, $3, $4::text, $5)
+ON CONFLICT DO NOTHING
+`
+
+type AddMoneyMessageParams struct {
+	OwnerID   uuid.UUID          `json:"owner_id"`
+	Title     string             `json:"title"`
+	Body      string             `json:"body"`
+	Subject   string             `json:"subject"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// One already kept for the same occasion adds nothing.
+func (q *Queries) AddMoneyMessage(ctx context.Context, arg AddMoneyMessageParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addMoneyMessage,
+		arg.OwnerID,
+		arg.Title,
+		arg.Body,
+		arg.Subject,
+		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countUnreadMessages = `-- name: CountUnreadMessages :one
 SELECT count(*) FROM messages WHERE owner_id = $1 AND read_at IS NULL AND created_at >= $2
 `

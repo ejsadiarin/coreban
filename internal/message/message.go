@@ -26,6 +26,8 @@ const (
 	QuestsEvening Kind = "quests_evening"
 	QuestsCleared Kind = "quests_cleared"
 	Reminder      Kind = "reminder"
+	// Money is a nudge about the owner's budget (coregateway#242).
+	Money Kind = "money"
 )
 
 // Keep is how long a message is kept.
@@ -90,6 +92,23 @@ func Add(ctx context.Context, db dbgen.DBTX, m New) (added bool, err error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// AddMoney keeps a nudge about the owner's money, unless one for the same
+// occasion already is (added false).
+func AddMoney(ctx context.Context, db dbgen.DBTX, owner uuid.UUID, subject, title, body string, now time.Time) (added bool, err error) {
+	q := dbgen.New(db)
+	if err := q.DropOldMessages(ctx, dbgen.DropOldMessagesParams{OwnerID: owner, CreatedAt: stamp(now.Add(-Keep))}); err != nil {
+		return false, err
+	}
+	n, err := q.AddMoneyMessage(ctx, dbgen.AddMoneyMessageParams{OwnerID: owner, Title: title, Body: body, Subject: subject, CreatedAt: stamp(now)})
+	return n > 0, err
+}
+
+// NoColumn says err is a column its migration hasn't made yet.
+func NoColumn(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42703" // undefined_column
 }
 
 // NoTable says err is a table its migration hasn't made yet. Reminders and

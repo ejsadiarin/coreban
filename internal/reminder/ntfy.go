@@ -51,6 +51,9 @@ func (s *Ntfy) Notify(ctx context.Context, n Notification) error {
 	if n.Quests() {
 		m.tags = "crossed_swords"
 	}
+	if n.Money() {
+		m.tags = "moneybag"
+	}
 	if n.Late {
 		m.tags = "hourglass"
 		// The IANA zone name, not the abbreviation: Asia/Manila is "PST",

@@ -305,6 +305,13 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   quest is undone.
 - Messages are in migration 00045. Until it has run, reminders go out as
   before, `/messages` answers 500, and no quest messages are made.
+- `POST /messages/money` `{"key", "title", "body", "urgent"}` keeps a nudge
+  about the owner's budget and pushes it (coregateway#242). corefinance works
+  nudges out and never calls coreban, so the web passes them on when it sees
+  one: a nudge comes when Core is open or a record is saved, not by itself.
+  One `key` is kept and pushed once, however many devices send it. An urgent
+  one goes at the reminders' level, any other at Normal; quiet hours and
+  Silent hold. In migration 00048: until it has run this answers 503.
 
 **Export and import**
 - `GET /export` is the Kanban part of a coregateway export

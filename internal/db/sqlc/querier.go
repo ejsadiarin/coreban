@@ -16,6 +16,8 @@ type Querier interface {
 	// One already there (the same quest message that day, or the same occurrence
 	// of a reminder) adds nothing and returns no row.
 	AddMessage(ctx context.Context, arg AddMessageParams) (uuid.UUID, error)
+	// One already kept for the same occasion adds nothing.
+	AddMoneyMessage(ctx context.Context, arg AddMoneyMessageParams) (int64, error)
 	AddNoteConflict(ctx context.Context, arg AddNoteConflictParams) error
 	// Only the board's own labels; any other id is left out.
 	AddTemplateLabels(ctx context.Context, arg AddTemplateLabelsParams) error

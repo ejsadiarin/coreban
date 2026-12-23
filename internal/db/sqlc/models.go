@@ -173,6 +173,7 @@ type Message struct {
 	CardID     pgtype.UUID        `json:"card_id"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	ReadAt     pgtype.Timestamptz `json:"read_at"`
+	Subject    pgtype.Text        `json:"subject"`
 }
 
 type Note struct {

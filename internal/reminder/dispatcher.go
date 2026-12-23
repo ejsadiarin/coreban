@@ -51,10 +51,14 @@ type Notification struct {
 }
 
 // Quests says n is about the owner's daily quests, not a reminder.
-func (n Notification) Quests() bool { return n.Kind != "" && n.Kind != message.Reminder }
+func (n Notification) Quests() bool { return n.Kind != "" && n.Kind != message.Reminder && !n.Money() }
+
+// Money says n is about the owner's budget.
+func (n Notification) Money() bool { return n.Kind == message.Money }
 
 // Path is the web app's page a tap opens: the reminder's card, else the
-// reminders; for a quest message, Home; for a test, the settings it was sent
+// reminders; for a quest message, Home; for one
+// about money, Money; for a test, the settings it was sent
 // from.
 func (n Notification) Path() string {
 	switch {
@@ -62,6 +66,8 @@ func (n Notification) Path() string {
 		return "/dashboard/settings#reminders"
 	case n.Quests():
 		return "/dashboard"
+	case n.Money():
+		return "/dashboard/budget"
 	case n.Card != nil:
 		return "/dashboard/kanban/" + n.Card.BoardID.String() + "?card=" + n.Card.ID.String()
 	}
