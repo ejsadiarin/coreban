@@ -64,7 +64,7 @@ container.
 
 One image, `Dockerfile.coreban-api`. Run `make migrate-up` (or
 `./coreban-api migrate` in the image) before deploying a new image; nothing
-migrates at start. On k3s: [the k3s guide](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/homelab-k3s.md) section 15.
+migrates at start. On k3s: [the k3s guide](https://github.com/ejsadiarin/core-infra/blob/main/docs/homelab-k3s.md) section 15.
 
 The database is Postgres 18, in coregateway's own stack (`coredb`, port 5433;
 on Neon until 2026-11-30, which is where the owner role's name,
@@ -77,7 +77,7 @@ MIGRATION_URL=postgresql://neondb_owner:<password>@coredb:5433/coredb?options=-c
 
 `coredb` resolves inside the Compose network, and on the host with
 `127.0.0.1 coredb` in `/etc/hosts`. On k3s, `DATABASE_URL` goes through the
-pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/homelab-k3s.md) section 15.2.
+pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://github.com/ejsadiarin/core-infra/blob/main/docs/homelab-k3s.md) section 15.2.
 
 ## Features
 

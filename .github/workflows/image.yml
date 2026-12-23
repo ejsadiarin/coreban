@@ -1,6 +1,6 @@
 name: image
 # Builds and pushes to ghcr.io. The cluster runs the sha- tags
-# (coregateway docs/deploy/homelab-k3s.md section 15.1).
+# (core-infra docs/homelab-k3s.md section 15.1).
 on:
   push:
     branches: [main]
