@@ -520,7 +520,10 @@ each with its own level, set in the web app's Settings → Reminders
   at the level asked for, even in quiet hours, and stores nothing.
 - Tapping an ntfy notification opens CORE at the reminder's card. The web app
   saves its own address with these settings (`core_url`), so there is nothing
-  to configure; until then, a tap opens the ntfy app.
+  to configure; until then, a tap opens the ntfy app. The address is updated
+  whenever an alert setting is changed, and by **Send a test** when the app
+  runs at a different address than the stored one. From `localhost`, the
+  stored one stays.
 
 On an Android phone:
 
