@@ -74,7 +74,8 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if refused := req.Check(); refused != nil {
+	admin := auth.HasScope(r.Context(), "admin")
+	if refused := req.Check(admin); refused != nil {
 		status := http.StatusBadRequest
 		if refused.TooLarge {
 			status = http.StatusRequestEntityTooLarge
@@ -83,7 +84,7 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	quota := h.Quota
-	if auth.HasScope(r.Context(), "admin") {
+	if admin {
 		quota = 0
 	}
 	// Links are signed before the row is kept, so a failure leaves no

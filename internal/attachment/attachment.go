@@ -59,9 +59,12 @@ var fileTypes = []string{
 
 // Size limits, in bytes, and how many attachments one note holds.
 const (
-	MaxImageBytes  = 5 << 20
-	MaxVideoBytes  = 25 << 20
-	MaxFileBytes   = 25 << 20
+	MaxImageBytes = 5 << 20
+	MaxVideoBytes = 25 << 20
+	MaxFileBytes  = 25 << 20
+	// MaxAdminBytes is an admin's limit for any of the three
+	// (coregateway#258).
+	MaxAdminBytes  = 100 << 20
 	MaxNameLength  = 255
 	MaxPosterBytes = 1 << 20
 	// MaxPerNote holds for every note posted; an admin's page may take
@@ -105,15 +108,16 @@ type Refusal struct {
 
 func (r *Refusal) Error() string { return r.Reason }
 
-// Check refuses a request for a file the Feed doesn't take. An image or
+// Check refuses a request for a file the Feed doesn't take, by an admin's
+// size limit or everyone else's. An image or
 // video may be named too, as a page names what it embeds (coreban#64), by
 // a name ending in its type's extension, so the vault writes a file it
 // reads back as the same kind.
-func (r Request) Check() *Refusal {
+func (r Request) Check(admin bool) *Refusal {
 	if r.Kind != KindFile && r.Name != nil && !nameFits(*r.Name, r.ContentType) {
 		return &Refusal{Reason: fmt.Sprintf("an image or video's name must end in .%s", extensions[r.ContentType])}
 	}
-	return r.check(contentTypes[r.Kind])
+	return r.check(contentTypes[r.Kind], admin)
 }
 
 // nameFits reports whether a media name ends in its content type's
@@ -128,15 +132,29 @@ func nameFits(name, contentType string) bool {
 // one from the page vault, or one an import brings back (coreban#60). An
 // image may be a PNG or JPEG too, as saved in the vault, and an image or
 // video may keep the name it had there.
-func (r Request) CheckKept() *Refusal {
+func (r Request) CheckKept(admin bool) *Refusal {
 	allowed := contentTypes[r.Kind]
 	if r.Kind == KindImage {
 		allowed = append(slices.Clone(allowed), vaultImages...)
 	}
-	return r.check(allowed)
+	return r.check(allowed, admin)
 }
 
-func (r Request) check(allowed []string) *Refusal {
+// maxBytes is the largest file of kind the caller may attach.
+func maxBytes(kind string, admin bool) int64 {
+	switch {
+	case admin:
+		return MaxAdminBytes
+	case kind == KindImage:
+		return MaxImageBytes
+	case kind == KindVideo:
+		return MaxVideoBytes
+	}
+	return MaxFileBytes
+}
+
+func (r Request) check(allowed []string, admin bool) *Refusal {
+	limit := maxBytes(r.Kind, admin)
 	switch {
 	case allowed == nil:
 		return &Refusal{Reason: `kind must be "image", "video" or "file"`}
@@ -146,12 +164,12 @@ func (r Request) check(allowed []string) *Refusal {
 		return &Refusal{Reason: "size must be the file's size in bytes"}
 	case r.Width != nil && *r.Width <= 0, r.Height != nil && *r.Height <= 0:
 		return &Refusal{Reason: "width and height must be positive"}
-	case r.Kind == KindImage && r.Size > MaxImageBytes:
-		return &Refusal{TooLarge: true, Reason: "an image may be at most 5 MB"}
-	case r.Kind == KindVideo && r.Size > MaxVideoBytes:
-		return &Refusal{TooLarge: true, Reason: "a video may be at most 25 MB"}
-	case r.Kind == KindFile && r.Size > MaxFileBytes:
-		return &Refusal{TooLarge: true, Reason: "a file may be at most 25 MB"}
+	case r.Size > limit:
+		article := "a"
+		if r.Kind == KindImage {
+			article = "an"
+		}
+		return &Refusal{TooLarge: true, Reason: fmt.Sprintf("%s %s may be at most %d MB", article, r.Kind, limit>>20)}
 	case r.Kind == KindFile && (r.Width != nil || r.Height != nil):
 		return &Refusal{Reason: "only an image or video has a width and height"}
 	case r.Kind == KindFile && r.Name == nil:

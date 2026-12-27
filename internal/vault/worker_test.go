@@ -369,7 +369,7 @@ func TestAnOversizedFileIsRefusedUnread(t *testing.T) {
 	f.Close()
 	r.write("Big.md", "Big\n![[huge.png]]")
 	r.pass()
-	if s := r.status(); s.LastError == nil || !strings.Contains(*s.LastError, "at most 5 MB") {
+	if s := r.status(); s.LastError == nil || !strings.Contains(*s.LastError, "at most 100 MB") {
 		t.Fatalf("status = %+v", s)
 	}
 }

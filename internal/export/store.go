@@ -292,7 +292,7 @@ func (s *Store) Import(ctx context.Context, owner uuid.UUID, data *Data, version
 	// long upload holds no transaction or lock; the rows, and the quota
 	// check that counts them, are written in one transaction after.
 	in := &importer{store: s, q: dbgen.New(s.Pool), owner: owner, data: data, res: res, now: s.now(), dryRun: dryRun,
-		files: opts.Files, quota: opts.Quota, original: map[uuid.UUID]uuid.UUID{}, present: map[uuid.UUID]bool{},
+		files: opts.Files, quota: opts.Quota, admin: opts.Admin, original: map[uuid.UUID]uuid.UUID{}, present: map[uuid.UUID]bool{},
 		wanted: map[string]want{}, arrived: map[string]bool{}, queued: map[string]bool{}}
 	err := in.prepare(ctx)
 	var tx pgx.Tx
@@ -331,6 +331,8 @@ type ImportOptions struct {
 	Files Files
 	// Quota is how many attachment bytes the owner may store (0: none).
 	Quota int64
+	// Admin gives the import an admin's limit for each file.
+	Admin bool
 }
 
 // Files is the attachment files sent with an import, as they arrive. Each
@@ -367,6 +369,7 @@ type importer struct {
 	dryRun bool
 	files  Files
 	quota  int64
+	admin  bool
 	// original is a copied attachment's id in the file, by its new id.
 	original map[uuid.UUID]uuid.UUID
 	// existing is the notes the owner already has, skipped whole.
@@ -1309,7 +1312,7 @@ func (in *importer) stream(ctx context.Context) error {
 			}
 			continue
 		}
-		if err := w.check(); err != nil {
+		if err := w.check(in.admin); err != nil {
 			return err
 		}
 		if in.quota > 0 && used+uploaded+w.size > in.quota {
@@ -1329,7 +1332,7 @@ func (in *importer) stream(ctx context.Context) error {
 
 // check refuses a file Core wouldn't keep: one the Feed wouldn't take as
 // an upload, or the page vault wouldn't (attachment.Request.CheckKept).
-func (w want) check() error {
+func (w want) check(admin bool) error {
 	if w.poster {
 		if w.size <= 0 || w.size > attachment.MaxPosterBytes {
 			return fail("attachment", w.att.ID, "a poster may be at most 1 MB")
@@ -1337,7 +1340,7 @@ func (w want) check() error {
 		return nil
 	}
 	req := attachment.Request{Kind: w.att.Kind, ContentType: w.att.ContentType, Size: w.size, Width: w.att.Width, Height: w.att.Height, Name: w.att.Name}
-	if refused := req.CheckKept(); refused != nil {
+	if refused := req.CheckKept(admin); refused != nil {
 		return fail("attachment", w.att.ID, refused.Reason)
 	}
 	return nil

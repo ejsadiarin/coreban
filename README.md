@@ -215,7 +215,7 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   5 MB) or an animated GIF; videos as MP4, WebM or MOV, at most 25 MB,
   with an optional poster frame; files as PDF, Office and OpenDocument, RTF,
   text, CSV, Markdown or ZIP, at most 25 MB, under the name they were picked
-  as. They are fixed once posted; a caption can be edited or cleared. Only an
+  as. An admin may attach up to 100 MB of any of them. They are fixed once posted; a caption can be edited or cleared. Only an
   admin's page takes more afterwards (`POST /notes/{id}/attachments`), as many
   as it needs.
 - Bytes live in an S3-compatible bucket (R2 in production), never in
@@ -468,7 +468,8 @@ any editor. Each belongs to one admin at a time, who turns it on in Settings.
   `coreban-vault-worker`, as the folder's owner.
 - **The journal** (ADR-0011) is the admin's own Obsidian journal, read and
   written in place: nothing is synced or copied to the database or the bucket.
-  Deleting an entry moves it to the folder's `.trash`.
+  Deleting an entry moves it to the folder's `.trash`. An attachment (an image,
+  video or PDF) may be up to 100 MB, streamed to the disk as it arrives.
 
 Setup on Compose and k3s, how the vault syncs, and troubleshooting: coregateway's
 [vault runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md).

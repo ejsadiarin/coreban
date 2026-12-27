@@ -150,7 +150,7 @@ func (h *Handler) importPart(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := ImportOptions{Quota: h.Quota}
 	if auth.HasScope(r.Context(), "admin") {
-		opts.Quota = 0
+		opts.Quota, opts.Admin = 0, true
 	}
 	var raw []byte
 	var err error

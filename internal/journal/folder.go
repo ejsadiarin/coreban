@@ -6,7 +6,6 @@
 package journal
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -33,8 +32,8 @@ import (
 // MaxEntryBytes caps one entry's file, read or written.
 const MaxEntryBytes = 1 << 20
 
-// MaxAssetBytes caps one attachment saved from Core.
-const MaxAssetBytes = 25 << 20
+// MaxAssetBytes caps one attachment saved from Core (coregateway#258).
+const MaxAssetBytes = 100 << 20
 
 var (
 	// ErrUnavailable: the folder isn't there (not mounted).
@@ -730,7 +729,8 @@ func (f *Folder) OpenAsset(name string) (*os.File, fs.FileInfo, error) {
 // AssetExts are the attachments Core saves: images, videos and PDFs.
 var AssetExts = map[string]bool{
 	".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true, ".avif": true,
-	".heic": true, ".mp4": true, ".mov": true, ".webm": true, ".pdf": true,
+	".heic": true, ".mp4": true, ".m4v": true, ".mov": true, ".webm": true, ".mkv": true,
+	".3gp": true, ".ogv": true, ".pdf": true,
 }
 
 // AddAsset saves an attachment for entry as Obsidian's rename plugin
@@ -749,14 +749,13 @@ func (f *Folder) AddAsset(ctx context.Context, entry, ext string, zone *time.Loc
 	}
 	defer root.Close()
 
-	var buf bytes.Buffer
-	n, err := io.Copy(&buf, io.LimitReader(src, MaxAssetBytes+1))
+	tmp, err := receive(root, src)
 	if err != nil {
 		return "", err
 	}
-	if n > MaxAssetBytes {
-		return "", ErrTooLarge
-	}
+	// Gone once renamed; this clears it on every other way out.
+	defer func() { _ = root.Remove(tmp) }()
+	// Only naming it takes the lock: a long upload holds up no other write.
 	unlock, err := f.lock(ctx)
 	if err != nil {
 		return "", err
@@ -766,11 +765,38 @@ func (f *Folder) AddAsset(ctx context.Context, entry, ext string, zone *time.Loc
 	for range 50 {
 		name := fmt.Sprintf("%s-%s%03d%s", entry, at.Format("20060102150405"), at.Nanosecond()/1e6, ext)
 		if _, err := root.Lstat(name); errors.Is(err, fs.ErrNotExist) {
-			return name, writeFile(root, name, buf.Bytes(), 0o644)
+			return name, root.Rename(tmp, name)
 		}
 		at = at.Add(time.Millisecond)
 	}
 	return "", ErrExists
+}
+
+// receive streams src into a hidden file in root and answers its name. An
+// attachment may be up to MaxAssetBytes, so it is never held in memory. An upload can take minutes, so the file has the prefix Syncthing
+// keeps for its own unfinished files: it never syncs one, and removes one
+// left behind (this process killed mid-upload) after a day.
+func receive(root *os.Root, src io.Reader) (string, error) {
+	tmp := ".syncthing.core-journal-" + rand.Text()[:12] + ".tmp"
+	fh, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return "", err
+	}
+	n, err := io.Copy(fh, io.LimitReader(src, MaxAssetBytes+1))
+	if err == nil && n > MaxAssetBytes {
+		err = ErrTooLarge
+	}
+	if err == nil {
+		err = fh.Sync()
+	}
+	if cerr := fh.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
 }
 
 // ContentType is how an asset is served, by its extension.
@@ -788,12 +814,18 @@ func ContentType(name string) string {
 		return "image/avif"
 	case ".heic":
 		return "image/heic"
-	case ".mp4":
+	case ".mp4", ".m4v":
 		return "video/mp4"
 	case ".mov":
 		return "video/quicktime"
 	case ".webm":
 		return "video/webm"
+	case ".mkv":
+		return "video/x-matroska"
+	case ".3gp":
+		return "video/3gpp"
+	case ".ogv":
+		return "video/ogg"
 	case ".pdf":
 		return "application/pdf"
 	}

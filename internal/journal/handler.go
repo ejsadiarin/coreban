@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -56,7 +57,10 @@ type Status struct {
 	Entries int `json:"entries"`
 }
 
-const msgAdmin = "only an admin can keep the journal"
+const (
+	msgAdmin         = "only an admin can keep the journal"
+	msgAssetTooLarge = "an attachment may be at most 100 MB"
+)
 
 // noTable reports a database without the journal's table: migration
 // 00039 isn't applied yet.
@@ -339,15 +343,22 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			zone = loc
 		}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, MaxAssetBytes+1)
+	if r.ContentLength > MaxAssetBytes {
+		helper.RespondErrorJSON(w, http.StatusRequestEntityTooLarge, msgAssetTooLarge)
+		return
+	}
 	name, err := h.Folder.AddAsset(r.Context(), q.Get("entry"), ext, zone, r.Body)
 	if errors.Is(err, ErrBadName) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "the journal takes images, videos and PDFs, for an entry by its name")
 		return
 	}
-	var tooBig *http.MaxBytesError
-	if errors.As(err, &tooBig) {
-		err = ErrTooLarge
+	if errors.Is(err, ErrTooLarge) {
+		helper.RespondErrorJSON(w, http.StatusRequestEntityTooLarge, msgAssetTooLarge)
+		return
+	}
+	if errors.Is(err, syscall.ENOSPC) {
+		helper.RespondErrorJSON(w, http.StatusInsufficientStorage, "the journal's disk is full")
+		return
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, "the upload was cut short")

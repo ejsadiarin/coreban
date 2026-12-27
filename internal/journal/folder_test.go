@@ -2,11 +2,13 @@ package journal
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -190,9 +192,6 @@ func TestAddAssetNamesItAfterTheEntry(t *testing.T) {
 	if _, err := f.AddAsset(t.Context(), "20261212 Today", ".exe", nil, strings.NewReader("x")); !errors.Is(err, ErrBadName) {
 		t.Errorf("exe = %v", err)
 	}
-	if _, err := f.AddAsset(t.Context(), "20261212 Today", ".png", nil, strings.NewReader(strings.Repeat("x", MaxAssetBytes+1))); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("too large = %v", err)
-	}
 }
 
 func TestMissingFolderIsUnavailable(t *testing.T) {
@@ -278,3 +277,31 @@ func TestTrashMovesAnEntryAsideAndRepeatsQuietly(t *testing.T) {
 		t.Errorf("bad name = %v", err)
 	}
 }
+
+// A video is saved up to MaxAssetBytes (coregateway#258), through a file
+// Syncthing leaves alone; one too large or cut short leaves nothing behind.
+func TestAddAssetTakesALargeVideo(t *testing.T) {
+	f := folder(t)
+	const size = MaxAssetBytes
+	name, err := f.AddAsset(t.Context(), "20261212 Today", ".mp4", nil, io.LimitReader(zeros{}, size))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(f.Assets, name)); err != nil || info.Size() != size {
+		t.Fatalf("saved = %v %v", info, err)
+	}
+	if _, err := f.AddAsset(t.Context(), "20261212 Today", ".mp4", nil, io.LimitReader(zeros{}, size+1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("too large = %v", err)
+	}
+	cut := io.MultiReader(strings.NewReader("half"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if _, err := f.AddAsset(t.Context(), "20261212 Today", ".mp4", nil, cut); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("cut short = %v", err)
+	}
+	if left, _ := os.ReadDir(f.Assets); len(left) != 1 {
+		t.Fatalf("left in assets: %v", left)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }

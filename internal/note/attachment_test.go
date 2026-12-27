@@ -357,6 +357,25 @@ func TestTheQuotaCountsEveryUploadAndSparesAdmins(t *testing.T) {
 	admin.reserve(image(5 << 20))
 }
 
+// An admin may attach up to 100 MB of any kind (coregateway#258); everyone
+// else's limits are in the refusals above.
+func TestAnAdminAttachesLargerFiles(t *testing.T) {
+	admin := withBucket(t, testharness.Identity{Owner: uuid.New(), Scopes: []string{"admin"}}, 1000)
+	const most = 100 << 20
+	video := func(size int64) map[string]any {
+		return map[string]any{"kind": "video", "content_type": "video/mp4", "size": size}
+	}
+	for _, body := range []map[string]any{image(most), video(most), pdf(most, "big.pdf")} {
+		admin.reserve(body)
+	}
+	for _, body := range []map[string]any{image(most + 1), video(most + 1), pdf(most+1, "big.pdf")} {
+		rec := admin.do(http.MethodPost, "/api/coreban/attachments", body)
+		if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "at most 100 MB") {
+			t.Errorf("%v: status = %d, body %s", body["kind"], rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestAnAdminsTargetedReadShowsAttachmentsWithoutLinks(t *testing.T) {
 	o, ownerID := bucketOwner(t, 0)
 	id, _ := o.uploadImage(100)

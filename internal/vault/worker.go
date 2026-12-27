@@ -873,9 +873,10 @@ func (p *pass) attach(ctx context.Context, id uuid.UUID, rel, text string) (*tim
 		}
 		name := path.Base(file)
 		size := p.files[file].Size()
-		// Checked by the file's size before a byte of it is read.
+		// Checked by the file's size before a byte of it is read; only an
+		// admin keeps a vault.
 		req := attachment.Request{Kind: kind, ContentType: contentType, Size: size, Name: &name}
-		if refusal := req.CheckKept(); refusal != nil {
+		if refusal := req.CheckKept(true); refusal != nil {
 			p.problem("%s: attaching %s: %v", rel, file, refusal)
 			continue
 		}
@@ -927,35 +928,41 @@ func (p *pass) attach(ctx context.Context, id uuid.UUID, rel, text string) (*tim
 }
 
 // upload reserves an attachment for a vault file, under the file's name,
-// and puts the file in the bucket. r was checked by the file's size, and
-// no more than that is read.
+// and streams the file to the bucket: one may be 100 MB. r was checked by
+// the file's size, and no more than that is read.
 func (p *pass) upload(ctx context.Context, file string, r attachment.Request) (uuid.UUID, string, error) {
 	f, err := p.root.Open(file)
 	if err != nil {
 		return uuid.Nil, "", err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, r.Size+1))
-	if err != nil {
+	changed := errors.New("it changed while being read; trying again next pass")
+	if info, err := f.Stat(); err != nil {
 		return uuid.Nil, "", err
-	}
-	if int64(len(b)) != r.Size {
-		return uuid.Nil, "", errors.New("it changed while being read; trying again next pass")
+	} else if info.Size() != r.Size {
+		return uuid.Nil, "", changed
 	}
 	if r.Kind == attachment.KindImage {
-		if c, _, err := image.DecodeConfig(bytes.NewReader(b)); err == nil && c.Width > 0 && c.Height > 0 {
+		if c, _, err := image.DecodeConfig(f); err == nil && c.Width > 0 && c.Height > 0 {
 			wd, ht := int32(c.Width), int32(c.Height)
 			r.Width, r.Height = &wd, &ht
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return uuid.Nil, "", err
 		}
 	}
 	id := uuid.New()
 	if _, _, err := p.w.Attachments.Reserve(ctx, p.owner, id, r, 0); err != nil {
 		return uuid.Nil, "", err
 	}
-	if err := p.w.Bucket.Put(ctx, attachment.Key(p.owner, id), r.ContentType, bytes.NewReader(b), r.Size); err != nil {
+	h := sha256.New()
+	if err := p.w.Bucket.Put(ctx, attachment.Key(p.owner, id), r.ContentType, io.TeeReader(io.LimitReader(f, r.Size), h), r.Size); err != nil {
 		return uuid.Nil, "", err
 	}
-	return id, hashOf(b), nil
+	if info, err := f.Stat(); err != nil || info.Size() != r.Size {
+		return uuid.Nil, "", changed
+	}
+	return id, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // outbound writes to the vault what changed in Core: each live page whose
@@ -1196,7 +1203,7 @@ func (p *pass) ensureAttachments(ctx context.Context, id uuid.UUID) []kept {
 	return out
 }
 
-// fetch writes an attachment's file from the bucket to rel.
+// fetch streams an attachment's file from the bucket to rel.
 func (p *pass) fetch(ctx context.Context, a dbgen.Attachment, rel string) (string, error) {
 	body, _, _, ok, err := p.w.Bucket.Open(ctx, attachment.Key(a.OwnerID, a.ID))
 	if err != nil {
@@ -1206,11 +1213,7 @@ func (p *pass) fetch(ctx context.Context, a dbgen.Attachment, rel string) (strin
 		return "", errors.New("its file isn't in storage")
 	}
 	defer body.Close()
-	b, err := io.ReadAll(io.LimitReader(body, a.SizeBytes+1))
-	if err != nil {
-		return "", err
-	}
-	return hashOf(b), p.write(rel, b)
+	return p.writeFrom(rel, io.LimitReader(body, a.SizeBytes+1))
 }
 
 // removePage removes the file of a page deleted or made a plain note,
@@ -1226,12 +1229,12 @@ func (p *pass) removePage(ctx context.Context, r dbgen.VaultPage) {
 // when given, is what the worker last wrote or read there).
 func (p *pass) remove(rel, hash string) {
 	if hash != "" {
-		b, err := p.root.ReadFile(rel)
+		h, err := p.hashFile(rel)
 		if errors.Is(err, fs.ErrNotExist) {
 			delete(p.files, rel)
 			return
 		}
-		if err != nil || hashOf(b) != hash {
+		if err != nil || h != hash {
 			p.problem("%s changed since Core last wrote it, so it was kept", rel)
 			return
 		}
@@ -1258,21 +1261,43 @@ func (p *pass) rename(from, to string) error {
 	return nil
 }
 
-// write puts b at rel whole: into a hidden file beside it first, then
-// renamed over it, so an editor or Syncthing never sees half of it.
+// hashFile is the hash of rel as it is on disk, read a piece at a time.
+func (p *pass) hashFile(rel string) (string, error) {
+	f, err := p.root.Open(rel)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// write puts b at rel whole.
 func (p *pass) write(rel string, b []byte) error {
+	_, err := p.writeFrom(rel, bytes.NewReader(b))
+	return err
+}
+
+// writeFrom puts what src holds at rel whole, and answers its hash: into a
+// hidden file beside it first, then renamed over it, so an editor or
+// Syncthing never sees half of it.
+func (p *pass) writeFrom(rel string, src io.Reader) (string, error) {
 	dir := path.Dir(rel)
 	if err := p.root.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return "", err
 	}
 	var suffix [8]byte
 	_, _ = rand.Read(suffix[:])
 	tmp := path.Join(dir, ".core-"+hex.EncodeToString(suffix[:])+".tmp")
 	f, err := p.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = f.Write(b)
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), src)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -1281,13 +1306,14 @@ func (p *pass) write(rel string, b []byte) error {
 	}
 	if err != nil {
 		_ = p.root.Remove(tmp)
-		return err
+		return "", err
 	}
+	hash := hex.EncodeToString(h.Sum(nil))
 	if info, err := p.root.Stat(rel); err == nil {
 		p.files[rel] = info
-		p.w.cache[rel] = seen{size: info.Size(), mtime: info.ModTime(), hash: hashOf(b)}
+		p.w.cache[rel] = seen{size: info.Size(), mtime: info.ModTime(), hash: hash}
 	}
-	return nil
+	return hash, nil
 }
 
 // sizeText writes a byte count as people read it: 10 GB, 256 MB.
