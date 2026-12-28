@@ -66,7 +66,7 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 		// it declared then.
 		row, found, err := h.Store.Get(r.Context(), owner, id)
 		if err != nil {
-			helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to reserve the upload")
+			helper.RespondServerError(w, err, "failed to reserve the upload")
 			return
 		}
 		if found {
@@ -91,7 +91,7 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 	// reservation the web never heard of counting toward the quota.
 	res, err := h.sign(r, owner, id, req.ContentType, req.Size, req.Poster != nil, posterSize(req.Request))
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to sign the upload")
+		helper.RespondServerError(w, err, "failed to sign the upload")
 		return
 	}
 	row, created, err := h.Store.Reserve(r.Context(), owner, id, req.Request, quota)
@@ -102,7 +102,7 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, offline.ErrIDTaken):
 		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	case err != nil:
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to reserve the upload")
+		helper.RespondServerError(w, err, "failed to reserve the upload")
 	case !created:
 		// A resend that raced the first send: sign for the row kept.
 		h.respond(w, r, http.StatusOK, row)
@@ -147,7 +147,7 @@ func (h *Handler) respond(w http.ResponseWriter, r *http.Request, status int, ro
 	}
 	res, err := h.sign(r, row.OwnerID, row.ID, row.ContentType, row.SizeBytes, row.PosterBytes.Valid, row.PosterBytes.Int64)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to sign the upload")
+		helper.RespondServerError(w, err, "failed to sign the upload")
 		return
 	}
 	helper.RespondJSON(w, status, res)

@@ -380,8 +380,8 @@ func TestAPushServiceThatIsDownGetsTheReminderOnceItIsBack(t *testing.T) {
 	if err := tick(t, svc, at); !errors.Is(err, reminder.ErrRetryLater) {
 		t.Fatalf("tick while down = %v, want ErrRetryLater", err)
 	}
-	if got := o.reminder(r.ID); got.NextFireAt == nil || got.LastDelivery != nil {
-		t.Fatalf("after the push service was down: %+v, want it put back", got)
+	if got := o.reminder(r.ID); got.NextFireAt == nil || got.LastDelivery == nil || got.LastDelivery.Error == nil {
+		t.Fatalf("after the push service was down: %+v, want it put back, saying why", got)
 	}
 	svc.answer(d.endpoint, http.StatusCreated)
 	if err := tick(t, svc, at.Add(time.Minute)); err != nil {

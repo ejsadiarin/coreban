@@ -107,7 +107,7 @@ func (h *Handler) respondError(w http.ResponseWriter, err error, msg string) boo
 		helper.RespondErrorJSON(w, http.StatusConflict,
 			fmt.Sprintf("you already have %d reminders, the most one owner may have; delete one first", h.Cap))
 	default:
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, msg)
+		helper.RespondServerError(w, err, msg)
 	}
 	return true
 }

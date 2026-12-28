@@ -33,7 +33,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := h.Store.Get(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to fetch alert settings")
+		helper.RespondServerError(w, err, "failed to fetch alert settings")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, v)
@@ -48,7 +48,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	// reset a setting it doesn't know.
 	req, err := h.Store.Get(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to fetch alert settings")
+		helper.RespondServerError(w, err, "failed to fetch alert settings")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -62,7 +62,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Store.Put(r.Context(), owner, v); err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to save alert settings")
+		helper.RespondServerError(w, err, "failed to save alert settings")
 		return
 	}
 	if h.Changed != nil {
@@ -70,7 +70,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := h.Store.Get(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to fetch alert settings")
+		helper.RespondServerError(w, err, "failed to fetch alert settings")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, saved)

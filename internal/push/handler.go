@@ -61,15 +61,15 @@ func (h *Handler) add(w http.ResponseWriter, r *http.Request) {
 	}
 	zone, err := h.Settings.Zone(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your timezone")
+		helper.RespondServerError(w, err, "failed to load your timezone")
 		return
 	}
 	if err := h.Settings.Ensure(r.Context(), owner, zone); err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to save the device")
+		helper.RespondServerError(w, err, "failed to save the device")
 		return
 	}
 	if err := h.Store.Put(r.Context(), owner, sub); err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to save the device")
+		helper.RespondServerError(w, err, "failed to save the device")
 		return
 	}
 	if h.Changed != nil {
@@ -92,7 +92,7 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.Store.Remove(r.Context(), owner, endpoint); err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to remove the device")
+		helper.RespondServerError(w, err, "failed to remove the device")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -108,15 +108,29 @@ type Source interface {
 const lateAfter = time.Minute
 
 // Run sleeps between dispatches: until the next occurrence's moment, a
-// wake, or at most maxIdle (a backstop for changes it was not woken for) —
-// never polling the database while there's nothing to send. After a failed
+// wake, or at most maxIdle (a backstop for changes it was not woken for).
+// After a failed
 // dispatch or lookup it retries in retryAfter; it never spins faster than
 // minWait.
+//
+// maxIdle is under lateAfter, so a reminder saved through another pod that
+// then dies is still sent on time by this one (coregateway#283, H9).
 const (
-	maxIdle    = time.Hour
+	maxIdle    = 30 * time.Second
 	retryAfter = 30 * time.Second
 	minWait    = time.Second
 )
+
+// How long an occurrence no target could take is tried again: a recurring
+// one until it is an hour late, a one-off for a day.
+const (
+	retryRecurring = time.Hour
+	retryOnce      = lateWindow
+)
+
+// MayNotHaveSent is what a reminder says from its claim until its send is
+// recorded: a dispatcher that dies in between can't say more.
+const MayNotHaveSent = "it may not have been sent: Core stopped while sending it"
 
 // Dispatcher sends reminders through a Notifier as their moments come.
 // Each occurrence is claimed (advanced past) in its own committed
@@ -231,19 +245,36 @@ func (d *Dispatcher) send(ctx context.Context, n Notification) {
 }
 
 // sendReminders sends every occurrence whose moment has come by the dispatcher's
-// now, one at a time. It stops at a send that ErrRetryLater says can't get
-// through yet, having put that occurrence back, and returns that error.
+// now, one at a time. One that ErrRetryLater says can't get through yet is
+// put back, and so are the rest of its owner's without trying: their targets
+// are the same, and other owners' reminders are waiting. It returns the first
+// such error once everything else has gone out.
 func (d *Dispatcher) sendReminders(ctx context.Context) error {
+	var waiting error
+	putBack := []uuid.UUID{}
+	unreachable := map[uuid.UUID]error{}
 	for {
 		now := d.now()
-		c, ok, err := d.claim(ctx, now)
-		if err != nil || !ok {
+		c, ok, err := d.claim(ctx, now, putBack)
+		if err != nil {
 			return err
+		}
+		if !ok {
+			return waiting
 		}
 		if !c.send {
 			continue
 		}
-		if err := d.deliver(ctx, c, now); err != nil {
+		err = d.deliver(ctx, c, now, unreachable[c.owner])
+		if errors.Is(err, ErrRetryLater) {
+			putBack = append(putBack, c.id)
+			unreachable[c.owner] = err
+			if waiting == nil {
+				waiting = err
+			}
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -262,6 +293,8 @@ type claimed struct {
 	at      time.Time
 	once    bool
 	send    bool
+	// next is where the claim left the reminder; invalid for a one-off.
+	next pgtype.Timestamptz
 }
 
 // claim takes the earliest reminder due for attention and advances it past
@@ -269,12 +302,12 @@ type claimed struct {
 // has nothing after it. A recurring reminder skips occurrences missed by
 // more than lateAfter and moves to the next one; that is the one sent if
 // its moment has come.
-func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, error) {
+func (d *Dispatcher) claim(ctx context.Context, now time.Time, putBack []uuid.UUID) (claimed, bool, error) {
 	var c claimed
 	found := false
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		row, err := q.ClaimOccurrence(ctx, timestamptz(now))
+		row, err := q.ClaimOccurrence(ctx, dbgen.ClaimOccurrenceParams{Now: timestamptz(now), PutBack: putBack})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -296,6 +329,7 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 		// archived) is skipped like a missed one: advanced past, not sent.
 		if !row.Rrule.Valid {
 			c.once, c.send = true, !row.Paused
+			advance.ClaimedAt = timestamptz(c.at)
 		} else {
 			r, err := parseRule(row.Rrule.String, row.LocalStart.Time)
 			if err != nil {
@@ -308,14 +342,19 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 			// (coreban#68: the claim commits before the send, the delivery
 			// record only after).
 			// A reminder made offline sends its stored time late, once
-			// (send_late, ADR-0007).
+			// (send_late, ADR-0007), and so does an occurrence put back
+			// because no target took it: its own failed try is the last one
+			// claimed, and mustn't move it on.
 			from := now.Add(-lateAfter)
-			if row.NextTz.String == row.Timezone && (row.NextFireAt.Time.After(from) || row.SendLate) {
+			sameZone := row.NextTz.String == row.Timezone
+			if sameZone && (row.NextFireAt.Time.After(from) || row.SendLate) {
 				from = row.NextFireAt.Time
 			}
-			for _, last := range []pgtype.Timestamptz{row.LastDeliveryAt, row.LastClaimedAt} {
-				if last.Valid && !from.After(last.Time) {
-					from = last.Time.Add(time.Second)
+			if !sameZone || !row.SendLate {
+				for _, last := range []pgtype.Timestamptz{row.LastDeliveryAt, row.LastClaimedAt} {
+					if last.Valid && !from.After(last.Time) {
+						from = last.Time.Add(time.Second)
+					}
 				}
 			}
 			c.at = r.next(from, loc)
@@ -328,6 +367,14 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 			advance.NextFireAt = timestamptz(next)
 			advance.NextTz = pgtype.Text{String: row.Timezone, Valid: true}
 		}
+		c.next = advance.NextFireAt
+		if c.send {
+			late := now.Sub(c.at) > lateAfter
+			advance.Sending, advance.Now, advance.Late = pgtype.Text{String: MayNotHaveSent, Valid: true}, timestamptz(now), late
+			if err := keep(ctx, tx, c, now, late); err != nil {
+				return err
+			}
+		}
 		if err := q.AdvanceReminder(ctx, advance); err != nil {
 			return fmt.Errorf("advance reminder: %w", err)
 		}
@@ -337,28 +384,38 @@ func (d *Dispatcher) claim(ctx context.Context, now time.Time) (claimed, bool, e
 }
 
 // keep records a reminder going out in its owner's messages, once per
-// occurrence however often the send is retried. A failure never stops it.
-func (d *Dispatcher) keep(ctx context.Context, n Notification, now time.Time) {
-	m := message.New{Owner: n.Owner, Kind: message.Reminder, Title: n.Message, ReminderID: n.Reminder, At: n.At, Created: now}
-	if n.Late {
-		m.Body = "It was set for " + n.At.Format("Mon 2 Jan 15:04") + "."
+// occurrence however often the send is retried, in the claim's transaction:
+// one that is lost while being sent is still found in Core. A failure to keep
+// it never stops the reminder.
+func keep(ctx context.Context, tx pgx.Tx, c claimed, now time.Time, late bool) error {
+	m := message.New{Owner: c.owner, Kind: message.Reminder, Title: c.message, ReminderID: c.id, At: c.at, Created: now}
+	if late {
+		m.Body = "It was set for " + c.at.Format("Mon 2 Jan 15:04") + "."
 	}
-	if n.Card != nil {
-		m.CardID = n.Card.ID
+	if c.card != nil {
+		m.CardID = c.card.ID
 	}
-	if _, err := message.Add(ctx, d.pool, m); err != nil && !message.NoTable(err) {
-		slog.Warn("reminders: can't keep the message", "reminder", n.Reminder, "error", err)
+	// A savepoint: a failed insert would otherwise end the claim with it.
+	err := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+		_, err := message.Add(ctx, sp, m)
+		return err
+	})
+	if err != nil && ctx.Err() == nil && !message.NoTable(err) {
+		slog.Warn("reminders: can't keep the message", "reminder", c.id, "error", err)
 	}
+	return ctx.Err()
 }
 
 // deliver sends a claimed occurrence and records how it went. A send that
-// may get through later is put back (and its error returned); any other
-// failure is recorded, not retried.
+// may get through later is recorded too, then put back and its error
+// returned, until it is too old (retryRecurring, retryOnce); any other
+// failure is recorded, not retried. unreachable, when set, is why this
+// owner's targets just failed: it stands for this send's try.
 //
 // The claim is already committed, so stopping half way would lose the
 // occurrence: deliver ignores ctx ending (SIGTERM) and finishes. Every
 // target's client has its own timeout, so it can't hold shutdown for long.
-func (d *Dispatcher) deliver(ctx context.Context, c claimed, now time.Time) error {
+func (d *Dispatcher) deliver(ctx context.Context, c claimed, now time.Time, unreachable error) error {
 	ctx = context.WithoutCancel(ctx)
 	late := now.Sub(c.at) > lateAfter
 	rec := dbgen.RecordDeliveryParams{ID: c.id, At: timestamptz(now), Late: late}
@@ -377,23 +434,27 @@ func (d *Dispatcher) deliver(ctx context.Context, c claimed, now time.Time) erro
 	if alerts.CoreURL != nil {
 		n.CoreURL = *alerts.CoreURL
 	}
-	d.keep(ctx, n, now)
 	err = nil
-	if n.Level != alert.Silent {
+	switch {
+	case n.Level == alert.Silent:
+	case unreachable != nil:
+		err = unreachable
+	default:
 		err = d.notifier.Notify(ctx, n)
 	}
-	if errors.Is(err, ErrRetryLater) {
-		// A one-off was advanced to nothing (NULL); put it back unless the
-		// owner has rescheduled it since. A recurring occurrence is let go,
-		// like any other it misses.
-		if c.once {
-			if rerr := dbgen.New(d.pool).RestoreReminder(ctx, dbgen.RestoreReminderParams{
-				ID: c.id, Occurrence: timestamptz(c.at),
-			}); rerr != nil {
+	window := retryRecurring
+	if c.once {
+		window = retryOnce
+	}
+	if errors.Is(err, ErrRetryLater) && now.Sub(c.at) < window {
+		rec.Error = pgtype.Text{String: err.Error(), Valid: true}
+		return errors.Join(err, pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			q := dbgen.New(tx)
+			if rerr := q.RestoreReminder(ctx, dbgen.RestoreReminderParams{ID: c.id, Occurrence: timestamptz(c.at), Next: c.next}); rerr != nil {
 				return fmt.Errorf("put back %s: %w", c.id, rerr)
 			}
-		}
-		return err
+			return q.RecordDelivery(ctx, rec)
+		}))
 	}
 	if err != nil {
 		slog.Warn("reminders: send failed", "reminder", c.id, "error", err)

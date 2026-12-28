@@ -103,12 +103,17 @@ func rowOfNew(s Schedule, v view, made time.Time) (row scheduleRow, sendLate boo
 
 // rowOfEdit stores s as an edit made at made sets it, arriving when v
 // sees it: a recurring rule starts on the day it was made, and a one-off
-// whose time has passed by v's moment is kept but not sent, since an edit
-// never sends late (it may re-arm a reminder already sent).
-func rowOfEdit(s Schedule, v view, made time.Time) scheduleRow {
+// whose time passed while the edit waited to sync is sent late, once, within
+// lateWindow, like a new one (coregateway#277). It is kept but not sent when
+// the time was past as the edit was made, or when that moment has been
+// claimed or sent (sent, the last one that was): the Outbox may bring the
+// same edit twice.
+func rowOfEdit(s Schedule, v view, made time.Time, sent pgtype.Timestamptz) scheduleRow {
 	if s.Kind == KindOnce {
 		row := rowOf(s, v)
-		if !s.At.After(v.now) {
+		passed := !s.At.After(v.now)
+		waited := made.Before(*s.At) && s.At.After(v.now.Add(-lateWindow))
+		if passed && (!waited || (sent.Valid && !sent.Time.Before(*s.At))) {
 			row.next = pgtype.Timestamptz{}
 		}
 		return row
@@ -364,14 +369,14 @@ type Edit struct {
 func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit, v view) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		raw, err := q.LockReminderEdits(ctx, dbgen.LockReminderEditsParams{ID: id, OwnerID: owner})
+		old, err := q.LockReminderEdits(ctx, dbgen.LockReminderEditsParams{ID: id, OwnerID: owner})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		times, err := offline.ParseEditTimes(raw)
+		times, err := offline.ParseEditTimes(old.FieldEditedAt)
 		if err != nil {
 			return err
 		}
@@ -384,7 +389,7 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit, v view) e
 			e.Schedule, e.SetCard = nil, false
 		}
 		if e.Schedule != nil && times.Apply(fieldSchedule, e.EditedAt) {
-			row := rowOfEdit(*e.Schedule, v, e.EditedAt)
+			row := rowOfEdit(*e.Schedule, v, e.EditedAt, old.LastSentAt)
 			p.SetSchedule = true
 			p.StartsAt, p.Rrule, p.LocalStart, p.NextFireAt, p.NextTz = row.startsAt, row.rrule, row.localStart, row.next, row.nextTZ
 		}

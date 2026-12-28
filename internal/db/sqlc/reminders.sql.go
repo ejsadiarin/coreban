@@ -15,24 +15,35 @@ import (
 const advanceReminder = `-- name: AdvanceReminder :exec
 UPDATE reminders
 SET next_fire_at = $1, next_tz = $2, send_late = false,
-    last_claimed_at = COALESCE($3, last_claimed_at)
-WHERE id = $4
+    last_claimed_at = COALESCE($3, last_claimed_at),
+    last_delivery_at = CASE WHEN $4::text IS NULL THEN last_delivery_at ELSE $5::timestamptz END,
+    last_delivery_late = CASE WHEN $4::text IS NULL THEN last_delivery_late ELSE $6::boolean END,
+    last_delivery_error = COALESCE($4::text, last_delivery_error)
+WHERE id = $7
 `
 
 type AdvanceReminderParams struct {
 	NextFireAt pgtype.Timestamptz `json:"next_fire_at"`
 	NextTz     pgtype.Text        `json:"next_tz"`
 	ClaimedAt  pgtype.Timestamptz `json:"claimed_at"`
+	Sending    pgtype.Text        `json:"sending"`
+	Now        pgtype.Timestamptz `json:"now"`
+	Late       bool               `json:"late"`
 	ID         uuid.UUID          `json:"id"`
 }
 
 // Claiming an occurrence uses up a late send. claimed_at, when set, is the
-// occurrence claimed for sending (or skipped as paused).
+// occurrence claimed for sending (or skipped as paused). sending, when set,
+// is what the reminder says of this send until RecordDelivery: whoever dies
+// in between leaves it behind (coregateway#277).
 func (q *Queries) AdvanceReminder(ctx context.Context, arg AdvanceReminderParams) error {
 	_, err := q.db.Exec(ctx, advanceReminder,
 		arg.NextFireAt,
 		arg.NextTz,
 		arg.ClaimedAt,
+		arg.Sending,
+		arg.Now,
+		arg.Late,
 		arg.ID,
 	)
 	return err
@@ -51,10 +62,16 @@ LEFT JOIN cards k ON k.id = r.card_id
 LEFT JOIN columns c ON c.id = k.column_id
 WHERE (s.ntfy_topic IS NOT NULL OR EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.owner_id = r.owner_id))
   AND (r.next_fire_at <= $1 OR r.next_tz <> s.timezone)
+  AND r.id <> ALL($2::uuid[])
 ORDER BY r.next_fire_at, r.id
 LIMIT 1
 FOR UPDATE OF r SKIP LOCKED
 `
+
+type ClaimOccurrenceParams struct {
+	Now     pgtype.Timestamptz `json:"now"`
+	PutBack []uuid.UUID        `json:"put_back"`
+}
 
 type ClaimOccurrenceRow struct {
 	ID             uuid.UUID          `json:"id"`
@@ -83,8 +100,9 @@ type ClaimOccurrenceRow struct {
 // paused: its card is completed (Done) or archived, so this occurrence is
 // skipped, not sent. done_column_id: the card's board's first Done column,
 // which a notification's Done action moves the card to (coreban#57).
-func (q *Queries) ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (ClaimOccurrenceRow, error) {
-	row := q.db.QueryRow(ctx, claimOccurrence, now)
+// put_back: the ones this dispatch tried already and put back.
+func (q *Queries) ClaimOccurrence(ctx context.Context, arg ClaimOccurrenceParams) (ClaimOccurrenceRow, error) {
+	row := q.db.QueryRow(ctx, claimOccurrence, arg.Now, arg.PutBack)
 	var i ClaimOccurrenceRow
 	err := row.Scan(
 		&i.ID,
@@ -389,7 +407,7 @@ func (q *Queries) LockOwnerReminders(ctx context.Context, ownerID uuid.UUID) err
 }
 
 const lockReminderEdits = `-- name: LockReminderEdits :one
-SELECT field_edited_at
+SELECT field_edited_at, GREATEST(last_claimed_at, last_delivery_at)::timestamptz AS last_sent_at
 FROM reminders
 WHERE id = $1 AND owner_id = $2
 FOR UPDATE
@@ -400,12 +418,18 @@ type LockReminderEditsParams struct {
 	OwnerID uuid.UUID `json:"owner_id"`
 }
 
-// The reminder as an edit merges into it, held for the transaction.
-func (q *Queries) LockReminderEdits(ctx context.Context, arg LockReminderEditsParams) ([]byte, error) {
+type LockReminderEditsRow struct {
+	FieldEditedAt []byte             `json:"field_edited_at"`
+	LastSentAt    pgtype.Timestamptz `json:"last_sent_at"`
+}
+
+// The reminder as an edit merges into it, held for the transaction, with
+// the last occurrence claimed or sent.
+func (q *Queries) LockReminderEdits(ctx context.Context, arg LockReminderEditsParams) (LockReminderEditsRow, error) {
 	row := q.db.QueryRow(ctx, lockReminderEdits, arg.ID, arg.OwnerID)
-	var field_edited_at []byte
-	err := row.Scan(&field_edited_at)
-	return field_edited_at, err
+	var i LockReminderEditsRow
+	err := row.Scan(&i.FieldEditedAt, &i.LastSentAt)
+	return i, err
 }
 
 const recordDelivery = `-- name: RecordDelivery :exec
@@ -434,19 +458,24 @@ func (q *Queries) RecordDelivery(ctx context.Context, arg RecordDeliveryParams) 
 }
 
 const restoreReminder = `-- name: RestoreReminder :exec
-UPDATE reminders SET next_fire_at = $1
-WHERE id = $2 AND rrule IS NULL AND next_fire_at IS NULL
+UPDATE reminders SET next_fire_at = $1, send_late = rrule IS NOT NULL
+WHERE id = $2
+  AND (rrule IS NULL) = ($3::timestamptz IS NULL)
+  AND next_fire_at IS NOT DISTINCT FROM $3::timestamptz
 `
 
 type RestoreReminderParams struct {
 	Occurrence pgtype.Timestamptz `json:"occurrence"`
 	ID         uuid.UUID          `json:"id"`
+	Next       pgtype.Timestamptz `json:"next"`
 }
 
 // Puts back an occurrence a send could not deliver yet, unless the owner
-// has rescheduled the reminder since it was claimed.
+// has rescheduled the reminder since it was claimed: next is where the claim
+// left it, NULL for a one-off. send_late has a recurring one sent for that
+// occurrence, not moved past it.
 func (q *Queries) RestoreReminder(ctx context.Context, arg RestoreReminderParams) error {
-	_, err := q.db.Exec(ctx, restoreReminder, arg.Occurrence, arg.ID)
+	_, err := q.db.Exec(ctx, restoreReminder, arg.Occurrence, arg.ID, arg.Next)
 	return err
 }
 

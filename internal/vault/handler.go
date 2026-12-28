@@ -76,7 +76,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := h.read(r, owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to read the vault")
+		helper.RespondServerError(w, err, "failed to read the vault")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -162,7 +162,7 @@ func (h *Handler) set(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to change the vault")
+		helper.RespondServerError(w, err, "failed to change the vault")
 		return
 	}
 	if !auth.HasScope(r.Context(), "admin") {
@@ -171,7 +171,7 @@ func (h *Handler) set(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := h.read(r, owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to read the vault")
+		helper.RespondServerError(w, err, "failed to read the vault")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, s)
@@ -198,7 +198,7 @@ func (h *Handler) freeName(w http.ResponseWriter, r *http.Request) {
 	base := strings.TrimSuffix(name, ext)
 	names, err := dbgen.New(h.Pool).AttachmentNamesFrom(r.Context(), dbgen.AttachmentNamesFromParams{Owner: owner, Prefix: base})
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to read the vault's names")
+		helper.RespondServerError(w, err, "failed to read the vault's names")
 		return
 	}
 	taken := make(map[string]bool, len(names))

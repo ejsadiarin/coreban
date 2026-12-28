@@ -284,7 +284,7 @@ func (h *Handler) editCard(w http.ResponseWriter, r *http.Request) {
 	if len(req.Due) > 0 {
 		loc, err := h.Settings.Zone(r.Context(), owner)
 		if err != nil {
-			helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your timezone")
+			helper.RespondServerError(w, err, "failed to load your timezone")
 			return
 		}
 		due, err := parseDue(req.Due, loc)

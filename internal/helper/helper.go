@@ -47,3 +47,11 @@ func ResolveTargetUser(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool)
 	}
 	return GetUserID(w, r)
 }
+
+// RespondServerError answers 500 with msg and logs why, with the request's id,
+// so the gateway's log line for it leads to the cause (coregateway#283, F9).
+// Journal handlers don't use it: their errors can name files.
+func RespondServerError(w http.ResponseWriter, err error, msg string) {
+	slog.Error("request failed", "request_id", w.Header().Get("X-Request-ID"), "answer", msg, "error", err)
+	RespondErrorJSON(w, http.StatusInternalServerError, msg)
+}

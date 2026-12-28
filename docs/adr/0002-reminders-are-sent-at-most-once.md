@@ -11,3 +11,13 @@ We rejected send-then-record (at-least-once): a crash after the send re-sends on
 An owner may have several notification targets: their ntfy topic and each device subscribed to Web Push (coreban#56). The occurrence is still claimed once, then sent to every target in turn. If any target took it, it counts as sent and is recorded without an error; a target that failed is logged and not retried, since putting the occurrence back would send it a second time to the ones that took it. Only when no target took it, and one may later (ntfy or a push service unreachable or answering 5xx/429), is a one-off put back as before. When every target refused, `last_delivery.error` names each one's reason.
 
 We rejected tracking delivery per target (a row per occurrence and target, retrying only the ones that failed): it needs a table of pending sends for what is, on a homelab, a rare partial outage, and a reminder that already reached one of the owner's targets has done its job. A partial failure is not written to `last_delivery.error`: the web reads any error there as the reminder not sent.
+
+## Amendment (2026-12-28): nothing is lost without saying so
+
+Still at most once, but three gaps are closed (coregateway#273, #277, #283):
+
+- **The claim says so.** The transaction that claims an occurrence also keeps its message and sets `last_delivery.error` to "it may not have been sent: Core stopped while sending it". Recording the send replaces it. A dispatcher that dies in between leaves it behind, so a lost reminder no longer reads as finished.
+- **A recurring occurrence is put back too**, while it is less than an hour late, when no target could take it: none took it, so trying again can't repeat it. A one-off is tried for a day, then given up. Each failed try is recorded, so the list says why.
+- **One owner's unreachable target holds nobody else up.** The rest of that owner's due reminders are put back without a try, and the dispatcher carries on with other owners'.
+
+The dispatcher also looks at the database at least every 30 seconds, not every hour: a reminder saved through another pod that then dies is still on time. The hour was for a database billed by compute time (coregateway ADR-0007), which ended with its ADR-0010.

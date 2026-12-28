@@ -17,8 +17,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: LockReminderEdits :one
--- The reminder as an edit merges into it, held for the transaction.
-SELECT field_edited_at
+-- The reminder as an edit merges into it, held for the transaction, with
+-- the last occurrence claimed or sent.
+SELECT field_edited_at, GREATEST(last_claimed_at, last_delivery_at)::timestamptz AS last_sent_at
 FROM reminders
 WHERE id = $1 AND owner_id = $2
 FOR UPDATE;
@@ -86,6 +87,7 @@ DELETE FROM reminders WHERE id = $1 AND owner_id = $2;
 -- paused: its card is completed (Done) or archived, so this occurrence is
 -- skipped, not sent. done_column_id: the card's board's first Done column,
 -- which a notification's Done action moves the card to (coreban#57).
+-- put_back: the ones this dispatch tried already and put back.
 SELECT r.id, r.owner_id, r.message, r.rrule, r.local_start, r.next_fire_at, r.next_tz, r.last_delivery_at, r.last_claimed_at, r.send_late,
        r.card_id, k.board_id AS card_board_id,
        (SELECT d.id FROM columns d WHERE d.board_id = k.board_id AND d.status = 'done'
@@ -98,23 +100,33 @@ LEFT JOIN cards k ON k.id = r.card_id
 LEFT JOIN columns c ON c.id = k.column_id
 WHERE (s.ntfy_topic IS NOT NULL OR EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.owner_id = r.owner_id))
   AND (r.next_fire_at <= sqlc.arg(now) OR r.next_tz <> s.timezone)
+  AND r.id <> ALL(sqlc.arg(put_back)::uuid[])
 ORDER BY r.next_fire_at, r.id
 LIMIT 1
 FOR UPDATE OF r SKIP LOCKED;
 
 -- name: AdvanceReminder :exec
 -- Claiming an occurrence uses up a late send. claimed_at, when set, is the
--- occurrence claimed for sending (or skipped as paused).
+-- occurrence claimed for sending (or skipped as paused). sending, when set,
+-- is what the reminder says of this send until RecordDelivery: whoever dies
+-- in between leaves it behind (coregateway#277).
 UPDATE reminders
 SET next_fire_at = sqlc.narg(next_fire_at), next_tz = sqlc.narg(next_tz), send_late = false,
-    last_claimed_at = COALESCE(sqlc.narg(claimed_at), last_claimed_at)
+    last_claimed_at = COALESCE(sqlc.narg(claimed_at), last_claimed_at),
+    last_delivery_at = CASE WHEN sqlc.narg(sending)::text IS NULL THEN last_delivery_at ELSE sqlc.arg(now)::timestamptz END,
+    last_delivery_late = CASE WHEN sqlc.narg(sending)::text IS NULL THEN last_delivery_late ELSE sqlc.arg(late)::boolean END,
+    last_delivery_error = COALESCE(sqlc.narg(sending)::text, last_delivery_error)
 WHERE id = sqlc.arg(id);
 
 -- name: RestoreReminder :exec
 -- Puts back an occurrence a send could not deliver yet, unless the owner
--- has rescheduled the reminder since it was claimed.
-UPDATE reminders SET next_fire_at = sqlc.arg(occurrence)
-WHERE id = sqlc.arg(id) AND rrule IS NULL AND next_fire_at IS NULL;
+-- has rescheduled the reminder since it was claimed: next is where the claim
+-- left it, NULL for a one-off. send_late has a recurring one sent for that
+-- occurrence, not moved past it.
+UPDATE reminders SET next_fire_at = sqlc.arg(occurrence), send_late = rrule IS NOT NULL
+WHERE id = sqlc.arg(id)
+  AND (rrule IS NULL) = (sqlc.narg(next)::timestamptz IS NULL)
+  AND next_fire_at IS NOT DISTINCT FROM sqlc.narg(next)::timestamptz;
 
 -- name: RecordDelivery :exec
 UPDATE reminders

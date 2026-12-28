@@ -81,7 +81,7 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 	caller, _ := auth.UserIDFromContext(r.Context())
 	p, err := h.Store.Feed(r.Context(), owner, span, owner == caller)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load the feed")
+		helper.RespondServerError(w, err, "failed to load the feed")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, p)
@@ -151,12 +151,12 @@ func (h *Handler) days(w http.ResponseWriter, r *http.Request) {
 	}
 	loc, err := h.Zones.Zone(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to read your timezone")
+		helper.RespondServerError(w, err, "failed to read your timezone")
 		return
 	}
 	days, err := h.Store.Days(r.Context(), owner, loc, first, last)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to list the days with notes")
+		helper.RespondServerError(w, err, "failed to list the days with notes")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, map[string][]string{"days": days})
@@ -377,7 +377,7 @@ func (h *Handler) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	created, moved, err := h.Store.Sync(r.Context(), owner, req.Timezone, records)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to sync budget notes")
+		helper.RespondServerError(w, err, "failed to sync budget notes")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, syncResponse{Created: created, Moved: moved})
@@ -442,7 +442,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.Store.Search(r.Context(), owner, words, records, span)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to search the feed")
+		helper.RespondServerError(w, err, "failed to search the feed")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, p)
@@ -538,7 +538,7 @@ func (h *Handler) conflicts(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := h.Store.Conflicts(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to list conflict copies")
+		helper.RespondServerError(w, err, "failed to list conflict copies")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, list)
@@ -664,7 +664,7 @@ func respondStoreError(w http.ResponseWriter, err error, msg string) bool {
 	case errors.Is(err, ErrTakesNoSnapshot):
 		helper.RespondErrorJSON(w, http.StatusConflict, "only an expense or income note takes a snapshot")
 	default:
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, msg)
+		helper.RespondServerError(w, err, msg)
 	}
 	return true
 }

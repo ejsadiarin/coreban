@@ -63,7 +63,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := h.Store.Get(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to fetch settings")
+		helper.RespondServerError(w, err, "failed to fetch settings")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, v)
@@ -87,7 +87,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	}
 	zone, err := h.Store.Zone(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your timezone")
+		helper.RespondServerError(w, err, "failed to load your timezone")
 		return
 	}
 	switch err := h.Store.Put(r.Context(), owner, v, zone); {
@@ -95,13 +95,13 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusConflict, "ntfy_topic is already in use; choose another name")
 		return
 	case err != nil:
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to save settings")
+		helper.RespondServerError(w, err, "failed to save settings")
 		return
 	}
 	h.changed()
 	saved, err := h.Store.Get(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to fetch settings")
+		helper.RespondServerError(w, err, "failed to fetch settings")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, saved)

@@ -51,7 +51,7 @@ func (h *Handler) Money(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to keep the message")
+		helper.RespondServerError(w, err, "failed to keep the message")
 		return
 	}
 	// Kept either way: what follows only decides whether a phone hears it.

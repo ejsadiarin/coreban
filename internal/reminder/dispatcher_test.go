@@ -242,8 +242,8 @@ func TestAReminderNtfyCouldNotTakeYetIsSentOnceItCan(t *testing.T) {
 	if err := d.Tick(ctx); !errors.Is(err, reminder.ErrRetryLater) {
 		t.Fatalf("tick while ntfy is unreachable = %v, want ErrRetryLater", err)
 	}
-	if r := o.list()[0]; r.NextFireAt == nil || r.LastDelivery != nil {
-		t.Fatalf("after ntfy was unreachable: %+v, want it still pending", r)
+	if r := o.list()[0]; r.NextFireAt == nil || r.LastDelivery == nil || r.LastDelivery.Error == nil {
+		t.Fatalf("after ntfy was unreachable: %+v, want it still pending, saying why", r)
 	}
 
 	n := &inbox{}

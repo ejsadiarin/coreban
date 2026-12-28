@@ -71,7 +71,7 @@ func failed(w http.ResponseWriter, err error, msg string) bool {
 	case errors.Is(err, ErrCapReached), errors.Is(err, offline.ErrIDTaken):
 		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	default:
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, msg)
+		helper.RespondServerError(w, err, msg)
 	}
 	return true
 }

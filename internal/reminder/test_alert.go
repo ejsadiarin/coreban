@@ -42,12 +42,12 @@ func (h *Handler) test(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := h.Settings.Get(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your notification target")
+		helper.RespondServerError(w, err, "failed to load your notification target")
 		return
 	}
 	alerts, err := (&alert.Store{Pool: h.Settings.Pool}).Get(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your alert settings")
+		helper.RespondServerError(w, err, "failed to load your alert settings")
 		return
 	}
 	n := Notification{

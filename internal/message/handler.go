@@ -52,12 +52,12 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	loc, err := h.Zones.Zone(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to list messages")
+		helper.RespondServerError(w, err, "failed to list messages")
 		return
 	}
 	messages, unread, err := h.Store.List(r.Context(), owner, limit, h.Now(), loc)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to list messages")
+		helper.RespondServerError(w, err, "failed to list messages")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, map[string]any{"messages": messages, "unread": unread})
@@ -81,7 +81,7 @@ func (h *Handler) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Store.Read(r.Context(), owner, req.IDs, h.Now()); err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to mark messages read")
+		helper.RespondServerError(w, err, "failed to mark messages read")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

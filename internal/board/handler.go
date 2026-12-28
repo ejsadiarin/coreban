@@ -33,7 +33,7 @@ type zoned[T any] interface {
 func respondZoned[T zoned[T]](h *Handler, w http.ResponseWriter, r *http.Request, owner uuid.UUID, status int, v T) {
 	loc, err := h.Settings.Zone(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to load your timezone")
+		helper.RespondServerError(w, err, "failed to load your timezone")
 		return
 	}
 	helper.RespondJSON(w, status, v.inZone(loc))
@@ -61,7 +61,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	boards, err := h.Store.List(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to list boards")
+		helper.RespondServerError(w, err, "failed to list boards")
 		return
 	}
 	helper.RespondJSON(w, http.StatusOK, boards)
@@ -310,7 +310,7 @@ func respondStoreError(w http.ResponseWriter, err error, msg string) bool {
 	case errors.Is(err, offline.ErrIDTaken):
 		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	default:
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, msg)
+		helper.RespondServerError(w, err, msg)
 	}
 	return true
 }

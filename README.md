@@ -154,6 +154,10 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   reminders stay quiet while it is Done or archived and carry on after.
 - Missed one-offs arrive once, marked late; missed recurring occurrences
   are skipped, never replayed. Nothing is ever sent twice (ADR-0002).
+- When no target can take one (ntfy down, say), it is tried every 30 seconds:
+  a recurring one until it is an hour late, a one-off for a day. The list
+  says why meanwhile, and says "may not have been sent" when coreban stopped
+  while sending it.
 - Sent at the owner's **alert level**, Emergency by default, with optional
   quiet hours ([Alert levels](#alert-levels)).
 - A per-owner cap (`REMINDER_CAP`) keeps one account from flooding ntfy
@@ -387,7 +391,8 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   before it synced is sent once, late, on the dispatcher's next pass if
   that time passed less than 24 hours ago, and otherwise saved without
   sending for that time (for a recurring reminder, its first time after
-  it was made; ADR-0002 still holds). An edit never sends late. A card_id
+  it was made; ADR-0002 still holds). An edit that moves a one-off does the
+  same; one that changes a recurring reminder goes on from its next time. A card_id
   that isn't one of the caller's cards (gone, or someone else's) is 404.
 - Quests take `id` and `edited_at` the same way, with an edit time per field
   (the amount, its unit and its step are one field) and one per day's

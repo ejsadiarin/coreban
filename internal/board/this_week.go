@@ -78,7 +78,7 @@ func (h *Handler) thisWeek(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := h.Store.ThisWeek(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to read this week")
+		helper.RespondServerError(w, err, "failed to read this week")
 		return
 	}
 	respondZoned(h, w, r, owner, http.StatusOK, t)

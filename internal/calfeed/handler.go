@@ -203,7 +203,7 @@ func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
 	}
 	zone, err := h.Zones.Zone(r.Context(), owner)
 	if err != nil {
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "failed to read your timezone")
+		helper.RespondServerError(w, err, "failed to read your timezone")
 		return
 	}
 	events, err := h.Store.Events(r.Context(), owner, from, to, zone)
@@ -287,7 +287,7 @@ func respondError(w http.ResponseWriter, err error, msg string) bool {
 	case errors.Is(err, ErrTooMany), errors.Is(err, offline.ErrIDTaken):
 		helper.RespondErrorJSON(w, http.StatusConflict, err.Error())
 	default:
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, msg)
+		helper.RespondServerError(w, err, msg)
 	}
 	return true
 }

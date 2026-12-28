@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"net/http"
@@ -116,10 +117,12 @@ func requestIDMiddleware(next http.Handler) http.Handler {
 func slogMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		next.ServeHTTP(ww, r)
 		slog.Info("request",
 			"method", r.Method,
 			"path", r.URL.Path,
+			"status", cmp.Or(ww.Status(), http.StatusOK),
 			"request_id", w.Header().Get("X-Request-ID"),
 			"duration_ms", time.Since(start).Milliseconds(),
 		)

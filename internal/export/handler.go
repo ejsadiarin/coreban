@@ -67,7 +67,7 @@ func (h *Handler) media(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		slog.Error("export.media: lookup failed", "error", err, "owner", owner)
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "couldn't read this file")
+		helper.RespondServerError(w, err, "couldn't read this file")
 		return
 	}
 	key := attachment.Key(owner, a.ID)
@@ -81,7 +81,7 @@ func (h *Handler) media(w http.ResponseWriter, r *http.Request) {
 	body, size, contentType, ok, err := h.Store.Bucket.Open(r.Context(), key)
 	if err != nil {
 		slog.Error("export.media: open failed", "error", err, "key", key)
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "couldn't read this file")
+		helper.RespondServerError(w, err, "couldn't read this file")
 		return
 	}
 	if !ok {
@@ -118,7 +118,7 @@ func (h *Handler) export(w http.ResponseWriter, r *http.Request) {
 	part, err := h.Store.Export(r.Context(), owner, secrets)
 	if err != nil {
 		slog.Error("export: failed", "error", err, "owner", owner)
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "couldn't export your kanban data")
+		helper.RespondServerError(w, err, "couldn't export your kanban data")
 		return
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="`+fileName(r, h.Store.now())+`"`)
@@ -194,7 +194,7 @@ func (h *Handler) importPart(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		slog.Error("import: failed", "error", err, "owner", owner)
-		helper.RespondErrorJSON(w, http.StatusInternalServerError, "couldn't import your kanban data")
+		helper.RespondServerError(w, err, "couldn't import your kanban data")
 		return
 	}
 	status := http.StatusOK

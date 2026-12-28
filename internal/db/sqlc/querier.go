@@ -25,7 +25,9 @@ type Querier interface {
 	// after the ones it holds (from), in the order the ids were given.
 	AddToNote(ctx context.Context, arg AddToNoteParams) (int64, error)
 	// Claiming an occurrence uses up a late send. claimed_at, when set, is the
-	// occurrence claimed for sending (or skipped as paused).
+	// occurrence claimed for sending (or skipped as paused). sending, when set,
+	// is what the reminder says of this send until RecordDelivery: whoever dies
+	// in between leaves it behind (coregateway#277).
 	AdvanceReminder(ctx context.Context, arg AdvanceReminderParams) error
 	ApplyLabel(ctx context.Context, arg ApplyLabelParams) error
 	ArchiveCard(ctx context.Context, id uuid.UUID) error
@@ -75,7 +77,8 @@ type Querier interface {
 	// paused: its card is completed (Done) or archived, so this occurrence is
 	// skipped, not sent. done_column_id: the card's board's first Done column,
 	// which a notification's Done action moves the card to (coreban#57).
-	ClaimOccurrence(ctx context.Context, now pgtype.Timestamptz) (ClaimOccurrenceRow, error)
+	// put_back: the ones this dispatch tried already and put back.
+	ClaimOccurrence(ctx context.Context, arg ClaimOccurrenceParams) (ClaimOccurrenceRow, error)
 	// Decides a date's messages for this dispatcher alone (0 rows: another has).
 	// A null day leaves that one as it is.
 	ClaimQuestAlerts(ctx context.Context, arg ClaimQuestAlertsParams) (int64, error)
@@ -366,8 +369,9 @@ type Querier interface {
 	// check and the insert can't interleave.
 	LockOwnerReminders(ctx context.Context, ownerID uuid.UUID) error
 	LockQuest(ctx context.Context, arg LockQuestParams) (Quest, error)
-	// The reminder as an edit merges into it, held for the transaction.
-	LockReminderEdits(ctx context.Context, arg LockReminderEditsParams) ([]byte, error)
+	// The reminder as an edit merges into it, held for the transaction, with
+	// the last occurrence claimed or sent.
+	LockReminderEdits(ctx context.Context, arg LockReminderEditsParams) (LockReminderEditsRow, error)
 	// The owner's note a reply answers, held until the reply is in so it
 	// can't be deleted meanwhile; reports whether it is archived.
 	LockReplyTarget(ctx context.Context, arg LockReplyTargetParams) (interface{}, error)
@@ -517,7 +521,9 @@ type Querier interface {
 	// Back to the bottom of its column.
 	RestoreCard(ctx context.Context, id uuid.UUID) error
 	// Puts back an occurrence a send could not deliver yet, unless the owner
-	// has rescheduled the reminder since it was claimed.
+	// has rescheduled the reminder since it was claimed: next is where the claim
+	// left it, NULL for a one-off. send_late has a recurring one sent for that
+	// occurrence, not moved past it.
 	RestoreReminder(ctx context.Context, arg RestoreReminderParams) error
 	// Keeps what the web last showed of a cross-service record it found gone.
 	// The first snapshot wins.
