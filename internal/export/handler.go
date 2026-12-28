@@ -31,12 +31,38 @@ type Handler struct {
 	Quota int64
 }
 
-// Mount serves GET /export, GET /export/media/{id}[?poster=true] and
-// POST /import[?dry_run=true].
+// Mount serves GET /export, GET /export/missing,
+// GET /export/media/{id}[?poster=true] and POST /import[?dry_run=true].
 func (h *Handler) Mount(r chi.Router) {
 	r.Get("/export", h.export)
+	r.Get("/export/missing", h.missing)
 	r.Get("/export/media/{id}", h.media)
 	r.Post("/import", h.importPart)
+}
+
+// missing lists the owner's attachments whose file, or poster, isn't in
+// storage at its size: what a full export will leave out. A zip downloads
+// outside the page that asked for it, so the page asks this to say so.
+func (h *Handler) missing(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("user_id") {
+		helper.RespondErrorJSON(w, http.StatusForbidden, "an export of another user leaves out their attachments")
+		return
+	}
+	owner, ok := helper.GetUserID(w, r)
+	if !ok {
+		return
+	}
+	if h.Store.Bucket == nil {
+		helper.RespondErrorJSON(w, http.StatusServiceUnavailable, attachment.ErrNoBucket.Error())
+		return
+	}
+	missing, err := h.Store.MissingFiles(r.Context(), owner)
+	if err != nil {
+		slog.Error("export.missing: failed", "error", err, "owner", owner)
+		helper.RespondServerError(w, err, "couldn't check your files")
+		return
+	}
+	helper.RespondJSON(w, http.StatusOK, map[string]any{"missing": missing})
 }
 
 // media streams one of the owner's posted attachment files (or its video's

@@ -111,6 +111,45 @@ func TestKanbanMediaEndpoint(t *testing.T) {
 	}
 }
 
+// What a full export will leave out: the seeded photo, until its file is in
+// storage at the size its row gives.
+func TestKanbanMissingFiles(t *testing.T) {
+	pool := testharness.Postgres(t)
+	b := testharness.Bucket(t)
+	owner := uuid.New()
+	s := seed(t, pool, owner)
+	h := router(t, owner, b)
+	missing := func(h http.Handler) []export.MissingFile {
+		t.Helper()
+		rec := call(t, h, http.MethodGet, "/api/coreban/export/missing", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d, body %s", rec.Code, rec.Body)
+		}
+		var res struct {
+			Missing []export.MissingFile `json:"missing"`
+		}
+		decode(t, rec.Body.Bytes(), &res)
+		return res.Missing
+	}
+	if got := missing(h); len(got) != 1 || got[0].ID != s.photo || got[0].Kind != "image" || got[0].NoteDate.IsZero() {
+		t.Errorf("nothing in storage: missing = %+v, want the photo", got)
+	}
+	put(t, b, attachment.Key(owner, s.photo), photoBytes[:2], "image/webp")
+	if got := missing(h); len(got) != 1 {
+		t.Errorf("stored at another size: missing = %+v, want the photo", got)
+	}
+	put(t, b, attachment.Key(owner, s.photo), photoBytes, "image/webp")
+	if got := missing(h); len(got) != 0 {
+		t.Errorf("stored whole: missing = %+v, want none", got)
+	}
+	if got := missing(router(t, uuid.New(), b)); len(got) != 0 {
+		t.Errorf("another owner: missing = %+v, want none", got)
+	}
+	if rec := call(t, h, http.MethodGet, "/api/coreban/export/missing?user_id="+owner.String(), nil); rec.Code != http.StatusForbidden {
+		t.Errorf("with user_id: status %d, want 403", rec.Code)
+	}
+}
+
 // A copy into another account with the files brings the photo note back
 // with its file under the copied attachment's id; again, nothing new.
 func TestKanbanImportCopiesMedia(t *testing.T) {
