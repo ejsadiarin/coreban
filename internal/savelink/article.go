@@ -5,6 +5,7 @@ import (
 	"context"
 	"mime"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -74,13 +75,16 @@ func (r *Reader) readArticle(ctx context.Context, u *url.URL) (*Doc, error) {
 
 func web(u *url.URL) bool { return (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" }
 
-// markImages puts a mark in place of every image under n. A link that
+// markImages puts a mark in place of every image under n, and drops links'
+// tooltips. A link that
 // holds only an image goes with it: the page keeps the image itself.
 func (d *Doc) markImages(n *html.Node, at *url.URL) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		img := c
 		if c.Type == html.ElementNode && c.DataAtom == atom.A {
+			// A tooltip would show as text in the page's editor.
+			c.Attr = slices.DeleteFunc(c.Attr, func(a html.Attribute) bool { return a.Key == "title" })
 			img = onlyImage(c)
 		}
 		if img == nil || img.DataAtom != atom.Img {

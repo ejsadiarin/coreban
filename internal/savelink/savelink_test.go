@@ -102,7 +102,7 @@ func TestAnArticleBecomesAPageWithItsImages(t *testing.T) {
 	sites := web{
 		"https://blog.example.com/lamps": `<html><head><title>How lamps work</title><meta property="og:site_name" content="Lamp Blog"></head><body><nav>Home | About</nav>
 			<article><h1>How lamps work</h1><p>` + strings.Repeat(words, 4) + `</p><p><a href="/big"><img src="/lamp.png" alt="A lamp"></a></p>
-			<h2>Oil</h2><p>` + strings.Repeat(words, 4) + ` See <a href="/oil">the oil page</a>.</p><p><img src="/gone.png" alt="Lost [one]"><img src="/dot.png"></p><p>` + strings.Repeat(words, 3) + `</p></article></body></html>`,
+			<h2>Oil</h2><p>` + strings.Repeat(words, 4) + ` See <a href="/oil" title="Oil">the oil page</a>.</p><p><img src="/gone.png" alt="Lost [one]"><img src="/dot.png"></p><p>` + strings.Repeat(words, 3) + `</p></article></body></html>`,
 		"https://blog.example.com/lamp.png": picture(320, 200),
 		"https://blog.example.com/dot.png":  picture(1, 1),
 	}
