@@ -206,7 +206,7 @@ func (q *Queries) ListVaultPageStamps(ctx context.Context, ownerID uuid.UUID) ([
 }
 
 const listVaultPages = `-- name: ListVaultPages :many
-SELECT note_id, owner_id, path, hash, note_updated_at, named_for, base, file_mtime FROM vault_pages WHERE owner_id = $1
+SELECT note_id, owner_id, path, hash, note_updated_at, named_for, base, file_mtime, base_front FROM vault_pages WHERE owner_id = $1
 `
 
 func (q *Queries) ListVaultPages(ctx context.Context, ownerID uuid.UUID) ([]VaultPage, error) {
@@ -227,6 +227,7 @@ func (q *Queries) ListVaultPages(ctx context.Context, ownerID uuid.UUID) ([]Vaul
 			&i.NamedFor,
 			&i.Base,
 			&i.FileMtime,
+			&i.BaseFront,
 		); err != nil {
 			return nil, err
 		}
@@ -304,11 +305,12 @@ func (q *Queries) SaveVaultAttachment(ctx context.Context, arg SaveVaultAttachme
 }
 
 const saveVaultPage = `-- name: SaveVaultPage :exec
-INSERT INTO vault_pages (note_id, owner_id, path, hash, note_updated_at, named_for, base, file_mtime)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO vault_pages (note_id, owner_id, path, hash, note_updated_at, named_for, base, file_mtime, base_front)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (note_id) DO UPDATE
 SET path = EXCLUDED.path, hash = EXCLUDED.hash, note_updated_at = EXCLUDED.note_updated_at,
-    named_for = EXCLUDED.named_for, base = EXCLUDED.base, file_mtime = EXCLUDED.file_mtime
+    named_for = EXCLUDED.named_for, base = EXCLUDED.base, file_mtime = EXCLUDED.file_mtime,
+    base_front = EXCLUDED.base_front
 `
 
 type SaveVaultPageParams struct {
@@ -320,6 +322,7 @@ type SaveVaultPageParams struct {
 	NamedFor      string             `json:"named_for"`
 	Base          pgtype.Text        `json:"base"`
 	FileMtime     pgtype.Timestamptz `json:"file_mtime"`
+	BaseFront     pgtype.Text        `json:"base_front"`
 }
 
 func (q *Queries) SaveVaultPage(ctx context.Context, arg SaveVaultPageParams) error {
@@ -332,12 +335,13 @@ func (q *Queries) SaveVaultPage(ctx context.Context, arg SaveVaultPageParams) er
 		arg.NamedFor,
 		arg.Base,
 		arg.FileMtime,
+		arg.BaseFront,
 	)
 	return err
 }
 
 const vaultNoteStates = `-- name: VaultNoteStates :many
-SELECT id, body, posted_at, updated_at,
+SELECT id, body, front, posted_at, updated_at,
        (archived_at IS NOT NULL)::boolean AS archived,
        (page_made_at IS NOT NULL AND link_kind IS NULL AND body IS NOT NULL)::boolean AS page
 FROM notes
@@ -352,6 +356,7 @@ type VaultNoteStatesParams struct {
 type VaultNoteStatesRow struct {
 	ID        uuid.UUID          `json:"id"`
 	Body      pgtype.Text        `json:"body"`
+	Front     string             `json:"front"`
 	PostedAt  pgtype.Timestamptz `json:"posted_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 	Archived  bool               `json:"archived"`
@@ -372,6 +377,7 @@ func (q *Queries) VaultNoteStates(ctx context.Context, arg VaultNoteStatesParams
 		if err := rows.Scan(
 			&i.ID,
 			&i.Body,
+			&i.Front,
 			&i.PostedAt,
 			&i.UpdatedAt,
 			&i.Archived,

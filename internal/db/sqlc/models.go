@@ -204,6 +204,7 @@ type Note struct {
 	FieldEditedAt   []byte             `json:"field_edited_at"`
 	PinnedAt        pgtype.Timestamptz `json:"pinned_at"`
 	PageMadeAt      pgtype.Timestamptz `json:"page_made_at"`
+	Front           string             `json:"front"`
 }
 
 type NoteCard struct {
@@ -356,4 +357,5 @@ type VaultPage struct {
 	NamedFor      string             `json:"named_for"`
 	Base          pgtype.Text        `json:"base"`
 	FileMtime     pgtype.Timestamptz `json:"file_mtime"`
+	BaseFront     pgtype.Text        `json:"base_front"`
 }

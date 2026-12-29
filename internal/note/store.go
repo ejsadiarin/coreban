@@ -396,6 +396,10 @@ type Edit struct {
 	// Page makes the note a page, or a plain note again; a linked note
 	// can't be one (ErrLinked), nor one with no text (ErrPageNeedsText).
 	Page *bool
+	// Front is the note's front matter, already clean (CleanFront). A new
+	// date in it moves the note there in the feed, never past now; a
+	// linked note has none (ErrLinked).
+	Front *string
 	// Snapshot is what the web last showed of an expense or income it
 	// found gone: a JSON object, kept only if the note has none yet.
 	Snapshot json.RawMessage
@@ -418,6 +422,7 @@ const (
 	fieldArchived = "archived"
 	fieldPinned   = "pinned"
 	fieldPage     = "page"
+	fieldFront    = "front"
 )
 
 // Edit applies e to one of the owner's notes, field by field: Text,
@@ -445,6 +450,13 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 			return Note{}, err
 		}
 	}
+	var zone *time.Location
+	if e.Front != nil {
+		var err error
+		if zone, err = s.Weeks.Zones.Zone(ctx, owner); err != nil {
+			return Note{}, fmt.Errorf("owner timezone: %w", err)
+		}
+	}
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		edit := func() error {
@@ -452,7 +464,7 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 			if err != nil {
 				return notFound(err)
 			}
-			row, err = s.edit(ctx, q, owner, id, cur, e)
+			row, err = s.edit(ctx, q, owner, id, cur, e, zone)
 			return err
 		}
 		// Archiving or restoring may archive or restore a linked card: a
@@ -469,8 +481,9 @@ func (s *Store) Edit(ctx context.Context, owner, id uuid.UUID, e Edit) (Note, er
 	return s.one(ctx, owner, row)
 }
 
-// edit applies e to the locked note cur, in its transaction.
-func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID, cur dbgen.Note, e Edit) (dbgen.Note, error) {
+// edit applies e to the locked note cur, in its transaction. zone, the
+// owner's, is what a date in e.Front is read in.
+func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID, cur dbgen.Note, e Edit, zone *time.Location) (dbgen.Note, error) {
 	times, err := offline.ParseEditTimes(cur.FieldEditedAt)
 	if err != nil {
 		return dbgen.Note{}, err
@@ -533,6 +546,33 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 			}
 		}
 	}
+	front, postedAt := cur.Front, cur.PostedAt
+	if e.Front != nil {
+		if cur.LinkKind.Valid {
+			return dbgen.Note{}, ErrLinked
+		}
+		if *e.Front != front && times.MadeWhileArchived(archivedAt.Valid, e.EditedAt) {
+			return dbgen.Note{}, ErrArchived
+		}
+		if times.Apply(fieldFront, e.EditedAt) {
+			was, dated := frontTime(front, zone)
+			front = *e.Front
+			at, ok := frontTime(front, zone)
+			// A date that was there already moves nothing, whatever else
+			// changed around it.
+			if dated && at.Equal(was) {
+				ok = false
+			}
+			if now := time.Now(); at.After(now) {
+				at = now
+			}
+			// To the minute, so a note that stays where it is keeps its
+			// seconds, and its place among those of the same minute.
+			if ok && !at.Equal(postedAt.Time.Truncate(time.Minute)) {
+				postedAt = pgtype.Timestamptz{Time: at, Valid: true}
+			}
+		}
+	}
 	body := cur.Body
 	var aside *conflict
 	if e.Text != nil {
@@ -573,6 +613,7 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 	row, err := q.UpdateNote(ctx, dbgen.UpdateNoteParams{
 		ID: id, OwnerID: owner, Body: body, ArchivedAt: archivedAt, ArchivedCard: archivedCard,
 		FieldEditedAt: times.JSON(), PinnedAt: pinnedAt, PageMadeAt: pageMadeAt,
+		Front: front, PostedAt: postedAt,
 	})
 	if err != nil || aside == nil {
 		return row, err
@@ -804,7 +845,7 @@ func (s *Store) renderNotes(ctx context.Context, owner uuid.UUID, rows []dbgen.N
 	for i, r := range rows {
 		n := Note{
 			ID: r.ID, Text: r.Body.String, Attachments: attached[r.ID],
-			PostedAt: r.PostedAt.Time, Origin: r.Origin,
+			PostedAt: r.PostedAt.Time, Origin: r.Origin, Front: r.Front,
 			CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
 		}
 		if r.ArchivedAt.Valid {

@@ -373,6 +373,12 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   two devices' edits to different fields both stay and the later edit of
   one field wins. Archived is a field: an archive and an older text edit
   both apply. An edit to a record that is gone is 404.
+- A note's `front` is its properties (coreban#78): front matter's text,
+  without the `---` lines, `""` when it has none. `PATCH` takes it whole, the
+  later edit winning; it holds any keys, at most 10,000 characters, never the
+  vault's own `core_id` and `created`. Its text is never changed by it. A new
+  `date` in it (`YYYY-MM-DD`, or with `THH:mm`, in the owner's zone) moves the
+  note there in the Feed, never past now: `posted_at` follows.
 - Boards, columns and cards take `id` and `edited_at` the same way; a
   create's `edited_at` is the edit time of the fields it sets. A board's
   name, a column's name, status and position, and a card's title,

@@ -670,14 +670,28 @@ func (p *pass) edit(ctx context.Context, row dbgen.VaultPage, rel string, b []by
 		p.problem("%s: %v", rel, err)
 		return
 	}
+	front, err := note.CleanFront(strings.Join(doc.extra, "\n"))
+	if err != nil {
+		p.problem("%s: %v", rel, err)
+		return
+	}
+	e := note.Edit{EditedAt: p.editedAt(rel), Admin: true}
 	if n.Text != text {
 		// The text the file was last in step with: an edit made over a
 		// newer one in Core is merged with it, or kept as a conflict copy
 		// (coreban#61).
-		e := note.Edit{Text: &text, EditedAt: p.editedAt(rel), Admin: true}
+		e.Text = &text
 		if row.Base.Valid {
 			e.Base = &row.Base.String
 		}
+	}
+	// Front matter counts as edited in the file only where it isn't what
+	// the file was last in step with. A file from before Core kept it
+	// (coreban#78) gives its own to a page that has none.
+	if n.Front != front && (row.BaseFront.Valid && row.BaseFront.String != front || !row.BaseFront.Valid && n.Front == "") {
+		e.Front = &front
+	}
+	if e.Text != nil || e.Front != nil {
 		edited, err := p.w.Notes.Edit(ctx, p.owner, row.NoteID, e)
 		switch {
 		case errors.Is(err, note.ErrArchived):
@@ -690,9 +704,10 @@ func (p *pass) edit(ctx context.Context, row dbgen.VaultPage, rel string, b []by
 			n = edited
 		}
 	}
-	if n.ArchivedAt == nil && n.Text == text {
+	if n.ArchivedAt == nil && n.Text == text && n.Front == front {
 		row.NoteUpdatedAt = ts(n.UpdatedAt)
 		row.Base = pgtype.Text{String: text, Valid: true}
+		row.BaseFront = pgtype.Text{String: front, Valid: true}
 		at, done := p.attach(ctx, row.NoteID, rel, text)
 		if at != nil {
 			row.NoteUpdatedAt = ts(*at)
@@ -729,9 +744,19 @@ func (p *pass) create(ctx context.Context, rel string, doc document) {
 		p.problem("%s: %v", rel, err)
 		return
 	}
+	front, err := note.CleanFront(strings.Join(doc.extra, "\n"))
+	if err != nil {
+		p.problem("%s: %v", rel, err)
+	} else if front != "" {
+		if with, err := p.w.Notes.Edit(ctx, p.owner, n.ID, note.Edit{Front: &front, EditedAt: p.w.Now()}); err != nil {
+			p.problem("%s: %v", rel, err)
+		} else {
+			n = with
+		}
+	}
 	row := dbgen.VaultPage{
 		NoteID: n.ID, Path: rel, NamedFor: title(n.Text), NoteUpdatedAt: ts(n.UpdatedAt), Hash: hashOf(b),
-		Base: pgtype.Text{String: n.Text, Valid: true},
+		Base: pgtype.Text{String: n.Text, Valid: true}, BaseFront: pgtype.Text{String: n.Front, Valid: n.Front == front},
 	}
 	if inArchive(rel) {
 		// A new file dropped into the archive folder: an archived page.
@@ -1117,10 +1142,21 @@ func (p *pass) writePage(ctx context.Context, st dbgen.VaultNoteStatesRow, row d
 		}
 		rel = p.unique(dir, FileName(t), ".md", row.Path)
 	}
-	var extra []string
+	baseFront := pgtype.Text{String: st.Front, Valid: true}
 	if has && p.exists(row.Path) {
-		if b, err := p.root.ReadFile(row.Path); err == nil {
-			extra = parse(b).extra
+		if b, err := p.root.ReadFile(row.Path); err == nil && !row.BaseFront.Valid {
+			// The file is from before Core kept front matter (coreban#78):
+			// what the owner put in it goes into the page, not away.
+			own, err := note.CleanFront(strings.Join(parse(b).extra, "\n"))
+			if both := note.MergeFront(st.Front, own); err == nil && both != st.Front {
+				st.Front = both
+				if n, err := p.w.Notes.Edit(ctx, p.owner, st.ID, note.Edit{Front: &both, EditedAt: p.w.Now()}); err == nil {
+					st.UpdatedAt, st.PostedAt, baseFront = ts(n.UpdatedAt), ts(n.PostedAt), pgtype.Text{String: both, Valid: true}
+				} else {
+					// Archived, say: kept in the file, and taken in later.
+					baseFront = pgtype.Text{}
+				}
+			}
 		}
 		if rel != row.Path {
 			if err := p.rename(row.Path, rel); err != nil {
@@ -1145,12 +1181,13 @@ func (p *pass) writePage(ctx context.Context, st dbgen.VaultNoteStatesRow, row d
 			footer = append(footer, fmt.Sprintf("![](%s)", link))
 		}
 	}
-	b := render(st.ID, st.PostedAt.Time, st.Body.String, extra, footer)
+	b := render(st.ID, st.PostedAt.Time, st.Body.String, frontLines(st.Front), footer)
 	if err := p.write(rel, b); err != nil {
 		return err
 	}
 	return p.save(ctx, dbgen.VaultPage{
 		NoteID: st.ID, Path: rel, Hash: hashOf(b), NoteUpdatedAt: st.UpdatedAt, NamedFor: t, Base: st.Body,
+		BaseFront: baseFront,
 	})
 }
 

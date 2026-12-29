@@ -192,6 +192,7 @@ type Note struct {
 	ArchivedAt   *time.Time      `json:"archived_at"`
 	PinnedAt     *time.Time      `json:"pinned_at,omitempty"`
 	PageMadeAt   *time.Time      `json:"page_made_at,omitempty"`
+	Front        string          `json:"front,omitempty"`
 	PostedAt     time.Time       `json:"posted_at"`
 	Origin       string          `json:"origin"`
 	IsReply      bool            `json:"is_reply"`

@@ -478,6 +478,7 @@ type editRequest struct {
 	Archived *bool           `json:"archived"`
 	Pinned   *bool           `json:"pinned"`
 	Page     *bool           `json:"page"`
+	Front    *string         `json:"front"`
 	Snapshot json.RawMessage `json:"snapshot"`
 	EditedAt *string         `json:"edited_at"`
 }
@@ -508,6 +509,14 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		e.Snapshot = req.Snapshot
+	}
+	if req.Front != nil {
+		front, err := CleanFront(*req.Front)
+		if err != nil {
+			helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		e.Front = &front
 	}
 	if req.Text != nil {
 		// Blank clears a caption; the store refuses it on a note with

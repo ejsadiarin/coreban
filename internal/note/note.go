@@ -110,6 +110,9 @@ type Note struct {
 	// web opens a page on its own screen; it keeps its place in the feed
 	// (coreban#51).
 	PageMadeAt *time.Time `json:"page_made_at"`
+	// Front is a page's front matter: the owner's properties for it, as
+	// text (coreban#78).
+	Front string `json:"front"`
 	// PostedAt is where the note sits in the feed: when it was posted, or
 	// for a budget record's note the record's date (ADR-0005).
 	PostedAt time.Time `json:"posted_at"`

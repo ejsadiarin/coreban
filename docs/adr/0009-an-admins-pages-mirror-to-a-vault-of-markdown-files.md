@@ -33,4 +33,5 @@ An admin's page may take attachments after it is posted, as many as it needs: an
   - A file can't carry the hash of itself.
   - Anything that decides ownership or permission can't live in a file that any synced device can edit.
   - Front matter keeps only the page's id, and `created` for people to read.
+  - *Amended 2026-12-30 (coreban#78):* it also holds the page's properties (date, tags, any other key), under those two and kept both ways. Core stores them in `notes.front`, beside the text rather than in it: a page's first line is its title, and a saved post's text must stay as it came. As a whole they are one field, the later edit winning (ADR-0007), not merged. `vault_pages.base_front` is what the file was last in step with; a file from before Core kept them gives its keys to its page.
 - **Idempotent passes:** a new file gets its id before its page exists, and a renamed file is moved before it is rewritten, so a pass cut short never makes a page twice.

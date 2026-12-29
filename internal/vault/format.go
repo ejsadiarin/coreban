@@ -96,6 +96,14 @@ func render(id uuid.UUID, created time.Time, text string, extra, footer []string
 	return []byte(b.String())
 }
 
+// frontLines is a page's front matter as render takes it.
+func frontLines(front string) []string {
+	if front == "" {
+		return nil
+	}
+	return strings.Split(front, "\n")
+}
+
 // title is a page's title: its first line, without a heading's #s.
 func title(text string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")

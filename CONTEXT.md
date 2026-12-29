@@ -170,6 +170,10 @@ _Avoid_: starred, favourite, bookmarked, saved
 A note the owner made into a page, to read and edit on its own screen; by default a note is not one. It stays in its place in the Feed, which shows its first line as a title with a way to open it. Only a note with text of its own can be a page: not one showing a linked record, nor a photo or video with no caption. A page holds up to 100,000 characters, where a note holds 4,000 (an admin's 12,000), so a page too long for a note stays a page. The web lists every page on a page of its own. Making a note a page applies by edit time like any note edit.
 _Avoid_: document, article, doc, post
 
+**Properties**:
+What the owner notes about a page beside its text: its date, its tags and any other key, as front matter. Never part of the text. A page without any is dated when it was posted; a new date moves it in the Feed.
+_Avoid_: metadata, attributes
+
 **Page vault**:
 A folder of Markdown files on the homelab's disk where one admin's pages are kept both ways (ADR-0009): each live page as a file, its attachments beside it, and each file changed, added, moved or deleted there changing its page. Only one account holds the vault at a time, and the setting is kept on the server. The `coreban-vault-worker` keeps it; a deleted file archives its page rather than deleting it, and the vault's `archive/` folder holds archived pages, both ways.
 _Avoid_: export, backup, sync folder
