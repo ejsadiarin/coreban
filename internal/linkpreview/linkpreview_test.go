@@ -134,23 +134,23 @@ func TestAShareLinkThatLeadsNowhereSaysSo(t *testing.T) {
 		}
 		return answer(http.StatusFound, http.Header{"Location": {"https://www.reddit.com/r/golang/"}}, "")
 	})}}
-	if _, err := h.Read(context.Background(), "https://www.reddit.com/r/golang/s/gone"); !errors.Is(err, errNoPost) {
+	if _, err := h.Read(context.Background(), "https://www.reddit.com/r/golang/s/gone"); !errors.Is(err, ErrNoPost) {
 		t.Errorf("gone: err = %v", err)
 	}
-	if _, err := h.Read(context.Background(), "https://www.reddit.com/r/golang/s/elsewhere"); !errors.Is(err, errUnreached) {
+	if _, err := h.Read(context.Background(), "https://www.reddit.com/r/golang/s/elsewhere"); !errors.Is(err, ErrUnreached) {
 		t.Errorf("to a subreddit: err = %v", err)
 	}
 }
 
 func TestAMissingPostOrADownRedditSaysSo(t *testing.T) {
-	for status, want := range map[int]error{http.StatusNotFound: errNoPost, http.StatusForbidden: errUnreached, http.StatusInternalServerError: errUnreached} {
+	for status, want := range map[int]error{http.StatusNotFound: ErrNoPost, http.StatusForbidden: ErrUnreached, http.StatusInternalServerError: ErrUnreached} {
 		h := reddit(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
 		if _, err := h.Read(context.Background(), "https://www.reddit.com/r/x/comments/abc/"); !errors.Is(err, want) {
 			t.Errorf("%d: err = %v, want %v", status, err, want)
 		}
 	}
 	h := &Handler{}
-	if _, err := h.Read(context.Background(), "https://example.com/r/x/comments/abc"); !errors.Is(err, errNotPost) {
+	if _, err := h.Read(context.Background(), "https://example.com/r/x/comments/abc"); !errors.Is(err, ErrNotPost) {
 		t.Errorf("non-Reddit link: err = %v", err)
 	}
 }

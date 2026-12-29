@@ -20,6 +20,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/push"
 	"github.com/ejsadiarin/coreban/internal/quest"
 	"github.com/ejsadiarin/coreban/internal/reminder"
+	"github.com/ejsadiarin/coreban/internal/savelink"
 	"github.com/ejsadiarin/coreban/internal/settings"
 	"github.com/ejsadiarin/coreban/internal/vault"
 	"github.com/ejsadiarin/coreban/internal/weeks"
@@ -58,6 +59,8 @@ type Server struct {
 	Erase *erase.Handler
 	// Links reads what a link in a note is about: a Reddit post's title.
 	Links *linkpreview.Handler
+	// SaveLink makes a page out of a post or article (coregateway#287).
+	SaveLink *savelink.Handler
 	// Weeks is the clock weekly boards plan and carry over by (ADR-0008),
 	// shared by every part that touches cards. Tests may move it.
 	Weeks *weeks.Clock
@@ -77,6 +80,10 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		Cap:      reminder.DefaultCap,
 		Now:      time.Now,
 	}
+	// Linked reminders render as the Reminders page shows them, with the
+	// same clock and cap the server is given.
+	notes := &note.Store{Pool: pool, Reminders: reminders.Render, Weeks: clock}
+	attachments := &attachment.Store{Pool: pool}
 	return &Server{
 		Pool:         pool,
 		authenticate: authenticate,
@@ -88,15 +95,14 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		Reminders:    reminders,
 		Quests:       &quest.Handler{Store: &quest.Store{Pool: pool}, Zones: settingsStore, Now: time.Now},
 		Messages:     &message.Handler{Store: &message.Store{Pool: pool}, Zones: settingsStore, Now: time.Now},
-		// Linked reminders render as the Reminders page shows them, with
-		// the same clock and cap the server is given.
-		Notes:       &note.Handler{Store: &note.Store{Pool: pool, Reminders: reminders.Render, Weeks: clock}, Zones: settingsStore},
-		Attachments: &attachment.Handler{Store: &attachment.Store{Pool: pool}, Quota: attachment.DefaultQuota},
+		Notes:        &note.Handler{Store: notes, Zones: settingsStore},
+		Attachments:  &attachment.Handler{Store: attachments, Quota: attachment.DefaultQuota},
 		// The kanban part of the official export (coregateway ADR-0008),
 		// held to the same reminder cap.
 		Calendars: &calfeed.Handler{Store: &calfeed.Store{Pool: pool, Fetcher: &calfeed.Fetcher{}, Now: time.Now}, Zones: settingsStore},
 		Vault:     &vault.Handler{Pool: pool, Now: time.Now},
 		Links:     &linkpreview.Handler{},
+		SaveLink:  savelink.NewHandler(notes, attachments),
 		Erase:     &erase.Handler{Pool: pool},
 		Journal:   &journal.Handler{Pool: pool, Folder: &journal.Folder{Now: time.Now, Pool: pool}},
 		Export:    &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }, Weeks: clock}},
@@ -120,6 +126,7 @@ func (s *Server) ForwardJournal(target *url.URL) {
 func (s *Server) UseAttachments(b *attachment.Bucket, quota int64) {
 	s.Attachments.Bucket, s.Attachments.Quota = b, quota
 	s.Notes.Store.Bucket = b
+	s.SaveLink.Bucket, s.SaveLink.Quota = b, quota
 	s.Export.Store.Bucket, s.Export.Quota = b, quota
 }
 

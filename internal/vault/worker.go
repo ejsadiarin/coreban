@@ -1107,15 +1107,15 @@ func (p *pass) writePage(ctx context.Context, st dbgen.VaultNoteStatesRow, row d
 	rel := row.Path
 	switch {
 	case archived:
-		rel = p.unique(ArchiveDir, fileName(t), ".md", "")
+		rel = p.unique(ArchiveDir, FileName(t), ".md", "")
 	case !has, inArchive(row.Path):
-		rel = p.unique("", fileName(t), ".md", "")
+		rel = p.unique("", FileName(t), ".md", "")
 	case row.NamedFor != t:
 		dir := path.Dir(row.Path)
 		if dir == "." {
 			dir = ""
 		}
-		rel = p.unique(dir, fileName(t), ".md", row.Path)
+		rel = p.unique(dir, FileName(t), ".md", row.Path)
 	}
 	var extra []string
 	if has && p.exists(row.Path) {

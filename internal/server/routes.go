@@ -47,7 +47,10 @@ func (s *Server) Routes() chi.Router {
 		r.Route("/attachments", s.Attachments.Mount)
 		r.Route("/calendars", s.Calendars.Mount)
 		r.Route("/vault", s.Vault.Mount)
-		r.Route("/links", s.Links.Mount)
+		r.Route("/links", func(r chi.Router) {
+			s.Links.Mount(r)
+			s.SaveLink.Mount(r)
+		})
 		if s.journalForward != nil {
 			r.Mount("/journal", s.journalForward)
 		} else {

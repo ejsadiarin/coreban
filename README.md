@@ -181,6 +181,9 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
 - **Link previews** (`GET /links/preview?url=`): a Reddit post's title,
   subreddit and author, read from Reddit when asked and kept nowhere. The web
   reads YouTube's itself.
+- **Saved links** (`POST /links/save`, coregateway#287): makes a page of the
+  post or article a link leads to, with its images as the page's attachments.
+  See [Saving links](#saving-links).
 - **Linked notes** (ADR-0003): a reminder or card created with
   `"note": "new"` gets a note in the same transaction, and `"note": "<note
   id>"` converts a plain note in place. The note keeps no text of its own:
@@ -400,6 +403,29 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   (the amount, its unit and its step are one field) and one per day's
   progress.
 
+## Saving links
+
+`POST /api/coreban/links/save` with `url`, and optionally `id` (the page's,
+picked by the web, so a resend makes one page) and `text` (pasted by the owner,
+kept instead of what the site gives). It answers 201 with `note`,
+`missing_images` (images left as links to the original) and `no_text` (the page
+has only the title and link). A site that can't be read is 422 with why; the web
+then asks for the text. Demo accounts are refused.
+
+| Link | Read from | Kept |
+| --- | --- | --- |
+| X post | FxTwitter's public API (`api.fxtwitter.com`), a third party that learns the post's id; when it is down, X's oEmbed, which gives the start of the text and no images | the post and the rest of its author's thread, long articles with their headings and links, photos, the quoted post; a video's still and link |
+| YouTube video | its oEmbed and page | title, channel, picture, description; no transcript |
+| Reddit post | its oEmbed | title, subreddit, author. Reddit refuses everything else to a server, so the text has to be pasted |
+| Any other page | the page itself, once, without running its scripts | the article as a reader view shows it (go-readability), as Markdown |
+
+It asks as `coreban-link-saver/1` and never pretends to be a browser. Only
+public addresses are reached, checked on the address dialled
+(`internal/publicnet`, shared with calendar feeds). Limits: 5 MB a page, 10 MB an
+image, 10 images (40 for an admin), PNG, JPEG, GIF or WebP, 27 seconds in all
+(the gateway gives up at 30), two saves at a time. Images count toward the
+owner's quota. No migration or setting is needed.
+
 ## Running
 
 | | |
@@ -421,7 +447,7 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
 | Notes | `GET/POST /api/coreban/notes` (`?before=&limit=` pages back), `GET/PATCH/DELETE …/notes/{id}` — see `coreban-api.http`; `GET …/notes/conflicts`; `POST …/notes/sync` (budget records' notes); `GET …/notes/days?from=&to=` lists the dates (owner's zone, at most 62 days) with a note that isn't archived; `POST …/notes/search` finds notes |
 | Attachments | `POST /api/coreban/attachments` — a signed upload link for one image, video or file; post the note with `"attachments": [ids]`. `POST …/notes/{id}/attachments` adds to an admin's page |
 | Calendars | `GET/POST /api/coreban/calendars`, `PATCH/DELETE …/calendars/{id}`, `POST …/calendars/{id}/sync`, `GET …/calendars/{id}/address`, `GET …/calendars/events?from=&to=` (at most 400 days) |
-| Links | `GET /api/coreban/links/preview?url=` — a Reddit post's preview |
+| Links | `GET /api/coreban/links/preview?url=` — a Reddit post's preview; `POST …/links/save` — makes a page of a link |
 | Vault | `GET/PUT /api/coreban/vault` — its status and setting; `GET …/vault/free-name?name=` |
 | Journal | `GET/PUT /api/coreban/journal` — its status and setting; `GET …/journal/entries` (`?q=` searches), `GET/PUT/DELETE …/journal/entries/{name}`, `PUT …/journal/entries/{name}/name`, `GET …/journal/assets/{file}`, `POST …/journal/assets` |
 | Export | `GET /api/coreban/export`, `GET …/export/missing` (attachments whose file isn't in storage, which a full export leaves out), `GET …/export/media/{id}`, `POST /api/coreban/import` |

@@ -190,6 +190,10 @@ _Avoid_: media, file, upload, linked record
 What a YouTube or Reddit link in a note's text is about, shown under the note: a video's thumbnail and title, read by the web straight from YouTube, or a Reddit post's title, subreddit and author, which coreban reads from Reddit's oEmbed when asked (a browser can't). Nothing is kept on the server; the device keeps what it was shown, and a preview it can't read shows as words.
 _Avoid_: unfurl, embed, link card
 
+**Saved link**:
+A page made from a link: the post or article it leads to, as text with its images kept as the page's own attachments, under a line saying who wrote it, where and when. A copy taken once, never updated from the original; from then on it is a page like any other. A site that doesn't let coreban read it gives the title at most, and the owner pastes the text.
+_Avoid_: bookmark, clip, import, archive
+
 **Budget record**:
 An expense or income in corefinance that a note links. coreban keeps only its id; the web reads it from corefinance. Every budget record has a note: the web's sync creates the ones the Feed didn't (ADR-0005). A synced note goes when its record does; a note posted from the Feed keeps what it last showed as its snapshot.
 _Avoid_: transaction, entry, finance item

@@ -620,3 +620,10 @@ PUT {{host}}/api/coreban/alerts
 Content-Type: application/json
 
 {"quests": {"level": "high", "morning": "06:30", "evening": "21:00"}}
+
+### Save a post or article as a page (coregateway#287); "text" is the owner's paste, optional
+POST {{host}}/api/coreban/links/save
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"url": "https://go.dev/blog/go1.25"}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ejsadiarin/coreban/internal/publicnet"
 )
 
 func TestAnAddressIsHTTPSAndAWebcalOneIsReadAsHTTPS(t *testing.T) {
@@ -45,13 +47,13 @@ func TestAHintNamesTheCalendarNotItsSecret(t *testing.T) {
 
 func TestOnlyPublicAddressesAreFetched(t *testing.T) {
 	for _, s := range []string{"127.0.0.1", "10.0.0.5", "192.168.1.10", "172.17.0.2", "100.100.1.1", "169.254.169.254", "::1", "fd00::1", "fe80::1", "0.0.0.0"} {
-		if public(netip.MustParseAddr(s)) {
-			t.Errorf("public(%s) = true", s)
+		if publicnet.Public(netip.MustParseAddr(s)) {
+			t.Errorf("Public(%s) = true", s)
 		}
 	}
 	for _, s := range []string{"142.250.4.100", "2607:f8b0:4004:c1b::64"} {
-		if !public(netip.MustParseAddr(s)) {
-			t.Errorf("public(%s) = false", s)
+		if !publicnet.Public(netip.MustParseAddr(s)) {
+			t.Errorf("Public(%s) = false", s)
 		}
 	}
 	// The default client refuses a server on loopback, and says so

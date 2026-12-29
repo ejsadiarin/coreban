@@ -105,10 +105,10 @@ func title(text string) string {
 // maxNameRunes is the most characters a file name made from a title keeps.
 const maxNameRunes = 80
 
-// fileName makes a title a file's name (without .md) that every system
+// FileName makes a title a file's name (without .md) that every system
 // Syncthing reaches can hold, and Obsidian can link: no path, reserved or
 // control characters, nor a leading dot.
-func fileName(t string) string {
+func FileName(t string) string {
 	var b strings.Builder
 	for _, r := range t {
 		switch {

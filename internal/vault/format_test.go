@@ -50,8 +50,8 @@ func TestATitleMakesAFileName(t *testing.T) {
 		"[[link]] #tag ^block":   "link tag block",
 		strings.Repeat("a", 100): strings.Repeat("a", 80),
 	} {
-		if got := fileName(title(in)); got != want {
-			t.Errorf("fileName(title(%q)) = %q, want %q", in, got, want)
+		if got := FileName(title(in)); got != want {
+			t.Errorf("FileName(title(%q)) = %q, want %q", in, got, want)
 		}
 	}
 }

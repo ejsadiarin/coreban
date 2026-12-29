@@ -55,9 +55,9 @@ func (h *Handler) Mount(r chi.Router) {
 }
 
 var (
-	errNotPost   = errors.New("only a Reddit post's link has a preview")
-	errNoPost    = errors.New("Reddit has no such post, or it was removed")
-	errUnreached = errors.New("Reddit could not be read just now")
+	ErrNotPost   = errors.New("only a Reddit post's link has a preview")
+	ErrNoPost    = errors.New("Reddit has no such post, or it was removed")
+	ErrUnreached = errors.New("Reddit could not be read just now")
 )
 
 func (h *Handler) preview(w http.ResponseWriter, r *http.Request) {
@@ -66,12 +66,12 @@ func (h *Handler) preview(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.Read(r.Context(), r.URL.Query().Get("url"))
 	switch {
-	case errors.Is(err, errNotPost):
+	case errors.Is(err, ErrNotPost):
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, errNoPost):
+	case errors.Is(err, ErrNoPost):
 		helper.RespondErrorJSON(w, http.StatusNotFound, err.Error())
 	case err != nil:
-		helper.RespondErrorJSON(w, http.StatusBadGateway, errUnreached.Error())
+		helper.RespondErrorJSON(w, http.StatusBadGateway, ErrUnreached.Error())
 	default:
 		// The browser may keep it a day; the web keeps it longer itself.
 		w.Header().Set("Cache-Control", "private, max-age=86400")
@@ -85,7 +85,7 @@ func (h *Handler) Read(ctx context.Context, raw string) (Preview, error) {
 	defer cancel()
 	post, share, ok := RedditPost(raw)
 	if !ok {
-		return Preview{}, errNotPost
+		return Preview{}, ErrNotPost
 	}
 	if share {
 		var err error
@@ -119,7 +119,7 @@ func (h *Handler) Read(ctx context.Context, raw string) (Preview, error) {
 		p.Subreddit = m[2]
 	}
 	if p.Title == "" {
-		return Preview{}, errUnreached
+		return Preview{}, ErrUnreached
 	}
 	return p, nil
 }
@@ -138,9 +138,9 @@ func (h *Handler) getJSON(ctx context.Context, address string, v any) error {
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
-		return errNoPost
+		return ErrNoPost
 	case resp.StatusCode != http.StatusOK:
-		return errUnreached
+		return ErrUnreached
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(v)
 }
@@ -160,15 +160,15 @@ func (h *Handler) follow(ctx context.Context, share string) (string, error) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return "", errNoPost
+		return "", ErrNoPost
 	}
 	loc, err := resp.Location()
 	if err != nil {
-		return "", errUnreached
+		return "", ErrUnreached
 	}
 	post, again, ok := RedditPost(loc.String())
 	if !ok || again {
-		return "", errUnreached
+		return "", ErrUnreached
 	}
 	return post, nil
 }
