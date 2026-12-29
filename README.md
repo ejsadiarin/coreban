@@ -65,7 +65,8 @@ container.
 One image, `Dockerfile.coreban-api`. Run `make migrate-up` (or
 `./coreban-api migrate` in the image) before deploying a new image; nothing
 migrates at start, and an image whose newest migration has not run exits and
-says which. On k3s: [the k3s guide](https://github.com/ejsadiarin/core-infra/blob/main/docs/homelab-k3s.md) section 15.
+says which. Production is on k3s: how to deploy a change there is in
+[coregateway's runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/runbooks/core-on-k3s.md) (`scripts/deploy.sh "<why>" coreban`, from that repository).
 
 The database is Postgres 18, in coregateway's own stack (`coredb`, port 5433;
 on Neon until 2026-11-30, which is where the owner role's name,
