@@ -26,9 +26,9 @@ var (
 	// a page's first line is its title.
 	ErrPageNeedsText = errors.New("a page needs text; its first line is its title")
 	// ErrTooLongForNote is returned when an edit would leave a note that
-	// isn't a page with more than MaxTextLength characters.
-	ErrTooLongForNote = errors.New("a note holds at most " + strconv.Itoa(MaxTextLength) +
-		" characters; make it a page to write more")
+	// isn't a page with more characters than its owner's notes may hold
+	// (MaxNoteText). It comes wrapped, saying how many that is.
+	ErrTooLongForNote = errors.New("make it a page to write more")
 	// ErrArchived is returned when editing the text of an archived note.
 	ErrArchived = errors.New("note is archived")
 	// ErrLinked is returned when editing the text of a linked note, which
@@ -64,8 +64,21 @@ var (
 // attachments may have.
 var errBlank = errors.New("text is required")
 
-// MaxTextLength is the most characters a note's text may hold.
-const MaxTextLength = 4000
+// MaxTextLength is the most characters a note's text may hold, and
+// MaxAdminTextLength the most an admin's may (coregateway#284).
+const (
+	MaxTextLength      = 4000
+	MaxAdminTextLength = 12_000
+)
+
+// MaxNoteText is the most characters a plain note of an admin's, or of
+// anyone else's, may hold.
+func MaxNoteText(admin bool) int {
+	if admin {
+		return MaxAdminTextLength
+	}
+	return MaxTextLength
+}
 
 // MaxPageLength is the most characters a page's text may hold: a page is
 // read on its own, so it may run longer than a note (coreban#53).
@@ -268,12 +281,13 @@ type SyncRecord struct {
 const MaxSyncRecords = 1000
 
 // CleanText trims a note's text and reports why it can't be posted, if
-// it can't: it is blank, or longer than MaxTextLength characters.
-func CleanText(s string) (string, error) { return cleanText(s, MaxTextLength) }
+// it can't: it is blank, or longer than the owner's notes may be
+// (MaxNoteText).
+func CleanText(s string, admin bool) (string, error) { return cleanText(s, MaxNoteText(admin)) }
 
 // CleanPageText is CleanText for an edit, which may leave the note a page:
 // up to MaxPageLength characters. The store holds a plain note to
-// MaxTextLength (ErrTooLongForNote).
+// MaxNoteText (ErrTooLongForNote).
 func CleanPageText(s string) (string, error) { return cleanText(s, MaxPageLength) }
 
 func cleanText(s string, limit int) (string, error) {

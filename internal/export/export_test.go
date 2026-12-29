@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -472,6 +473,18 @@ func TestKanbanImportRefusals(t *testing.T) {
 			if code, _ := importInto(t, h, []byte(body), ""); code != http.StatusBadRequest {
 				t.Errorf("%s: status %d", body, code)
 			}
+		}
+	})
+
+	t.Run("a note only an admin's Feed may hold fails anyone else's part", func(t *testing.T) {
+		file := []byte(`{"format":"coregateway.kanban","version":1,"data":{"notes":[{"id":"` + uuid.NewString() +
+			`","body":"` + strings.Repeat("a", 4001) + `","posted_at":"2026-12-01T00:00:00Z"}]}}`)
+		code, res := importInto(t, router(t, uuid.New(), nil, "coreban:write"), file, "")
+		if code != http.StatusUnprocessableEntity || res.Errors[0].Entity != "note" {
+			t.Errorf("a user's: status %d, result %+v", code, res)
+		}
+		if code, res := importInto(t, router(t, uuid.New(), nil, "admin"), file, ""); code != http.StatusOK || res.Counts["notes"].Created != 1 {
+			t.Errorf("an admin's: status %d, result %+v", code, res)
 		}
 	})
 

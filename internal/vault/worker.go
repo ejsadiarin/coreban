@@ -674,7 +674,7 @@ func (p *pass) edit(ctx context.Context, row dbgen.VaultPage, rel string, b []by
 		// The text the file was last in step with: an edit made over a
 		// newer one in Core is merged with it, or kept as a conflict copy
 		// (coreban#61).
-		e := note.Edit{Text: &text, EditedAt: p.editedAt(rel)}
+		e := note.Edit{Text: &text, EditedAt: p.editedAt(rel), Admin: true}
 		if row.Base.Valid {
 			e.Base = &row.Base.String
 		}

@@ -166,7 +166,7 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   and the push services.
 
 **Feed** (notes to yourself, like a chat with yourself)
-- Post plain notes, up to 4000 characters, read back newest last and
+- Post plain notes, up to 4000 characters (an admin's 12,000), read back newest last and
   paged back in time by a cursor that never skips or repeats a note.
 - Edit a note's text; **archive** hides it from the Feed (ADR-0006), where
   `?archived=include` shows it again to restore; **permanently delete** is the

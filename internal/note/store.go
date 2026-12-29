@@ -408,6 +408,8 @@ type Edit struct {
 	// (offline.Time): text, archived, pinned and page change only where it is no
 	// older than their last edit (ADR-0007).
 	EditedAt time.Time
+	// Admin gives the note an admin's length (MaxNoteText).
+	Admin bool
 }
 
 // Note fields that keep an edit time.
@@ -561,8 +563,12 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 			aside = &conflict{text: r.aside, at: at}
 		}
 	}
-	if !pageMadeAt.Valid && utf8.RuneCountInString(body.String) > MaxTextLength {
-		return dbgen.Note{}, ErrTooLongForNote
+	// Only an edit of the text or of being a page is held to the limit: a
+	// long note whose owner is no longer an admin can still be pinned or
+	// archived.
+	if limit := MaxNoteText(e.Admin); !pageMadeAt.Valid && (body != cur.Body || cur.PageMadeAt.Valid) &&
+		utf8.RuneCountInString(body.String) > limit {
+		return dbgen.Note{}, fmt.Errorf("a note holds at most %d characters; %w", limit, ErrTooLongForNote)
 	}
 	row, err := q.UpdateNote(ctx, dbgen.UpdateNoteParams{
 		ID: id, OwnerID: owner, Body: body, ArchivedAt: archivedAt, ArchivedCard: archivedCard,
@@ -571,7 +577,7 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 	if err != nil || aside == nil {
 		return row, err
 	}
-	if _, err := keepConflict(ctx, q, owner, id, uuid.New(), pageMadeAt.Valid, *aside); err != nil {
+	if _, err := keepConflict(ctx, q, owner, id, uuid.New(), pageMadeAt.Valid, e.Admin, *aside); err != nil {
 		return dbgen.Note{}, err
 	}
 	return row, nil

@@ -23,6 +23,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/board"
 	"github.com/ejsadiarin/coreban/internal/calfeed"
 	dbgen "github.com/ejsadiarin/coreban/internal/db/sqlc"
+	"github.com/ejsadiarin/coreban/internal/note"
 	"github.com/ejsadiarin/coreban/internal/offline"
 	"github.com/ejsadiarin/coreban/internal/reminder"
 	"github.com/ejsadiarin/coreban/internal/weeks"
@@ -1141,6 +1142,10 @@ func (in *importer) notes(ctx context.Context) error {
 				p.CardID = pgUUID(l.CardID)
 			}
 			p.RecordID = pgUUID(l.RecordID)
+		}
+		// The table allows a plain note an admin's length, whoever owns it.
+		if limit := note.MaxNoteText(in.admin); n.Body != nil && n.PageMadeAt == nil && utf8.RuneCountInString(*n.Body) > limit {
+			return fail("note", n.ID, fmt.Sprintf("a note holds at most %d characters", limit))
 		}
 		rows, err := in.q.PartImportNote(ctx, p)
 		if err != nil {

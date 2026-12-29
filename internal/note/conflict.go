@@ -81,9 +81,9 @@ func ConflictTitle(text string, at time.Time) string {
 // transaction: a page, titled as a copy, if the note is one (or c is too
 // long for a plain note), else a plain note. Making one twice under one id
 // makes it once.
-func keepConflict(ctx context.Context, q *dbgen.Queries, owner, of, id uuid.UUID, page bool, c conflict) (dbgen.Note, error) {
+func keepConflict(ctx context.Context, q *dbgen.Queries, owner, of, id uuid.UUID, page, admin bool, c conflict) (dbgen.Note, error) {
 	text := c.text
-	if !page && utf8.RuneCountInString(text) > MaxTextLength {
+	if !page && utf8.RuneCountInString(text) > MaxNoteText(admin) {
 		page = true
 	}
 	if page {
@@ -106,7 +106,8 @@ func keepConflict(ctx context.Context, q *dbgen.Queries, owner, of, id uuid.UUID
 // KeepConflict makes text, written at at, a conflict copy of the owner's
 // note of, under id: what the page vault does with a conflict copy
 // Syncthing made of a page's file. Making one twice under one id makes it
-// once. text must already be clean (CleanPageText).
+// once. text must already be clean (CleanPageText). Only an admin has a
+// page vault, so the copy has an admin's length.
 func (s *Store) KeepConflict(ctx context.Context, owner, of, id uuid.UUID, text string, at time.Time) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
@@ -114,7 +115,7 @@ func (s *Store) KeepConflict(ctx context.Context, owner, of, id uuid.UUID, text 
 		if err != nil {
 			return notFound(err)
 		}
-		_, err = keepConflict(ctx, q, owner, of, id, n.PageMadeAt.Valid, conflict{text: text, at: at})
+		_, err = keepConflict(ctx, q, owner, of, id, n.PageMadeAt.Valid, true, conflict{text: text, at: at})
 		return err
 	})
 }

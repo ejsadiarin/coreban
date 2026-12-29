@@ -222,7 +222,7 @@ func (h *Handler) post(w http.ResponseWriter, r *http.Request) {
 	}
 	// Blank text is a note of attachments alone; the store refuses it
 	// with none.
-	text, err := CleanText(req.Text)
+	text, err := CleanText(req.Text, auth.HasScope(r.Context(), "admin"))
 	if err != nil && !errors.Is(err, errBlank) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
@@ -500,7 +500,8 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) {
 		helper.RespondErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	e := Edit{Archived: req.Archived, Pinned: req.Pinned, Page: req.Page, EditedAt: editedAt}
+	e := Edit{Archived: req.Archived, Pinned: req.Pinned, Page: req.Page, EditedAt: editedAt,
+		Admin: auth.HasScope(r.Context(), "admin")}
 	if req.Snapshot != nil {
 		if s := bytes.TrimSpace(req.Snapshot); len(s) == 0 || s[0] != '{' {
 			helper.RespondErrorJSON(w, http.StatusBadRequest, "snapshot must be the record as a JSON object")

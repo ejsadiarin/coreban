@@ -144,6 +144,32 @@ func TestBlankOrOverlongNotesAreRejected(t *testing.T) {
 	}
 }
 
+// An admin's note holds more than anyone else's (coregateway#284).
+func TestAnAdminsNoteHolds12000Characters(t *testing.T) {
+	id := uuid.New()
+	admin := as(t, testharness.Identity{Owner: id, Scopes: []string{"admin"}})
+	n := admin.post(strings.Repeat("é", 12000))
+	refused := func(name string, rec *httptest.ResponseRecorder, limit string) {
+		t.Helper()
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), limit+" characters") {
+			t.Errorf("%s: status = %d, body %s; want 400 naming %s", name, rec.Code, rec.Body, limit)
+		}
+	}
+	refused("post", admin.do(http.MethodPost, "/api/coreban/notes", map[string]string{"text": strings.Repeat("a", 12001)}), "12000")
+	refused("edit", admin.patch(n.ID, map[string]any{"text": strings.Repeat("a", 12001)}), "12000")
+	if rec := admin.patch(n.ID, map[string]any{"text": strings.Repeat("b", 12000)}); rec.Code != http.StatusOK {
+		t.Errorf("edit to the limit: status = %d, body %s", rec.Code, rec.Body)
+	}
+
+	// No longer an admin: the long note can be pinned, but not rewritten
+	// as long.
+	user := as(t, testharness.Identity{Owner: id, Scopes: []string{"coreban:read", "coreban:write"}})
+	if rec := user.patch(n.ID, map[string]any{"pinned": true}); rec.Code != http.StatusOK {
+		t.Errorf("pin a long note: status = %d, body %s", rec.Code, rec.Body)
+	}
+	refused("edit as a user", user.patch(n.ID, map[string]any{"text": strings.Repeat("c", 4001)}), "4000")
+}
+
 func TestPagingBackNeverSkipsOrRepeatsANote(t *testing.T) {
 	o, _ := newOwner(t)
 	var want []string
