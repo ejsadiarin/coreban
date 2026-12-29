@@ -40,12 +40,16 @@ type Unreadable struct{ Why string }
 
 func (e Unreadable) Error() string { return e.Why }
 
-// Image is an image a Doc holds, by where it is now.
+// Image is an image or video a Doc holds, by where it is now.
 type Image struct {
 	URL string
 	// Instead is tried when URL has nothing.
 	Instead string
 	Alt     string
+	// Videos are a video's files, the best first; URL is then its still, and
+	// Watch where it plays when no file could be kept.
+	Videos []string
+	Watch  string
 }
 
 // Doc is what a link leads to. Body is Markdown, with a mark (Doc.image)
@@ -64,7 +68,7 @@ type Doc struct {
 // characters no text uses, so nothing escapes or splits it.
 func (d *Doc) image(i Image) string {
 	for n, has := range d.Images {
-		if has.URL == i.URL {
+		if has.URL == i.URL && len(has.Videos) == len(i.Videos) {
 			return mark(n)
 		}
 	}
@@ -84,6 +88,8 @@ type Reader struct {
 	// FxTwitter, XEmbed and YouTube are where those are read, for tests;
 	// empty uses the real ones.
 	FxTwitter, XEmbed, YouTube string
+	// Patience is how long one try of FxTwitter may take; 0 is 9 seconds.
+	Patience time.Duration
 }
 
 func (r *Reader) client() *http.Client {

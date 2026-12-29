@@ -1,6 +1,7 @@
 package savelink
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	_ "image/gif" // DecodeConfig reads an image's size
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -31,18 +33,23 @@ import (
 	"github.com/ejsadiarin/coreban/internal/vault"
 )
 
-// Limits on a save. The gateway gives an answer 30 seconds, so the text and
-// images get most of it and storing the page the rest.
+// Limits on a save. The way to CORE gives an answer 60 seconds, so the text,
+// the images and then the videos get most of it, each up to its time since
+// the start, and storing the page the rest.
 const (
-	readTime   = 12 * time.Second
-	imagesTime = 20 * time.Second
-	saveTime   = 27 * time.Second
+	readTime   = 24 * time.Second
+	imagesTime = 34 * time.Second
+	videosTime = 46 * time.Second
+	saveTime   = 50 * time.Second
 	// maxImage is the largest image kept: a few are held in memory at once.
 	maxImage = 10 << 20
 	// maxImages is the most images an admin's page is given. Everyone
 	// else's notes hold attachment.MaxPerNote.
 	maxImages = 40
 	atOnce    = 3
+	// maxVideo is the largest file taken of a video, which streams through
+	// to the bucket: a smaller size of the video is, when there is one.
+	maxVideo = 60 << 20
 	// leastSide is the narrowest a picture is, in pixels: less is a
 	// tracking dot or an icon.
 	leastSide = 40
@@ -89,6 +96,8 @@ type Saved struct {
 	// MissingImages is how many images couldn't be kept: the page links
 	// them where they were.
 	MissingImages int `json:"missing_images"`
+	// MissingVideos is how many videos are only a still and a link.
+	MissingVideos int `json:"missing_videos"`
 	// NoText says the page holds only the title and link.
 	NoText bool `json:"no_text"`
 }
@@ -176,8 +185,11 @@ func (h *Handler) Save(ctx context.Context, owner, id uuid.UUID, link *url.URL, 
 		fetching, cancel := context.WithDeadline(ctx, started.Add(imagesTime))
 		files = h.keep(fetching, ctx, owner, doc, admin)
 		cancel()
+		watching, cancel := context.WithDeadline(ctx, started.Add(videosTime))
+		h.keepVideos(watching, owner, doc, files, admin)
+		cancel()
 	}
-	text, missing := fill(doc, files)
+	text, images, videos := fill(doc, files)
 	text, err = note.CleanPageText(shorten(text, note.MaxPageLength))
 	if err != nil {
 		return Saved{}, err
@@ -204,7 +216,7 @@ func (h *Handler) Save(ctx context.Context, owner, id uuid.UUID, link *url.URL, 
 			return Saved{}, err
 		}
 	}
-	return Saved{Note: n, MissingImages: missing, NoText: doc.Body == ""}, nil
+	return Saved{Note: n, MissingImages: images, MissingVideos: videos, NoText: doc.Body == ""}, nil
 }
 
 // file is what became of one image: its attachment, or neither id nor
@@ -214,19 +226,31 @@ type file struct {
 	name string
 	// dropped is an image too small to be one.
 	dropped bool
+	// still says the attachment is only a video's still.
+	still bool
+}
+
+// stem is what the files of doc's page are named, before their number.
+func (h *Handler) stem(doc *Doc) string {
+	return vault.FileName(cut(oneLine(doc.Title), 60)) + " " + h.Now().UTC().Format("20060102-150405")
+}
+
+// limits is how many files a page takes, and how much its owner may store.
+func (h *Handler) limits(admin bool) (most int, quota int64) {
+	if admin {
+		return maxImages, 0
+	}
+	return attachment.MaxPerNote, h.Quota
 }
 
 var extensions = map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
 
-// keep downloads doc's images, within fetching's time, and stores each as
-// an upload of the owner's.
+// keep downloads doc's images, and its videos' stills, within fetching's
+// time, and stores each as an upload of the owner's.
 func (h *Handler) keep(fetching, ctx context.Context, owner uuid.UUID, doc *Doc, admin bool) []file {
 	files := make([]file, len(doc.Images))
-	most, quota := attachment.MaxPerNote, h.Quota
-	if admin {
-		most, quota = maxImages, 0
-	}
-	stem := vault.FileName(cut(oneLine(doc.Title), 60)) + " " + h.Now().UTC().Format("20060102-150405")
+	most, quota := h.limits(admin)
+	stem := h.stem(doc)
 	var g errgroup.Group
 	g.SetLimit(atOnce)
 	for i, img := range doc.Images {
@@ -265,12 +289,108 @@ func (h *Handler) keep(fetching, ctx context.Context, owner uuid.UUID, doc *Doc,
 				slog.Warn("savelink: an image wasn't stored", "error", err)
 				return nil
 			}
-			files[i] = file{id: id, name: name}
+			files[i] = file{id: id, name: name, still: len(img.Videos) > 0}
 			return nil
 		})
 	}
 	_ = g.Wait()
 	return files
+}
+
+// keepVideos puts the video itself in place of its still in files, one video
+// at a time. One that can't be had in time stays a still.
+func (h *Handler) keepVideos(ctx context.Context, owner uuid.UUID, doc *Doc, files []file, admin bool) {
+	most, quota := h.limits(admin)
+	stem := h.stem(doc)
+	for i, video := range doc.Images[:min(most, len(doc.Images))] {
+		for n, address := range video.Videos {
+			// Half of what time is left, so a smaller file still has a chance.
+			end, _ := ctx.Deadline()
+			trying := ctx
+			cancel := func() {}
+			if n < len(video.Videos)-1 {
+				trying, cancel = context.WithTimeout(ctx, time.Until(end)/2)
+			}
+			id, err := h.keepVideo(trying, owner, stem+"-"+strconv.Itoa(i+1)+".mp4", address, video, quota, admin)
+			cancel()
+			if err == nil {
+				// The still's own upload is left for the cleaner.
+				files[i] = file{id: id, name: stem + "-" + strconv.Itoa(i+1) + ".mp4"}
+				break
+			}
+			var over *attachment.QuotaError
+			slog.Info("savelink: a video file wasn't kept", "error", err)
+			if ctx.Err() != nil || errors.As(err, &over) {
+				break
+			}
+		}
+	}
+}
+
+var errVideo = errors.New("not a video that fits")
+
+// keepVideo streams the MP4 at address into the bucket, with a small still
+// beside it as its poster when X gives one.
+func (h *Handler) keepVideo(ctx context.Context, owner uuid.UUID, name, address string, video Image, quota int64, admin bool) (uuid.UUID, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return uuid.Nil, errVideo
+	}
+	req.Header.Set("Accept", "video/mp4")
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := h.Reader.client().Do(req)
+	if err != nil {
+		return uuid.Nil, describe(err)
+	}
+	defer resp.Body.Close()
+	body := bufio.NewReader(resp.Body)
+	head, _ := body.Peek(8)
+	const kind = "video/mp4"
+	if resp.StatusCode != http.StatusOK || resp.ContentLength <= 0 || resp.ContentLength > maxVideo || !isMP4(head) {
+		return uuid.Nil, errVideo
+	}
+	want := attachment.Request{Kind: attachment.KindVideo, ContentType: kind, Size: resp.ContentLength, Name: &name}
+	poster := h.poster(ctx, video)
+	if len(poster) > 0 {
+		want.Poster = &struct {
+			Size int64 `json:"size"`
+		}{int64(len(poster))}
+	}
+	if refused := want.CheckKept(admin); refused != nil {
+		return uuid.Nil, refused
+	}
+	id := uuid.New()
+	if _, _, err := h.Attachments.Reserve(ctx, owner, id, want, quota); err != nil {
+		return uuid.Nil, err
+	}
+	if err := h.Bucket.Put(ctx, attachment.Key(owner, id), kind, io.LimitReader(body, want.Size), want.Size); err != nil {
+		return uuid.Nil, err
+	}
+	if len(poster) > 0 {
+		if err := h.Bucket.Put(ctx, attachment.PosterKey(owner, id), attachment.PosterContentType, bytes.NewReader(poster), int64(len(poster))); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	return id, nil
+}
+
+// isMP4 tells an MP4 by its first box. http.DetectContentType knows only
+// some of its brands, and X's files use others.
+func isMP4(head []byte) bool { return len(head) >= 8 && string(head[4:8]) == "ftyp" }
+
+// poster is a video's still as WebP, which X makes when asked, or nil: a
+// poster is never anything else.
+func (h *Handler) poster(ctx context.Context, video Image) []byte {
+	u, err := url.Parse(video.URL)
+	if err != nil || u.Host != "pbs.twimg.com" {
+		return nil
+	}
+	u.RawQuery = "format=webp&name=medium"
+	b, err := h.Reader.image(ctx, Image{URL: u.String()})
+	if err != nil || len(b) > attachment.MaxPosterBytes || http.DetectContentType(b) != attachment.PosterContentType {
+		return nil
+	}
+	return b
 }
 
 func (r *Reader) image(ctx context.Context, i Image) ([]byte, error) {
@@ -286,9 +406,10 @@ var (
 	gaps  = regexp.MustCompile(`\n[ \t]*\n(?:[ \t]*\n)+`)
 )
 
-// fill puts each image where its mark is, on a line of its own: the
-// attachment, or a link to the original. It says how many are links.
-func fill(doc *Doc, files []file) (string, int) {
+// fill puts each image and video where its mark is, on a line of its own: the
+// attachment, or a link to the original. It says how many images are links,
+// and how many videos aren't there to play.
+func fill(doc *Doc, files []file) (text string, images, videos int) {
 	missing := map[int]bool{}
 	lines := strings.Split(doc.Text(), "\n")
 	for n, line := range lines {
@@ -303,23 +424,33 @@ func fill(doc *Doc, files []file) (string, int) {
 			if i < len(files) {
 				f = files[i]
 			}
-			out := ""
+			video := doc.Images[i].Watch != ""
+			var out []string
 			switch {
-			case f.dropped:
-				return ""
 			case f.name != "":
-				out = "![](attachments/" + target(url.PathEscape(f.name)) + ")"
-			default:
+				out = append(out, "![](attachments/"+target(url.PathEscape(f.name))+")")
+			case !f.dropped && !video:
 				missing[i] = true
-				out = "[" + imageWords(doc.Images[i].Alt) + "](" + target(doc.Images[i].URL) + ")"
+				out = append(out, "["+imageWords(doc.Images[i].Alt)+"]("+target(doc.Images[i].URL)+")")
+			}
+			if video && (f.name == "" || f.still) {
+				missing[i] = true
+				out = append(out, "[Watch the video on X]("+target(doc.Images[i].Watch)+")")
 			}
 			if row {
-				return out
+				return strings.Join(out, " ")
 			}
-			return "\n\n" + out + "\n\n"
+			return "\n\n" + strings.Join(out, "\n\n") + "\n\n"
 		})
 	}
-	return gaps.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"), len(missing)
+	for i := range missing {
+		if doc.Images[i].Watch != "" {
+			videos++
+		} else {
+			images++
+		}
+	}
+	return gaps.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"), images, videos
 }
 
 func imageWords(alt string) string {

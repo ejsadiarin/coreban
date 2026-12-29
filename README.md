@@ -408,13 +408,14 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
 `POST /api/coreban/links/save` with `url`, and optionally `id` (the page's,
 picked by the web, so a resend makes one page) and `text` (pasted by the owner,
 kept instead of what the site gives). It answers 201 with `note`,
-`missing_images` (images left as links to the original) and `no_text` (the page
+`missing_images` (images left as links to the original), `missing_videos` (videos
+left as a still and a link) and `no_text` (the page
 has only the title and link). A site that can't be read is 422 with why; the web
 then asks for the text. Demo accounts are refused.
 
 | Link | Read from | Kept |
 | --- | --- | --- |
-| X post | FxTwitter's public API (`api.fxtwitter.com`), a third party that learns the post's id; when it is down, X's oEmbed, which gives the start of the text and no images | the post and the rest of its author's thread, long articles with their headings and links, photos, the quoted post; a video's still and link |
+| X post | FxTwitter's public API (`api.fxtwitter.com`), a third party that learns the post's id; when it is down, X's oEmbed, which gives the start of the text and no images | the post and the rest of its author's thread, long articles with their headings and links, photos, videos, the quoted post |
 | YouTube video | its oEmbed and page | title, channel, picture, description; no transcript |
 | Reddit post | its oEmbed | title, subreddit, author. Reddit refuses everything else to a server, so the text has to be pasted |
 | Any other page | the page itself, once, without running its scripts | the article as a reader view shows it (go-readability), as Markdown |
@@ -422,9 +423,12 @@ then asks for the text. Demo accounts are refused.
 It asks as `coreban-link-saver/1` and never pretends to be a browser. Only
 public addresses are reached, checked on the address dialled
 (`internal/publicnet`, shared with calendar feeds). Limits: 5 MB a page, 10 MB an
-image, 10 images (40 for an admin), PNG, JPEG, GIF or WebP, 27 seconds in all
-(the gateway gives up at 30), two saves at a time. Images count toward the
-owner's quota. No migration or setting is needed.
+image, 10 images (40 for an admin), PNG, JPEG, GIF or WebP, 50 seconds in all
+(the way to CORE gives up at 60), two saves at a time. A
+video on X (coregateway#289) is kept as its best MP4 of at most 60 MB (25 MB for
+anyone but an admin), streamed to the bucket with its still as the poster; if
+that fails or runs out of time, a smaller file, and then the still and a link. Images and videos count
+toward the owner's quota. No migration or setting is needed.
 
 ## Running
 

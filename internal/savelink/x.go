@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"golang.org/x/net/html"
@@ -40,10 +42,11 @@ type xStatus struct {
 	} `json:"author"`
 	Media struct {
 		All []struct {
-			Type      string `json:"type"`
-			URL       string `json:"url"`
-			Thumbnail string `json:"thumbnail_url"`
-			Alt       string `json:"altText"`
+			Type      string  `json:"type"`
+			URL       string  `json:"url"`
+			Thumbnail string  `json:"thumbnail_url"`
+			Alt       string  `json:"altText"`
+			Formats   []xFile `json:"formats"`
 		} `json:"all"`
 	} `json:"media"`
 	Quote   *xStatus  `json:"quote"`
@@ -65,7 +68,17 @@ func (r *Reader) readX(ctx context.Context, id string) (*Doc, error) {
 		Status *xStatus   `json:"status"`
 		Thread []*xStatus `json:"thread"`
 	}
-	err := r.getJSON(ctx, base+"/2/thread/"+id, &got)
+	// FxTwitter can take long over a post it hasn't seen lately, and answers
+	// at once when asked again.
+	var err error
+	for range 2 {
+		trying, cancel := context.WithTimeout(ctx, r.patience())
+		err = r.getJSON(trying, base+"/2/thread/"+id, &got)
+		cancel()
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return r.readXStart(ctx, id)
 	}
@@ -98,6 +111,14 @@ func (r *Reader) readX(ctx context.Context, id string) (*Doc, error) {
 	}
 	d.Body = strings.Join(bodies, "\n\n---\n\n")
 	return d, nil
+}
+
+// patience is how long one try of FxTwitter may take.
+func (r *Reader) patience() time.Duration {
+	if r.Patience > 0 {
+		return r.Patience
+	}
+	return 9 * time.Second
 }
 
 // readXStart keeps what X's own oEmbed gives of a post: its text, cut short
@@ -147,7 +168,7 @@ func (r *Reader) readXStart(ctx context.Context, id string) (*Doc, error) {
 func (d *Doc) post(s *xStatus, quotes bool) string {
 	var parts []string
 	if s.Article != nil {
-		parts = append(parts, d.article(s.Article))
+		parts = append(parts, d.article(s.Article, s.URL))
 	} else if s.Text != "" {
 		parts = append(parts, escape(s.Text))
 	}
@@ -156,10 +177,11 @@ func (d *Doc) post(s *xStatus, quotes bool) string {
 		case m.Type == "photo" && m.URL != "":
 			parts = append(parts, d.image(Image{URL: m.URL, Alt: oneLine(m.Alt)}))
 		case m.Type == "video" || m.Type == "gif":
-			if m.Thumbnail != "" {
-				parts = append(parts, d.image(Image{URL: m.Thumbnail, Alt: "Video"}))
+			files := m.Formats
+			if len(files) == 0 {
+				files = []xFile{{URL: m.URL}}
 			}
-			parts = append(parts, "[Watch the video on X]("+target(s.URL)+")")
+			parts = append(parts, d.image(Image{URL: m.Thumbnail, Alt: "Video", Videos: best(files), Watch: s.URL}))
 		}
 	}
 	if q := s.Quote; quotes && q != nil && q.Author != nil {
@@ -193,20 +215,45 @@ type xArticle struct {
 	Media []xMedia `json:"media_entities"`
 }
 
+// xMedia is an article's image, or a video by its still and files.
 type xMedia struct {
 	ID   string `json:"media_id"`
 	Info struct {
 		Image string `json:"original_img_url"`
-		// A video's still.
-		Still string `json:"media_url_https"`
+		Still struct {
+			Image string `json:"original_img_url"`
+		} `json:"preview_image"`
+		Files []xFile `json:"variants"`
 	} `json:"media_info"`
 }
 
-func (m xMedia) url() string {
+func (m xMedia) image(link string) (Image, bool) {
 	if m.Info.Image != "" {
-		return m.Info.Image
+		return Image{URL: m.Info.Image}, true
 	}
-	return m.Info.Still
+	i := Image{URL: m.Info.Still.Image, Alt: "Video", Videos: best(m.Info.Files), Watch: link}
+	return i, i.URL != "" || len(i.Videos) > 0
+}
+
+// xFile is one size of a video. Articles and posts name its bitrate and kind
+// differently.
+type xFile struct {
+	URL     string `json:"url"`
+	Bitrate int    `json:"bitrate"`
+	BitRate int    `json:"bit_rate"`
+}
+
+// best is a video's MP4 files, the best first. The rest are playlists.
+func best(files []xFile) []string {
+	files = slices.Clone(files)
+	slices.SortStableFunc(files, func(a, b xFile) int { return max(b.Bitrate, b.BitRate) - max(a.Bitrate, a.BitRate) })
+	var out []string
+	for _, f := range files {
+		if u, err := url.Parse(f.URL); err == nil && strings.HasSuffix(u.Path, ".mp4") {
+			out = append(out, f.URL)
+		}
+	}
+	return out
 }
 
 type xRange struct {
@@ -223,10 +270,10 @@ type xBlock struct {
 	Entities []xRange `json:"entityRanges"`
 }
 
-func (d *Doc) article(a *xArticle) string {
+func (d *Doc) article(a *xArticle, link string) string {
 	var out strings.Builder
-	if u := a.Cover.url(); u != "" {
-		out.WriteString(d.image(Image{URL: u}))
+	if i, ok := a.Cover.image(link); ok {
+		out.WriteString(d.image(i))
 	}
 	links := map[string]string{}
 	atoms := map[string]string{}
@@ -245,8 +292,8 @@ func (d *Doc) article(a *xArticle) string {
 			var marks []string
 			for _, item := range data.Media {
 				for _, m := range a.Media {
-					if m.ID == item.ID && m.url() != "" {
-						marks = append(marks, d.image(Image{URL: m.url()}))
+					if i, ok := m.image(link); ok && m.ID == item.ID {
+						marks = append(marks, d.image(i))
 					}
 				}
 			}

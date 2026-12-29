@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -37,6 +38,7 @@ func (s web) RoundTrip(r *http.Request) (*http.Response, error) {
 	if body == "forbidden" {
 		resp.StatusCode = http.StatusForbidden
 	}
+	resp.ContentLength = int64(len(body))
 	if strings.HasPrefix(body, "<") {
 		resp.Header.Set("Content-Type", "text/html; charset=utf-8")
 	}
@@ -52,10 +54,13 @@ type saved struct {
 		Attachments []struct {
 			Filename string `json:"filename"`
 			URL      string `json:"url"`
+			Kind     string `json:"kind"`
+			Poster   string `json:"poster_url"`
 			Width    int    `json:"width"`
 		} `json:"attachments"`
 	} `json:"note"`
 	MissingImages int    `json:"missing_images"`
+	MissingVideos int    `json:"missing_videos"`
 	NoText        bool   `json:"no_text"`
 	Error         string `json:"error"`
 }
@@ -172,6 +177,96 @@ func TestALongArticleOnXKeepsItsShape(t *testing.T) {
 		t.Errorf("attachments = %+v", got.Note.Attachments)
 	}
 	has(t, got.Note.Text, "On lamps\n\n>", "## Oil\n\n😀 **Bold** and [link](https://a.example/)\n\n![](attachments/", "1. one\n2. two\n\n> said")
+}
+
+// clip is enough of an MP4 to be told as one.
+func clip(size int) string {
+	head := "\x00\x00\x00\x18ftypiso5\x00\x00\x02\x00iso5iso6"
+	return head + strings.Repeat("v", size-len(head))
+}
+
+func fetched(t *testing.T, address string) string {
+	t.Helper()
+	resp, err := http.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+const still = "RIFF\x10\x00\x00\x00WEBPVP8 a still"
+
+func TestAVideoInAnArticleOnXIsCopied(t *testing.T) {
+	// The shape X gives: the still under preview_image, the files unsorted,
+	// the best of them too large.
+	s := newSaver(t, web{
+		"https://api.fxtwitter.com/2/thread/31": `{"status":{"id":"31","url":"https://x.com/a/status/31","author":{"id":"1","name":"A","screen_name":"a"},"article":{"title":"On lamps","cover_media":{},
+			"media_entities":[{"media_id":"2","media_info":{"__typename":"ApiVideo","preview_image":{"original_img_url":"https://pbs.twimg.com/thumb/s.jpg"},"variants":[
+				{"content_type":"application/x-mpegURL","url":"https://video.twimg.com/a.m3u8"},{"bit_rate":256000,"content_type":"video/mp4","url":"https://video.twimg.com/low.mp4?tag=1"},
+				{"bit_rate":2176000,"content_type":"video/mp4","url":"https://video.twimg.com/mid.mp4?tag=1"},{"bit_rate":10368000,"content_type":"video/mp4","url":"https://video.twimg.com/top.mp4?tag=1"}]}}],
+			"content":{"entityMap":[{"key":"0","value":{"type":"MEDIA","data":{"mediaItems":[{"mediaId":"2"}]}}}],
+			"blocks":[{"type":"unstyled","text":"before"},{"type":"atomic","text":" ","entityRanges":[{"key":0,"offset":0,"length":1}]},{"type":"unstyled","text":"after"}]}}}}`,
+		"https://pbs.twimg.com/thumb/s.jpg": still,
+		"https://video.twimg.com/low.mp4":   clip(100),
+		"https://video.twimg.com/mid.mp4":   clip(5000),
+		"https://video.twimg.com/top.mp4":   clip(61 << 20),
+	}, testharness.Identity{Owner: uuid.New(), Scopes: []string{"admin"}})
+	got := s.save(http.StatusCreated, map[string]any{"url": "https://x.com/a/status/31"})
+	if len(got.Note.Attachments) != 1 || got.Note.Attachments[0].Kind != "video" || got.MissingVideos != 0 {
+		t.Fatalf("attachments = %+v, missing %d", got.Note.Attachments, got.MissingVideos)
+	}
+	v := got.Note.Attachments[0]
+	if fetched(t, v.URL) != clip(5000) || fetched(t, v.Poster) != still {
+		t.Error("the stored video or its poster isn't the original")
+	}
+	has(t, got.Note.Text, "before\n\n![](attachments/"+strings.ReplaceAll(v.Filename, " ", "%20")+")\n\nafter")
+	if strings.Contains(got.Note.Text, "Watch the video") {
+		t.Error("a copied video still has a link")
+	}
+}
+
+func TestAVideoThatCantBeCopiedKeepsItsStillAndLink(t *testing.T) {
+	s := newSaver(t, web{
+		"https://api.fxtwitter.com/2/thread/32": `{"status":{"id":"32","url":"https://x.com/a/status/32","text":"Look","author":{"id":"1","name":"A","screen_name":"a"},"media":{"all":[
+			{"type":"video","url":"https://video.twimg.com/gone.mp4","thumbnail_url":"https://pbs.twimg.com/thumb/s.jpg","formats":[{"url":"https://video.twimg.com/gone.mp4","bitrate":1}]},
+			{"type":"gif","url":"https://video.twimg.com/tweet_video/g.mp4","thumbnail_url":"https://pbs.twimg.com/thumb/g.jpg"}]}}}`,
+		"https://pbs.twimg.com/thumb/s.jpg":         picture(100, 100),
+		"https://video.twimg.com/tweet_video/g.mp4": clip(300),
+	}, testharness.Identity{Owner: uuid.New()})
+	got := s.save(http.StatusCreated, map[string]any{"url": "https://x.com/a/status/32"})
+	if len(got.Note.Attachments) != 2 || got.Note.Attachments[0].Kind != "image" || got.Note.Attachments[1].Kind != "video" || got.MissingVideos != 1 || got.MissingImages != 0 {
+		t.Fatalf("attachments = %+v, missing %d videos, %d images", got.Note.Attachments, got.MissingVideos, got.MissingImages)
+	}
+	if n := strings.Count(got.Note.Text, "[Watch the video on X](https://x.com/a/status/32)"); n != 1 {
+		t.Errorf("%d links to watch in:\n%s", n, got.Note.Text)
+	}
+}
+
+// sleepy answers nothing the first time it is asked, like FxTwitter with a
+// post it hasn't seen.
+type sleepy struct {
+	web
+	asked int
+}
+
+func (s *sleepy) RoundTrip(r *http.Request) (*http.Response, error) {
+	if s.asked++; s.asked == 1 {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	return s.web.RoundTrip(r)
+}
+
+func TestASlowPostIsAskedForAgain(t *testing.T) {
+	sites := &sleepy{web: web{"https://api.fxtwitter.com/2/thread/41": `{"status":{"id":"41","url":"https://x.com/a/status/41","text":"All of it","author":{"id":"1","name":"A","screen_name":"a"}}}`}}
+	srv := testharness.Server(t, testharness.Identity{Owner: uuid.New()})
+	srv.SaveLink.Reader = &savelink.Reader{Client: &http.Client{Transport: sites}, Patience: 50 * time.Millisecond}
+	got := saver{t, srv.Routes()}.save(http.StatusCreated, map[string]any{"url": "https://x.com/a/status/41"})
+	if !strings.HasSuffix(got.Note.Text, "\n\nAll of it") {
+		t.Errorf("text = %s", got.Note.Text)
+	}
 }
 
 func TestXsOwnEmbedStandsInWhenFxTwitterIsDown(t *testing.T) {
