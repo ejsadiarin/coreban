@@ -11,6 +11,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/attachment"
 	"github.com/ejsadiarin/coreban/internal/board"
 	"github.com/ejsadiarin/coreban/internal/calfeed"
+	"github.com/ejsadiarin/coreban/internal/erase"
 	"github.com/ejsadiarin/coreban/internal/export"
 	"github.com/ejsadiarin/coreban/internal/journal"
 	"github.com/ejsadiarin/coreban/internal/linkpreview"
@@ -53,6 +54,8 @@ type Server struct {
 	// journalForward, when set (ForwardJournal), serves the journal's
 	// routes from the journal service instead of Journal.
 	journalForward http.Handler
+	// Erase deletes everything of a deleted user (coregateway#279).
+	Erase *erase.Handler
 	// Links reads what a link in a note is about: a Reddit post's title.
 	Links *linkpreview.Handler
 	// Weeks is the clock weekly boards plan and carry over by (ADR-0008),
@@ -94,6 +97,7 @@ func New(pool *pgxpool.Pool, authenticate func(http.Handler) http.Handler) *Serv
 		Calendars: &calfeed.Handler{Store: &calfeed.Store{Pool: pool, Fetcher: &calfeed.Fetcher{}, Now: time.Now}, Zones: settingsStore},
 		Vault:     &vault.Handler{Pool: pool, Now: time.Now},
 		Links:     &linkpreview.Handler{},
+		Erase:     &erase.Handler{Pool: pool},
 		Journal:   &journal.Handler{Pool: pool, Folder: &journal.Folder{Now: time.Now, Pool: pool}},
 		Export:    &export.Handler{Store: &export.Store{Pool: pool, Now: time.Now, Cap: func() int { return reminders.Cap }, Weeks: clock}},
 	}
@@ -122,4 +126,5 @@ func (s *Server) UseAttachments(b *attachment.Bucket, quota int64) {
 // UseCleaner wakes c whenever a deleted note queues files for deletion.
 func (s *Server) UseCleaner(c *attachment.Cleaner) {
 	s.Notes.Store.FilesQueued = c.Wake
+	s.Erase.FilesQueued = c.Wake
 }

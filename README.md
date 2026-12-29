@@ -424,6 +424,7 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
 | Vault | `GET/PUT /api/coreban/vault` — its status and setting; `GET …/vault/free-name?name=` |
 | Journal | `GET/PUT /api/coreban/journal` — its status and setting; `GET …/journal/entries` (`?q=` searches), `GET/PUT/DELETE …/journal/entries/{name}`, `PUT …/journal/entries/{name}/name`, `GET …/journal/assets/{file}`, `POST …/journal/assets` |
 | Export | `GET /api/coreban/export`, `GET …/export/missing` (attachments whose file isn't in storage, which a full export leaves out), `GET …/export/media/{id}`, `POST /api/coreban/import` |
+| Deleted users | `DELETE /api/coreban/owner` deletes everything of the token's user, their files in the bucket too: only the gateway can call it, for a user whose deletion is due, and it is safe to repeat (coregateway ADR-0011). A new table with a user column joins the list in `internal/erase/erase.go` |
 
 coreban refuses to start if it cannot fetch the gateway's JWKS
 (`JWT_JWKS_URL`). Copy `.env.example` to `.env`, then, once per
