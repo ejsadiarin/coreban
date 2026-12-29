@@ -153,7 +153,10 @@ type Card struct {
 	DueStart *string `json:"due_start,omitempty"`
 	// ParentID is the card on the same board this one is a subtask of
 	// (coreban#72); left out for a plain card.
-	ParentID   *uuid.UUID  `json:"parent_id,omitempty"`
+	ParentID *uuid.UUID `json:"parent_id,omitempty"`
+	// BlockedBy are the cards on the same board this one waits for
+	// (coreban#77); left out when there are none.
+	BlockedBy  []uuid.UUID `json:"blocked_by,omitempty"`
 	ArchivedAt *time.Time  `json:"archived_at"`
 	Labels     []uuid.UUID `json:"labels"`
 	Week       Plan        `json:"week,omitzero"`

@@ -75,12 +75,15 @@ func setParent(ctx context.Context, q *dbgen.Queries, card uuid.UUID, parent *uu
 }
 
 // attachCardDetails sets what a card shows beyond its own row: its labels,
-// and its parent or subtasks.
+// its parent or subtasks, and what blocks it or waits for it.
 func attachCardDetails(ctx context.Context, q *dbgen.Queries, boardID uuid.UUID, cards []Card) error {
 	if err := attachLabels(ctx, q, boardID, cards); err != nil {
 		return err
 	}
-	return attachFamilies(ctx, q, boardID, cards)
+	if err := attachFamilies(ctx, q, boardID, cards); err != nil {
+		return err
+	}
+	return attachBlocks(ctx, q, boardID, cards)
 }
 
 // attachFamilies sets each card's parent, and its unarchived subtasks as a

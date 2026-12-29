@@ -12,6 +12,7 @@ import (
 )
 
 type Querier interface {
+	AddCardBlock(ctx context.Context, arg AddCardBlockParams) error
 	// Messages (coregateway#212). Every query is scoped by owner_id.
 	// One already there (the same quest message that day, or the same occurrence
 	// of a reminder) adds nothing and returns no row.
@@ -49,9 +50,13 @@ type Querier interface {
 	// week, completed or archived, that the write reopened or restored (or a
 	// board switched back to weekly) comes into current_week without slipping.
 	BringBackReopenedCards(ctx context.Context, arg BringBackReopenedCardsParams) error
+	CardOnBoard(ctx context.Context, arg CardOnBoardParams) (bool, error)
 	// Whether card is ancestor or any card above it (coreban#73): linking
 	// ancestor under card would then close a cycle.
 	CardUnder(ctx context.Context, arg CardUnderParams) (bool, error)
+	// Whether card is target, or waits for it through any number of links:
+	// making target wait for card would then close a circle.
+	CardWaitsFor(ctx context.Context, arg CardWaitsForParams) (bool, error)
 	// Before any read or write of the owner's cards (ADR-0008): every card on
 	// their weekly boards still neither completed nor archived in a week that
 	// has ended moves into current_week, slipping out of each week it passes
@@ -176,6 +181,8 @@ type Querier interface {
 	DeletionFailed(ctx context.Context, arg DeletionFailedParams) error
 	DeletionsDone(ctx context.Context, keys []string) error
 	DropOldMessages(ctx context.Context, arg DropOldMessagesParams) error
+	// Takes off moved cards the links to cards that stayed on another board.
+	DropOtherBoardBlocks(ctx context.Context, ids []uuid.UUID) error
 	// Takes off moved cards the labels of boards they are no longer on.
 	DropOtherBoardLabels(ctx context.Context, arg DropOtherBoardLabelsParams) error
 	EarliestCalendarSync(ctx context.Context) (pgtype.Timestamptz, error)
@@ -242,6 +249,10 @@ type Querier interface {
 	LinkNote(ctx context.Context, arg LinkNoteParams) (int64, error)
 	// Most recently archived first.
 	ListArchivedCards(ctx context.Context, boardID uuid.UUID) ([]ListArchivedCardsRow, error)
+	// Links between cards that wait for each other (coreban#77). Callers have
+	// resolved the board through an owner-scoped query.
+	// Every link on the board, oldest first, with both of its cards.
+	ListBoardCardBlocks(ctx context.Context, boardID uuid.UUID) ([]ListBoardCardBlocksRow, error)
 	// The board's cards that have a parent or subtasks (coreban#72), archived
 	// ones too, oldest first at every level: a card's subtasks list in the
 	// order they were made, wherever they sit on the board.
@@ -408,6 +419,7 @@ type Querier interface {
 	// Calendar feeds go in an encrypted export only, with their secret
 	// addresses (coreban#59, coregateway ADR-0008).
 	PartCalendarFeeds(ctx context.Context, ownerID uuid.UUID) ([]PartCalendarFeedsRow, error)
+	PartCardBlocks(ctx context.Context, ownerID uuid.UUID) ([]PartCardBlocksRow, error)
 	PartCardLabels(ctx context.Context, ownerID uuid.UUID) ([]CardLabel, error)
 	PartCards(ctx context.Context, ownerID uuid.UUID) ([]Card, error)
 	PartColumnExists(ctx context.Context, id uuid.UUID) (bool, error)
@@ -425,6 +437,9 @@ type Querier interface {
 	// A card that was planned (or sent to the Backlog) carries a "week" edit
 	// time, so switching its board to weekly won't plan it again (ADR-0008).
 	PartImportCard(ctx context.Context, arg PartImportCardParams) (int64, error)
+	// After the board's cards are in: the link holds when both cards are on one
+	// board and it closes no circle.
+	PartImportCardBlock(ctx context.Context, arg PartImportCardBlockParams) error
 	PartImportCardLabel(ctx context.Context, arg PartImportCardLabelParams) error
 	// After the board's cards are in (coreban#72): the card sits under its
 	// parent when the parent is on the same board and the link closes no
@@ -500,6 +515,7 @@ type Querier interface {
 	RefitQuestDay(ctx context.Context, arg RefitQuestDayParams) error
 	ReleaseJournal(ctx context.Context, ownerID pgtype.UUID) (int64, error)
 	ReleaseVault(ctx context.Context, ownerID pgtype.UUID) (int64, error)
+	RemoveCardBlock(ctx context.Context, arg RemoveCardBlockParams) error
 	RemoveLabel(ctx context.Context, arg RemoveLabelParams) error
 	// The caller has merged the edit by field_edited_at under LockBoardEdits.
 	RenameBoard(ctx context.Context, arg RenameBoardParams) (RenameBoardRow, error)

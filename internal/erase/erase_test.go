@@ -141,6 +141,7 @@ func seed(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID) {
 	exec(t, pool, `INSERT INTO labels (id, board_id, name) VALUES ($1, $2, 'urgent')`, label, board)
 	exec(t, pool, `INSERT INTO cards (id, board_id, column_id, title, position) VALUES ($1, $2, $3, 'Fix the NAS', 1)`, card, board, column)
 	exec(t, pool, `INSERT INTO cards (id, board_id, column_id, title, position, parent_id) VALUES ($1, $2, $3, 'A subtask', 2, $4)`, uuid.New(), board, column, card)
+	exec(t, pool, `INSERT INTO card_blocks (card_id, blocked_by_id) SELECT id, $1 FROM cards WHERE parent_id = $1`, card)
 	exec(t, pool, `INSERT INTO card_labels (card_id, label_id) VALUES ($1, $2)`, card, label)
 	exec(t, pool, `INSERT INTO card_templates (id, board_id, name, title, column_id) VALUES ($1, $2, 'chore', 'x', $3)`, template, board, column)
 	exec(t, pool, `INSERT INTO card_template_labels (template_id, label_id) VALUES ($1, $2)`, template, label)

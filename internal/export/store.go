@@ -194,6 +194,14 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID, secrets bool) (*Par
 		}
 		b.Templates = append(b.Templates, tp)
 	}
+	blocks, err := q.PartCardBlocks(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	blockersOf := map[uuid.UUID][]uuid.UUID{}
+	for _, l := range blocks {
+		blockersOf[l.CardID] = append(blockersOf[l.CardID], l.BlockedByID)
+	}
 	for _, k := range cards {
 		b := byBoard[k.BoardID]
 		card := Card{ID: k.ID, ColumnID: k.ColumnID, Title: k.Title, Description: k.Description, Position: k.Position,
@@ -211,6 +219,7 @@ func (s *Store) Export(ctx context.Context, owner uuid.UUID, secrets bool) (*Par
 			parent := uuid.UUID(k.ParentID.Bytes)
 			card.ParentID = &parent
 		}
+		card.BlockedBy = blockersOf[k.ID]
 		times, err := offline.ParseEditTimes(k.FieldEditedAt)
 		if err != nil {
 			return nil, fmt.Errorf("card %s: %w", k.ID, err)
@@ -598,7 +607,10 @@ func (in *importer) adopt(ctx context.Context) error {
 		}
 		for j := range b.Cards {
 			k := &b.Cards[j]
-			k.ID, k.ColumnID = to(k.ID), to(k.ColumnID)
+			k.ID, k.ColumnID, k.ParentID = to(k.ID), to(k.ColumnID), toOpt(k.ParentID)
+			for l := range k.BlockedBy {
+				k.BlockedBy[l] = to(k.BlockedBy[l])
+			}
 			for l := range k.Labels {
 				k.Labels[l] = to(k.Labels[l])
 			}
@@ -832,6 +844,15 @@ func (in *importer) boards(ctx context.Context) error {
 				ParentID: pgtype.UUID{Bytes: *k.ParentID, Valid: true}})
 			if err != nil {
 				return rowFailure("card", k.ID, err)
+			}
+		}
+
+		for _, k := range added {
+			for _, blocker := range k.BlockedBy {
+				err := in.q.PartImportCardBlock(ctx, dbgen.PartImportCardBlockParams{CardID: k.ID, BlockedByID: blocker})
+				if err != nil {
+					return rowFailure("card", k.ID, err)
+				}
 			}
 		}
 

@@ -128,9 +128,16 @@ pooler and `MIGRATION_URL` straight to the primary: [the k3s guide](https://gith
   at any depth but never in a cycle. A subtask is a full card, with its own
   column, due, labels and week. Deleting the parent makes its subtasks plain
   cards; archiving it leaves them as they are.
+- **Blocked by**: a card can wait for other cards on its board
+  (`PUT`/`DELETE …/cards/{cardID}/blockers/{blockerID}`), never in a circle.
+  Every card carries `blocked_by` and `blocks`, each with its title, status
+  and whether it is archived; a blocker that is done or archived is no longer
+  in the way. Nothing stops a blocked card from moving. A deleted card takes
+  its links with it.
 - **Move to another board** (`POST …/cards/{cardID}/transfer`): the card and
   every card under it go, each to a column of its status (or the card to one
-  you name). Labels the new board has by name stay, the rest drop.
+  you name). Labels the new board has by name stay, the rest drop, and
+  so do blocks with cards left behind.
 - **Templates**: named starting points per board, a title, a description and
   labels to prefill, and (coregateway#230) the column a card starts in
   (`column_id`, cleared when the column is deleted) and up to five

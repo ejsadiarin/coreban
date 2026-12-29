@@ -113,6 +113,12 @@ type Card struct {
 	ParentID      pgtype.UUID        `json:"parent_id"`
 }
 
+type CardBlock struct {
+	CardID      uuid.UUID          `json:"card_id"`
+	BlockedByID uuid.UUID          `json:"blocked_by_id"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
 type CardLabel struct {
 	CardID  uuid.UUID `json:"card_id"`
 	LabelID uuid.UUID `json:"label_id"`

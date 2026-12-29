@@ -141,6 +141,11 @@ type Card struct {
 	// column, then priority, each with its own (coreban#73). Left out on a
 	// card with none.
 	Subtasks []Subtask `json:"subtasks,omitempty"`
+	// BlockedBy are the cards on the board this one waits for, and Blocks
+	// those that wait for it, oldest link first (coreban#77). Always sent,
+	// empty when there are none.
+	BlockedBy []LinkedCard `json:"blocked_by"`
+	Blocks    []LinkedCard `json:"blocks"`
 	// ParentGone is set on a card just created under a parent that is
 	// gone: it was created as a plain card instead (ADR-0007).
 	ParentGone bool `json:"parent_gone,omitempty"`
@@ -190,6 +195,9 @@ const (
 	fieldArchived    = "archived"
 	// fieldParent is the card a card is a subtask of (coreban#72).
 	fieldParent = "parent"
+	// fieldBlocker, followed by a card's id, is that card blocking this one
+	// (coreban#77): each link changes only itself.
+	fieldBlocker = "blocker:"
 	// fieldPlace is a card's column and position, which a move changes
 	// together.
 	fieldPlace = "place"

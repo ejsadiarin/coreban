@@ -68,6 +68,10 @@ _Avoid_: task, todo, item, ticket, issue
 A card that is one part of another card on the same board, its **parent**: a card in its own right, with its own column, due, labels, reminders and week, that its parent lists with where it stands. Subtasks nest: a subtask can have subtasks of its own, at any depth, but a card never sits under itself or one of its own subtasks (coreban#73). A new subtask on a weekly board goes into its parent's week. Archiving the parent leaves its subtasks as they are; deleting it makes them plain cards (coreban#72).
 _Avoid_: child, sub-card, checklist item, sub-issue
 
+**Blocked by**:
+A card is blocked by another card on its board when it waits for it to be done; the other **blocks** it. Links go one way and never form a circle, and a card can have several each way. A blocker that is Done or archived is out of the way, and the link stays as a record. It is separate from subtasks, and it only informs: a blocked card can still be moved (coreban#77).
+_Avoid_: dependency (except as the name for both kinds together), prerequisite, depends on
+
 **Due**:
 When a card is expected to be finished: a calendar date, or a date and time, optionally with a **start**, an earlier day the card runs from, making it a span. A card has no due, a due, or a start and a due; never a start alone. Independent of any reminder on the card.
 _Avoid_: deadline, due date, end

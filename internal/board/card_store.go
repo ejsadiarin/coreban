@@ -33,6 +33,7 @@ func cardFromRow(r dbgen.GetCardRow) Card {
 	c := Card{
 		ID: r.ID, BoardID: r.BoardID, ColumnID: r.ColumnID, Status: Status(r.Status),
 		Title: r.Title, Description: r.Description, Labels: []Label{},
+		BlockedBy: []LinkedCard{}, Blocks: []LinkedCard{},
 		CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
 	}
 	switch {

@@ -31,6 +31,8 @@ func (h *Handler) mountCards(r chi.Router) {
 	r.Post("/{cardID}/transfer", h.transferCard)
 	r.Put("/{cardID}/labels/{labelID}", h.setCardLabel(true))
 	r.Delete("/{cardID}/labels/{labelID}", h.setCardLabel(false))
+	r.Put("/{cardID}/blockers/{blockerID}", h.setCardBlocker(true))
+	r.Delete("/{cardID}/blockers/{blockerID}", h.setCardBlocker(false))
 }
 
 type createCardRequest struct {

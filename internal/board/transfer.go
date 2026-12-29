@@ -25,7 +25,8 @@ var ErrSameBoard = errors.New("the card is already on that board")
 // with its status (its first column when none has it); each card under it
 // to the target's first column with its own. The card leaves its parent.
 // Labels become the target's labels of the same name, ignoring case; one
-// the target lacks is dropped. On a weekly target the cards go into the
+// the target lacks is dropped. Blocks among the cards that move stay, those
+// with cards left behind go (coreban#77). On a weekly target the cards go into the
 // current week, their week history starting there; on a continuous one
 // they have no week. Reminders and notes stay with the cards. A target the
 // owner doesn't hold is ErrNotFound; a column not on it ErrColumnNotFound.
@@ -101,6 +102,9 @@ func (s *Store) TransferCard(ctx context.Context, owner, boardID, id, target, co
 		}
 		if err := q.DropOtherBoardLabels(ctx, dbgen.DropOtherBoardLabelsParams{BoardID: target, Ids: ids}); err != nil {
 			return fmt.Errorf("drop labels: %w", err)
+		}
+		if err := q.DropOtherBoardBlocks(ctx, ids); err != nil {
+			return fmt.Errorf("drop blocks: %w", err)
 		}
 		return nil
 	}, func(q *dbgen.Queries) (err error) {
