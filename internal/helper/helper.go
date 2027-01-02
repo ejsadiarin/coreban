@@ -2,10 +2,13 @@ package helper
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/ejsadiarin/coreban/internal/auth"
 )
@@ -51,7 +54,17 @@ func ResolveTargetUser(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool)
 // RespondServerError answers 500 with msg and logs why, with the request's id,
 // so the gateway's log line for it leads to the cause (coregateway#283, F9).
 // Journal handlers don't use it: their errors can name files.
+//
+// A row the database's own rules refuse (SQLSTATE class 23) answers 422: it
+// would be refused every time, and the web sends a 5xx again for good,
+// holding the board's later writes behind it (coregateway#283, D6).
 func RespondServerError(w http.ResponseWriter, err error, msg string) {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && strings.HasPrefix(pg.Code, "23") {
+		slog.Error("the database refused a row", "request_id", w.Header().Get("X-Request-ID"), "answer", msg, "error", err)
+		RespondErrorJSON(w, http.StatusUnprocessableEntity, msg+": the database doesn't accept it")
+		return
+	}
 	slog.Error("request failed", "request_id", w.Header().Get("X-Request-ID"), "answer", msg, "error", err)
 	RespondErrorJSON(w, http.StatusInternalServerError, msg)
 }
