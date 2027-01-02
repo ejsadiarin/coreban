@@ -964,13 +964,16 @@ func (q *Queries) PartImportTemplateLabel(ctx context.Context, arg PartImportTem
 	return err
 }
 
-const partKeepUploads = `-- name: PartKeepUploads :exec
+const partKeepUploads = `-- name: PartKeepUploads :execrows
 DELETE FROM attachment_deletions WHERE key = ANY($1::text[])
 `
 
-func (q *Queries) PartKeepUploads(ctx context.Context, keys []string) error {
-	_, err := q.db.Exec(ctx, partKeepUploads, keys)
-	return err
+func (q *Queries) PartKeepUploads(ctx context.Context, keys []string) (int64, error) {
+	result, err := q.db.Exec(ctx, partKeepUploads, keys)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const partLabelByName = `-- name: PartLabelByName :one

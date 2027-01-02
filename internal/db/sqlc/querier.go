@@ -453,7 +453,7 @@ type Querier interface {
 	PartImportReminder(ctx context.Context, arg PartImportReminderParams) (int64, error)
 	PartImportTemplate(ctx context.Context, arg PartImportTemplateParams) (int64, error)
 	PartImportTemplateLabel(ctx context.Context, arg PartImportTemplateLabelParams) error
-	PartKeepUploads(ctx context.Context, keys []string) error
+	PartKeepUploads(ctx context.Context, keys []string) (int64, error)
 	// A board's label of this name, ignoring case.
 	PartLabelByName(ctx context.Context, arg PartLabelByNameParams) (uuid.UUID, error)
 	PartLabels(ctx context.Context, ownerID uuid.UUID) ([]Label, error)

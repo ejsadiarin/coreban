@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,6 +18,7 @@ import (
 	"github.com/ejsadiarin/coreban/internal/attachment"
 	"github.com/ejsadiarin/coreban/internal/export"
 	"github.com/ejsadiarin/coreban/internal/testharness"
+	"github.com/ejsadiarin/coreban/internal/weeks"
 )
 
 var photoBytes = []byte{1, 2, 3, 4} // the seeded photo's 4 bytes
@@ -322,6 +324,64 @@ func TestKanbanImportFailedUploadsAreQueued(t *testing.T) {
 	}
 	if !queued(t, pool, key) {
 		t.Errorf("%s isn't queued for the cleaner", key)
+	}
+	var n int
+	_ = pool.QueryRow(context.Background(), `SELECT count(*) FROM notes WHERE owner_id = $1`, target).Scan(&n)
+	if n != 0 {
+		t.Errorf("%d notes written", n)
+	}
+}
+
+// takenFiles sends its files, and before saying there are no more, has the
+// cleaner take one off the queue, as it does once its lease has run out.
+type takenFiles struct {
+	brokenFiles
+	take func()
+}
+
+func (f *takenFiles) Next() (string, io.Reader, error) {
+	name, body, err := f.brokenFiles.Next()
+	if err != nil {
+		f.take()
+		return "", nil, io.EOF
+	}
+	return name, body, nil
+}
+
+type utc struct{}
+
+func (utc) Zone(context.Context, uuid.UUID) (*time.Location, error) { return time.UTC, nil }
+
+// An import whose uploads the cleaner took before it finished fails,
+// rather than writing rows with no file (coregateway#283, H6).
+func TestKanbanImportFailsWhenItsUploadsWereCleanedUp(t *testing.T) {
+	pool := testharness.Postgres(t)
+	b := testharness.Bucket(t)
+	source, target := uuid.New(), uuid.New()
+	s := seed(t, pool, source)
+	data, version, err := export.ReadPart(exportOf(t, router(t, source, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := attachment.Key(target, export.DeriveID(target, s.photo))
+	now := time.Now().Add(-12 * time.Hour)
+	store := &export.Store{Pool: pool, Bucket: b, Now: func() time.Time { return now }, Weeks: &weeks.Clock{Now: time.Now, Zones: utc{}}}
+	files := &takenFiles{brokenFiles{names: []string{s.photo.String()}, bodies: [][]byte{photoBytes}}, func() {
+		// The gateway lets an import run for twelve hours.
+		var leased bool
+		if err := pool.QueryRow(context.Background(), `SELECT next_attempt_at > now() FROM attachment_deletions WHERE key = $1`, key).Scan(&leased); err != nil || !leased {
+			t.Errorf("twelve hours on, the upload is no longer leased (%v)", err)
+		}
+		if _, err := pool.Exec(context.Background(), `DELETE FROM attachment_deletions WHERE key = $1`, key); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	res, err := store.Import(context.Background(), target, data, version, false, export.ImportOptions{Files: files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != export.StatusFailed || len(res.Errors) != 1 {
+		t.Fatalf("result = %+v, want failed", res)
 	}
 	var n int
 	_ = pool.QueryRow(context.Background(), `SELECT count(*) FROM notes WHERE owner_id = $1`, target).Scan(&n)

@@ -239,7 +239,7 @@ INSERT INTO attachment_deletions (key, owner_id, size_bytes, next_attempt_at)
 VALUES (sqlc.arg(key), sqlc.arg(owner_id), sqlc.arg(size_bytes), sqlc.arg(lease_until))
 ON CONFLICT (key) DO UPDATE SET next_attempt_at = EXCLUDED.next_attempt_at, size_bytes = EXCLUDED.size_bytes;
 
--- name: PartKeepUploads :exec
+-- name: PartKeepUploads :execrows
 DELETE FROM attachment_deletions WHERE key = ANY(sqlc.arg(keys)::text[]);
 
 -- Calendar feeds go in an encrypted export only, with their secret

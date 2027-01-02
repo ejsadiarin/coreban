@@ -366,8 +366,9 @@ func (e *StreamError) Unwrap() error { return e.Err }
 
 // UploadLease is how long an import's uploaded files are kept from the
 // cleaner while it runs. An import that doesn't commit leaves them queued,
-// and they are deleted once it runs out.
-const UploadLease = 6 * time.Hour
+// and they are deleted once it runs out. It counts from each file's upload
+// and outlasts the gateway's limit on an import, twelve hours.
+const UploadLease = 13 * time.Hour
 
 type importer struct {
 	store  *Store
@@ -1389,7 +1390,7 @@ func (in *importer) upload(ctx context.Context, w want, body io.Reader) error {
 		}
 	} else {
 		if err := dbgen.New(in.store.Pool).PartQueueUpload(ctx, dbgen.PartQueueUploadParams{Key: w.key, OwnerID: in.owner,
-			SizeBytes: w.size, LeaseUntil: pgtype.Timestamptz{Time: in.now.Add(UploadLease), Valid: true}}); err != nil {
+			SizeBytes: w.size, LeaseUntil: pgtype.Timestamptz{Time: in.store.now().Add(UploadLease), Valid: true}}); err != nil {
 			return err
 		}
 		in.queued[w.key] = true
@@ -1478,8 +1479,14 @@ func (in *importer) noteFiles(n Note) []Attachment {
 // to their quota with every row in. Uploads no row took stay queued.
 func (in *importer) keep(ctx context.Context) error {
 	if len(in.kept) > 0 {
-		if err := in.q.PartKeepUploads(ctx, in.kept); err != nil {
+		n, err := in.q.PartKeepUploads(ctx, in.kept)
+		if err != nil {
 			return err
+		}
+		if n != int64(len(in.kept)) {
+			// The cleaner took some: their rows would point at nothing.
+			return &failure{problems: []Problem{{Entity: "attachment", Reason: fmt.Sprintf(
+				"%d of the uploaded files were cleaned up before the import finished; import it again", int64(len(in.kept))-n)}}}
 		}
 	}
 	if in.quota <= 0 || in.res.Counts["attachments"].Created == 0 {
