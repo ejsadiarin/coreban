@@ -618,7 +618,14 @@ func (s *Store) edit(ctx context.Context, q *dbgen.Queries, owner, id uuid.UUID,
 	if err != nil || aside == nil {
 		return row, err
 	}
-	if _, err := keepConflict(ctx, q, owner, id, uuid.New(), pageMadeAt.Valid, e.Admin, *aside); err != nil {
+	// The same edit made again over the same text, by a vault pass that was
+	// cut short, keeps one copy.
+	base := ""
+	if e.Base != nil {
+		base = *e.Base
+	}
+	copyID := uuid.NewSHA1(id, []byte(base+"\x00"+aside.text))
+	if _, err := keepConflict(ctx, q, owner, id, copyID, pageMadeAt.Valid, e.Admin, *aside); err != nil {
 		return dbgen.Note{}, err
 	}
 	return row, nil

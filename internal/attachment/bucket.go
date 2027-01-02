@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -153,6 +155,29 @@ func (b *Bucket) Size(ctx context.Context, key string) (size int64, ok bool, err
 		return 0, false, err
 	}
 	return info.Size, true, nil
+}
+
+// Reachable is nil if the bucket answers at all, whatever it says.
+func (b *Bucket) Reachable(ctx context.Context) error {
+	_, err := b.client.StatObject(ctx, b.name, "reachable", minio.StatObjectOptions{})
+	if Unreachable(err) {
+		return err
+	}
+	return nil
+}
+
+// Unreachable is whether a call to the bucket failed with no answer from
+// it: a connection that failed or timed out, not a refusal.
+func Unreachable(err error) bool {
+	var answer minio.ErrorResponse
+	var disk *fs.PathError
+	return err != nil && !errors.As(err, &answer) && !errors.As(err, &disk) &&
+		(errors.Is(err, context.DeadlineExceeded) || isNet(err))
+}
+
+func isNet(err error) bool {
+	var n net.Error
+	return errors.As(err, &n)
 }
 
 // Open reads key's file, with its size and content type. ok is false when

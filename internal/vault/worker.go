@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -77,11 +78,24 @@ type Worker struct {
 	// UploadPerPass and StorageLimit are MaxUploadPerPass and
 	// MaxVaultStorage unless set (tests set them small).
 	UploadPerPass, StorageLimit int64
+	// SeenEvery is how often a worker holding the lock says it is there,
+	// however long its pass takes; BucketWait how long the bucket may take
+	// to answer before the pass goes on without attachments. A minute and
+	// ten seconds unless set (tests set them small).
+	SeenEvery, BucketWait time.Duration
 
 	owner    uuid.UUID
 	cache    map[string]seen
 	lastSeen time.Time
+	// noBucketUntil is when to try the bucket again after it didn't answer.
+	noBucketUntil time.Time
+	// tidied is whether the files a killed worker left were removed.
+	tidied bool
 }
+
+// bucketRest is how long passes leave attachments alone after the bucket
+// didn't answer, so pages aren't held up by asking it every pass.
+const bucketRest = time.Minute
 
 // seen is what a pass last found in a file: its size and time, and its
 // hash, so a file nobody touched isn't read again.
@@ -151,6 +165,26 @@ func (w *Worker) hold(ctx context.Context) error {
 					lost = err
 					stop()
 					return
+				}
+			}
+		}
+	})
+	// On its own timer, not once per pass: a pass can take many minutes, and
+	// Settings would say the worker had stopped (coregateway#249).
+	wg.Go(func() {
+		every := w.SeenEvery
+		if every <= 0 {
+			every = time.Minute
+		}
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-held.Done():
+				return
+			case <-t.C:
+				if err := dbgen.New(w.Pool).MarkVaultSeen(held); err != nil && held.Err() == nil {
+					slog.Warn("vault: couldn't mark the worker as seen", "error", err)
 				}
 			}
 		}
@@ -270,6 +304,87 @@ type pass struct {
 	// the owner's attachment bytes before it (-1: not read yet).
 	uploaded int64
 	usage    int64
+	// bucketOK is whether the bucket answered in this pass; bucketDown
+	// whether the pass already said that it didn't.
+	bucketOK, bucketDown bool
+}
+
+// storage is whether the bucket answers, asked once a pass. When it
+// doesn't, attachments wait for a later pass and the pages carry on.
+func (p *pass) storage(ctx context.Context) bool {
+	if p.bucketOK {
+		return true
+	}
+	if !p.bucketDown && !p.w.Now().Before(p.w.noBucketUntil) {
+		wait := p.w.BucketWait
+		if wait <= 0 {
+			wait = 10 * time.Second
+		}
+		c, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		err := p.w.Bucket.Reachable(c)
+		if err == nil {
+			p.bucketOK = true
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		slog.Warn("vault: the attachment storage doesn't answer", "error", err)
+		p.w.noBucketUntil = p.w.Now().Add(bucketRest)
+	}
+	p.noBucket()
+	return false
+}
+
+// noBucket records, once a pass, that attachments wait for the bucket.
+func (p *pass) noBucket() {
+	p.bucketOK = false
+	if !p.bucketDown {
+		p.bucketDown = true
+		p.problems = append(p.problems, "the attachment storage can't be reached, so attachments wait; pages still sync")
+	}
+}
+
+// transferred takes the error of a file going to or from the bucket: one
+// that is the connection's leaves the other attachments for a later pass.
+func (p *pass) transferred(ctx context.Context, err error) {
+	if err != nil && ctx.Err() == nil && attachment.Unreachable(err) {
+		p.w.noBucketUntil = p.w.Now().Add(bucketRest)
+		p.noBucket()
+	}
+}
+
+// transferTime is how long a file of size bytes may take to or from the
+// bucket: a minute, and the time it takes at 64 KB a second.
+func transferTime(size int64) time.Duration {
+	return time.Minute + time.Duration(size/(64<<10))*time.Second
+}
+
+// tmpFile matches the files writeFrom writes before it renames them.
+var tmpFile = regexp.MustCompile(`^\.core-[0-9a-f]{16}\.tmp$`)
+
+// tidy removes the temporary files a killed worker left, once they are a
+// day old. Syncthing syncs them and the backups keep them otherwise.
+func (p *pass) tidy() error {
+	return fs.WalkDir(p.root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if rel != "." && skipped(d.Name(), true) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || !tmpFile.MatchString(d.Name()) {
+			return nil
+		}
+		if info, err := d.Info(); err != nil || p.w.Now().Sub(info.ModTime()) < 24*time.Hour {
+			return nil
+		}
+		return p.root.Remove(rel)
+	})
 }
 
 func (p *pass) problem(format string, args ...any) {
@@ -285,6 +400,12 @@ func (p *pass) run(ctx context.Context) error {
 	}
 	defer root.Close()
 	p.root = root
+	if !p.w.tidied {
+		p.w.tidied = true
+		if err := p.tidy(); err != nil {
+			slog.Warn("vault: removing old temporary files", "error", err)
+		}
+	}
 	if err := p.scan(); err != nil {
 		return err
 	}
@@ -922,16 +1043,24 @@ func (p *pass) attach(ctx context.Context, id uuid.UUID, rel, text string) (*tim
 			done = false
 			continue
 		}
-		a, h, err := p.upload(ctx, file, req)
-		if err != nil {
-			p.problem("%s: attaching %s: %v", rel, file, err)
+		if !p.storage(ctx) {
+			done = false
 			continue
 		}
-		p.uploaded += size
-		uploads = append(uploads, a)
+		a, h, attached, err := p.upload(ctx, id, file, req)
+		if err != nil {
+			p.problem("%s: attaching %s: %v", rel, file, err)
+			p.transferred(ctx, err)
+			done = false
+			continue
+		}
+		if !attached {
+			p.uploaded += size
+			uploads = append(uploads, a)
+		}
 		kept = append(kept, dbgen.SaveVaultAttachmentParams{AttachmentID: a, OwnerID: p.owner, NoteID: id, Path: file, Hash: h})
 	}
-	if len(uploads) == 0 {
+	if len(kept) == 0 {
 		return nil, done
 	}
 	n, err := p.w.Notes.AddAttachments(ctx, p.owner, id, uploads)
@@ -943,8 +1072,9 @@ func (p *pass) attach(ctx context.Context, id uuid.UUID, rel, text string) (*tim
 	for _, k := range kept {
 		if err := p.q.SaveVaultAttachment(ctx, k); err != nil {
 			p.problem("%s: %v", rel, err)
-			continue
+			done = false
 		}
+		// Known to this pass either way, so outbound doesn't write it again.
 		v := dbgen.VaultAttachment(k)
 		p.attachmentAt[k.Path], p.attachmentOf[k.AttachmentID] = v, v
 	}
@@ -952,20 +1082,48 @@ func (p *pass) attach(ctx context.Context, id uuid.UUID, rel, text string) (*tim
 	return &n.UpdatedAt, done
 }
 
-// upload reserves an attachment for a vault file, under the file's name,
-// and streams the file to the bucket: one may be 100 MB. r was checked by
-// the file's size, and no more than that is read.
-func (p *pass) upload(ctx context.Context, file string, r attachment.Request) (uuid.UUID, string, error) {
+// vaultUploads names the ids of attachments that came from the vault.
+var vaultUploads = uuid.MustParse("5b0c3f0e-7c55-4b0e-9a53-0f6f1d6f2a47")
+
+// uploadID is the id a page's file is attached under: always the same for
+// one page, path and content, so a pass cut short after attaching it finds
+// it attached instead of attaching it twice. A file queued for deletion
+// under that id would be deleted again once uploaded, so then it is new.
+func (p *pass) uploadID(ctx context.Context, page uuid.UUID, file, hash string) (uuid.UUID, error) {
+	id := uuid.NewSHA1(vaultUploads, []byte(page.String()+"\x00"+file+"\x00"+hash))
+	queued, err := p.q.PartQueuedKeys(ctx, []string{attachment.Key(p.owner, id)})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if len(queued) > 0 {
+		return uuid.New(), nil
+	}
+	return id, nil
+}
+
+// upload reserves an attachment for a file page links, under the file's
+// name, and streams the file to the bucket: one may be 100 MB. r was
+// checked by the file's size, and no more than that is read. attached is
+// true, and nothing is uploaded, if the page has it already.
+func (p *pass) upload(ctx context.Context, page uuid.UUID, file string, r attachment.Request) (id uuid.UUID, hash string, attached bool, err error) {
+	fail := func(err error) (uuid.UUID, string, bool, error) { return uuid.Nil, "", false, err }
+	hash, err = p.hashFile(file)
+	if err != nil {
+		return fail(err)
+	}
+	if id, err = p.uploadID(ctx, page, file, hash); err != nil {
+		return fail(err)
+	}
 	f, err := p.root.Open(file)
 	if err != nil {
-		return uuid.Nil, "", err
+		return fail(err)
 	}
 	defer f.Close()
 	changed := errors.New("it changed while being read; trying again next pass")
 	if info, err := f.Stat(); err != nil {
-		return uuid.Nil, "", err
+		return fail(err)
 	} else if info.Size() != r.Size {
-		return uuid.Nil, "", changed
+		return fail(changed)
 	}
 	if r.Kind == attachment.KindImage {
 		if c, _, err := image.DecodeConfig(f); err == nil && c.Width > 0 && c.Height > 0 {
@@ -973,21 +1131,26 @@ func (p *pass) upload(ctx context.Context, file string, r attachment.Request) (u
 			r.Width, r.Height = &wd, &ht
 		}
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return uuid.Nil, "", err
+			return fail(err)
 		}
 	}
-	id := uuid.New()
-	if _, _, err := p.w.Attachments.Reserve(ctx, p.owner, id, r, 0); err != nil {
-		return uuid.Nil, "", err
+	row, _, err := p.w.Attachments.Reserve(ctx, p.owner, id, r, 0)
+	if err != nil {
+		return fail(err)
 	}
+	if row.NoteID.Valid {
+		return id, hash, true, nil
+	}
+	c, cancel := context.WithTimeout(ctx, transferTime(r.Size))
+	defer cancel()
 	h := sha256.New()
-	if err := p.w.Bucket.Put(ctx, attachment.Key(p.owner, id), r.ContentType, io.TeeReader(io.LimitReader(f, r.Size), h), r.Size); err != nil {
-		return uuid.Nil, "", err
+	if err := p.w.Bucket.Put(c, attachment.Key(p.owner, id), r.ContentType, io.TeeReader(io.LimitReader(f, r.Size), h), r.Size); err != nil {
+		return fail(err)
 	}
-	if info, err := f.Stat(); err != nil || info.Size() != r.Size {
-		return uuid.Nil, "", changed
+	if info, err := f.Stat(); err != nil || info.Size() != r.Size || hex.EncodeToString(h.Sum(nil)) != hash {
+		return fail(changed)
 	}
-	return id, hex.EncodeToString(h.Sum(nil)), nil
+	return id, hash, false, nil
 }
 
 // outbound writes to the vault what changed in Core: each live page whose
@@ -1042,8 +1205,14 @@ func (p *pass) outbound(ctx context.Context) error {
 	// A page that didn't change still gets back an attachment's file
 	// deleted from the vault.
 	for _, s := range stamps {
-		if !stale[s.ID] {
-			p.ensureAttachments(ctx, s.ID)
+		if stale[s.ID] {
+			continue
+		}
+		// One written only now (the bucket was away) has no link in the
+		// page's file yet.
+		if _, wrote := p.ensureAttachments(ctx, s.ID); wrote {
+			stale[s.ID] = true
+			want = append(want, s.ID)
 		}
 	}
 	states := map[uuid.UUID]dbgen.VaultNoteStatesRow{}
@@ -1088,7 +1257,10 @@ func (p *pass) outbound(ctx context.Context) error {
 	}
 	for _, a := range p.attachmentOf {
 		if !live[a.NoteID] && !archived[a.NoteID] {
-			p.remove(a.Path, a.Hash)
+			// Without a hash the worker can't tell that the file is its own.
+			if a.Hash != "" {
+				p.remove(a.Path, a.Hash)
+			}
 			if err := p.q.DeleteVaultAttachment(ctx, dbgen.DeleteVaultAttachmentParams{AttachmentID: a.AttachmentID, OwnerID: p.owner}); err != nil {
 				return err
 			}
@@ -1164,7 +1336,7 @@ func (p *pass) writePage(ctx context.Context, st dbgen.VaultNoteStatesRow, row d
 			}
 		}
 	}
-	files := p.ensureAttachments(ctx, st.ID)
+	files, _ := p.ensureAttachments(ctx, st.ID)
 	linked := map[string]bool{}
 	for _, r := range references(st.Body.String) {
 		linked[path.Base(r.target)] = true
@@ -1200,22 +1372,37 @@ type kept struct {
 // ensureAttachments makes sure each of a page's attachments is a file in
 // the vault, fetching from the bucket any that isn't, and lists them in
 // album order. An attachment's file the owner deleted from the vault is
-// written again: an attachment leaves a page only with it.
-func (p *pass) ensureAttachments(ctx context.Context, id uuid.UUID) []kept {
+// written again: an attachment leaves a page only with it. wrote is
+// whether any had to be.
+func (p *pass) ensureAttachments(ctx context.Context, id uuid.UUID) (out []kept, wrote bool) {
 	rows := p.attached[id]
 	views, err := attachment.Render(ctx, nil, rows, false)
 	if err != nil {
 		p.problem("listing a page's attachments: %v", err)
-		return nil
+		return nil, false
 	}
-	var out []kept
 	for i, a := range rows {
 		v, ok := p.attachmentOf[a.ID]
+		if ok && v.Hash == "" && p.exists(v.Path) {
+			// A pass was cut short between writing the file and recording it.
+			// One of another size is someone else's: this one gets a new name.
+			if h, err := p.hashFile(v.Path); err == nil && p.files[v.Path].Size() == a.SizeBytes {
+				v.Hash = h
+				if err := p.keepAttachment(ctx, v); err != nil {
+					p.problem("%v", err)
+				} else {
+					wrote = true
+				}
+			} else {
+				delete(p.attachmentAt, v.Path)
+				ok = false
+			}
+		}
 		if ok && p.exists(v.Path) {
 			out = append(out, kept{path: v.Path, kind: a.Kind})
 			continue
 		}
-		if p.w.Bucket == nil {
+		if p.w.Bucket == nil || !p.storage(ctx) {
 			continue
 		}
 		rel := v.Path
@@ -1223,25 +1410,44 @@ func (p *pass) ensureAttachments(ctx context.Context, id uuid.UUID) []kept {
 			name := views[i].Filename
 			ext := path.Ext(name)
 			rel = p.unique(AttachmentsDir, strings.TrimSuffix(name, ext), ext, "")
+			// Its name is recorded before the file is written, with no hash
+			// yet, so a pass cut short doesn't write it again as "name 2".
+			v = dbgen.VaultAttachment{AttachmentID: a.ID, OwnerID: p.owner, NoteID: id, Path: rel}
+			if err := p.keepAttachment(ctx, v); err != nil {
+				p.problem("%v", err)
+				continue
+			}
 		}
 		h, err := p.fetch(ctx, a, rel)
 		if err != nil {
 			p.problem("writing the attachment %s: %v", rel, err)
+			p.transferred(ctx, err)
 			continue
 		}
-		v = dbgen.VaultAttachment{AttachmentID: a.ID, OwnerID: p.owner, NoteID: id, Path: rel, Hash: h}
-		if err := p.q.SaveVaultAttachment(ctx, dbgen.SaveVaultAttachmentParams(v)); err != nil {
+		v.Hash = h
+		if err := p.keepAttachment(ctx, v); err != nil {
 			p.problem("%v", err)
 			continue
 		}
-		p.attachmentAt[rel], p.attachmentOf[a.ID] = v, v
+		wrote = true
 		out = append(out, kept{path: rel, kind: a.Kind})
 	}
-	return out
+	return out, wrote
+}
+
+// keepAttachment records where the vault keeps an attachment.
+func (p *pass) keepAttachment(ctx context.Context, v dbgen.VaultAttachment) error {
+	if err := p.q.SaveVaultAttachment(ctx, dbgen.SaveVaultAttachmentParams(v)); err != nil {
+		return err
+	}
+	p.attachmentAt[v.Path], p.attachmentOf[v.AttachmentID] = v, v
+	return nil
 }
 
 // fetch streams an attachment's file from the bucket to rel.
 func (p *pass) fetch(ctx context.Context, a dbgen.Attachment, rel string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, transferTime(a.SizeBytes))
+	defer cancel()
 	body, _, _, ok, err := p.w.Bucket.Open(ctx, attachment.Key(a.OwnerID, a.ID))
 	if err != nil {
 		return "", err
@@ -1335,6 +1541,11 @@ func (p *pass) writeFrom(rel string, src io.Reader) (string, error) {
 	}
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(f, h), src)
+	if err == nil {
+		// On the disk before the rename, or a power cut can leave the file
+		// empty under its own name.
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
