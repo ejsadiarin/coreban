@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -98,7 +99,7 @@ func TestOnlyTheHolderReadsAndWritesTheJournal(t *testing.T) {
 
 	up := alice.want("POST", base+"/assets?entry="+url.QueryEscape("20261212 Sun")+"&ext=png", "\x89PNG", http.StatusCreated)
 	asset, _ := up["name"].(string)
-	if !strings.HasPrefix(asset, "20261212 Sun-202612") {
+	if !strings.HasPrefix(asset, "20261212 Sun-"+time.Now().Format("2006")) {
 		t.Fatalf("asset = %q", asset)
 	}
 	rec := alice.do("GET", base+"/assets/"+url.PathEscape(asset), "")

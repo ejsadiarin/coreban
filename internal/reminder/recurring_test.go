@@ -198,10 +198,10 @@ func TestAWeekdayReminderFiresOnlyOnItsDays(t *testing.T) {
 	manila := mustLoad(t, "Asia/Manila")
 	o.createScheduled("CKA", weekly("07:00", "MO", "WE", "FR"))
 	n := &inbox{}
-	for day := 4; day <= 10; day++ { // Mon 4 Jan 2027 through Sun 10 Jan
-		tickAt(t, context.Background(), n, time.Date(2027, 1, day, 7, 0, 0, 0, manila))
+	for day := 10; day <= 16; day++ { // Mon 10 Jan 2028 through Sun 16 Jan
+		tickAt(t, context.Background(), n, time.Date(2028, 1, day, 7, 0, 0, 0, manila))
 	}
-	want := []string{"Mon 2027-01-04 07:00 PST", "Wed 2027-01-06 07:00 PST", "Fri 2027-01-08 07:00 PST"}
+	want := []string{"Mon 2028-01-10 07:00 PST", "Wed 2028-01-12 07:00 PST", "Fri 2028-01-14 07:00 PST"}
 	if got := sends(n, topic, manila); !slices.Equal(got, want) {
 		t.Errorf("sends = %v, want %v", got, want)
 	}
@@ -210,12 +210,12 @@ func TestAWeekdayReminderFiresOnlyOnItsDays(t *testing.T) {
 func TestAnEveryNDaysReminderCountsFromItsStart(t *testing.T) {
 	o, topic := subscribed(t, "Asia/Manila")
 	manila := mustLoad(t, "Asia/Manila")
-	o.createScheduled("shell drills", every(3, "2027-01-01", "07:00"))
+	o.createScheduled("shell drills", every(3, "2028-01-07", "07:00"))
 	n := &inbox{}
-	for day := 1; day <= 10; day++ {
-		tickAt(t, context.Background(), n, time.Date(2027, 1, day, 7, 0, 0, 0, manila))
+	for day := 7; day <= 16; day++ {
+		tickAt(t, context.Background(), n, time.Date(2028, 1, day, 7, 0, 0, 0, manila))
 	}
-	want := []string{"Fri 2027-01-01 07:00 PST", "Mon 2027-01-04 07:00 PST", "Thu 2027-01-07 07:00 PST", "Sun 2027-01-10 07:00 PST"}
+	want := []string{"Fri 2028-01-07 07:00 PST", "Mon 2028-01-10 07:00 PST", "Thu 2028-01-13 07:00 PST", "Sun 2028-01-16 07:00 PST"}
 	if got := sends(n, topic, manila); !slices.Equal(got, want) {
 		t.Errorf("sends = %v, want %v", got, want)
 	}
